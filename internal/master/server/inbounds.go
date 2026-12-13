@@ -118,6 +118,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		Protocol   string          `json:"protocol"`
 		Listen     string          `json:"listen"`
 		Port       int             `json:"port"`
+		PublicPort int             `json:"public_port"`
 		Settings   json.RawMessage `json:"settings"`
 		XHTTPSplit *xhttpSplitReq  `json:"xhttp_split"`
 		AccessLog  bool            `json:"access_log"`
@@ -139,6 +140,14 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	tag, listen, port, errCode, errMsgOrSettings := validateInbound(rawTag, req.Protocol, req.Listen, req.Port, req.Settings, nil)
 	if errCode != "" {
 		writeError(w, http.StatusBadRequest, errCode, errMsgOrSettings)
+		return
+	}
+	inbSpan := 1
+	if s, e, ok := store.InboundPortRange(req.Protocol, errMsgOrSettings); ok && e >= s {
+		inbSpan = e - s + 1
+	}
+	if ppCode, ppMsg := validatePublicPort(req.PublicPort, inbSpan); ppCode != "" {
+		writeError(w, http.StatusBadRequest, ppCode, ppMsg)
 		return
 	}
 	if cCode, cMsg := s.validateCertRefForInbound(r.Context(), req.Protocol, errMsgOrSettings); cCode != "" {
@@ -180,6 +189,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		Protocol:     req.Protocol,
 		Listen:       listen,
 		Port:         port,
+		PublicPort:   req.PublicPort,
 		SettingsJSON: errMsgOrSettings,
 		AccessLog:    req.AccessLog,
 		AllUsers:     allUsers,
@@ -257,6 +267,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		Protocol   *string            `json:"protocol"`
 		Listen     *string            `json:"listen"`
 		Port       *int               `json:"port"`
+		PublicPort *int               `json:"public_port"`
 		Settings   *json.RawMessage   `json:"settings"`
 		XHTTPSplit optionalRawMessage `json:"xhttp_split"`
 		AccessLog  *bool              `json:"access_log"`
@@ -286,6 +297,10 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	if req.Port != nil {
 		port = *req.Port
 	}
+	publicPort := existing.PublicPort
+	if req.PublicPort != nil {
+		publicPort = *req.PublicPort
+	}
 	rawSettings := json.RawMessage(existing.SettingsJSON)
 	if req.Settings != nil {
 		rawSettings = *req.Settings
@@ -314,6 +329,14 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	validTag, validListen, validPort, errCode, errMsgOrSettings := validateInbound(tag, protocol, listen, port, rawSettings, &existing)
 	if errCode != "" {
 		writeError(w, http.StatusBadRequest, errCode, errMsgOrSettings)
+		return
+	}
+	inbSpan := 1
+	if s, e, ok := store.InboundPortRange(protocol, errMsgOrSettings); ok && e >= s {
+		inbSpan = e - s + 1
+	}
+	if ppCode, ppMsg := validatePublicPort(publicPort, inbSpan); ppCode != "" {
+		writeError(w, http.StatusBadRequest, ppCode, ppMsg)
 		return
 	}
 	if cCode, cMsg := s.validateCertRefForInbound(r.Context(), protocol, errMsgOrSettings); cCode != "" {
@@ -354,6 +377,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		Protocol:     protocol,
 		Listen:       validListen,
 		Port:         validPort,
+		PublicPort:   publicPort,
 		SettingsJSON: errMsgOrSettings,
 		AccessLog:    accessLog,
 		AllUsers:     allUsers,

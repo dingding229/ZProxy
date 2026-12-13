@@ -28,6 +28,7 @@ type nodeDTO struct {
 	Name                       string                  `json:"name"`
 	Address                    string                  `json:"address"`
 	RelayAddress               string                  `json:"relay_address"`
+	EgressIPs                  string                  `json:"egress_ips"`
 	CountryCode                string                  `json:"country_code"`
 	EffectiveCountryCode       string                  `json:"effective_country_code"`
 	ReportedIPv4               string                  `json:"reported_ipv4"`
@@ -202,6 +203,7 @@ func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount
 		Name:                 n.Name,
 		Address:              n.Address,
 		RelayAddress:         n.RelayAddress,
+		EgressIPs:            n.EgressIPs,
 		CountryCode:          n.CountryCode,
 		EffectiveCountryCode: nodeEffectiveCountryCode(s.ipgeo, n),
 		ReportedIPv4:         n.ReportedIPv4,

@@ -15,6 +15,7 @@ type Node struct {
 	Name             string
 	Address          string
 	RelayAddress     string
+	EgressIPs        string
 	CountryCode      string
 	TokenHash        string `json:"-"`
 	TokenEnc         string `json:"-"`
@@ -49,7 +50,7 @@ type Node struct {
 	UpdatedAt        int64
 }
 
-const nodeColumns = `id, name, address, relay_address, country_code, token_hash, token_enc, reported_ipv4, reported_ipv6, reported_ip_at, enabled, revision, applied_rev,
+const nodeColumns = `id, name, address, relay_address, egress_ips, country_code, token_hash, token_enc, reported_ipv4, reported_ipv6, reported_ip_at, enabled, revision, applied_rev,
 	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json,
 	quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action, quota_exceeded,
 	quota_warned_80, quota_warned_100, quota_period_start, renew_price, renew_at,
@@ -60,7 +61,7 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	var enabled, qExceeded, qWarn80, qWarn100 int
 	var routeSetID sql.NullInt64
 	err := scan(
-		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.CountryCode, &n.TokenHash, &n.TokenEnc, &n.ReportedIPv4, &n.ReportedIPv6, &n.ReportedIPAt, &enabled, &n.Revision, &n.AppliedRev,
+		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.EgressIPs, &n.CountryCode, &n.TokenHash, &n.TokenEnc, &n.ReportedIPv4, &n.ReportedIPv6, &n.ReportedIPAt, &enabled, &n.Revision, &n.AppliedRev,
 		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON,
 		&n.QuotaBytes, &n.QuotaResetDay, &n.QuotaMode, &n.QuotaCalibBytes, &n.QuotaAction, &qExceeded,
 		&qWarn80, &qWarn100, &n.QuotaPeriodStart, &n.RenewPrice, &n.RenewAt,
@@ -142,6 +143,10 @@ func (s *Store) CreateNodeWithTokenEnc(ctx context.Context, name, address, token
 }
 
 func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, countryCode, tokenHash, tokenEnc string) (Node, error) {
+	return s.CreateNodeWithRegionAndEgress(ctx, name, address, "", countryCode, tokenHash, tokenEnc)
+}
+
+func (s *Store) CreateNodeWithRegionAndEgress(ctx context.Context, name, address, egressIPs, countryCode, tokenHash, tokenEnc string) (Node, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Node{}, fmt.Errorf("store: begin create node %q: %w", name, err)
@@ -150,9 +155,9 @@ func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, country
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO nodes (name, address, country_code, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
-		name, address, countryCode, tokenHash, tokenEnc, now, now,
+		`INSERT INTO nodes (name, address, egress_ips, country_code, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
+		name, address, egressIPs, countryCode, tokenHash, tokenEnc, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -183,10 +188,90 @@ func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, country
 	return created, nil
 }
 
+// MaxNodeEgressIPs 限制单节点手工配置的出口 IP 数量上限。
+const MaxNodeEgressIPs = 32
+
+// NormalizeEgressIPs 校验并规范化节点的出口 IP 列表（支持逗号、中文逗号、分号、空白与换行分隔）。
+// 返回规范化去重后的 IP 切片与逗号拼接的存储串；空输入返回 nil, "", nil。
+func NormalizeEgressIPs(raw string) ([]string, string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, "", nil
+	}
+	if len(raw) > 2048 {
+		return nil, "", fmt.Errorf("egress_ips must not exceed 2048 bytes")
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case ',', '，', ';', '；', '\n', '\r', '\t', ' ':
+			return true
+		default:
+			return false
+		}
+	})
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(p)
+		if err != nil || !addr.IsValid() || addr.Zone() != "" {
+			return nil, "", fmt.Errorf("invalid egress IP %q: must be a valid IPv4 or IPv6 address", p)
+		}
+		addr = addr.Unmap()
+		if addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
+			return nil, "", fmt.Errorf("invalid egress IP %q: loopback, multicast, and unspecified addresses are not allowed", p)
+		}
+		norm := addr.String()
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+		if len(out) > MaxNodeEgressIPs {
+			return nil, "", fmt.Errorf("egress_ips must not exceed %d addresses", MaxNodeEgressIPs)
+		}
+	}
+	return out, strings.Join(out, ","), nil
+}
+
+// ParseEgressIPs 解析数据库中已规范化存储的 egress_ips 字段，跳过无效条目。
+func ParseEgressIPs(raw string) []string {
+	ips, _, err := NormalizeEgressIPs(raw)
+	if err == nil {
+		return ips
+	}
+	// 兜底：若库中存在脏条目，仅提取合法 IP，避免整条失效。
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		addr, perr := netip.ParseAddr(strings.TrimSpace(p))
+		if perr != nil || !addr.IsValid() || addr.Zone() != "" {
+			continue
+		}
+		addr = addr.Unmap()
+		if addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
+			continue
+		}
+		norm := addr.String()
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
 // CreateNodeFull 在单事务内按完整配置创建节点并记录一条完整 config_history（M12 历史回滚重建）。
 func (s *Store) CreateNodeFull(
 	ctx context.Context,
-	name, address, relayAddress, countryCode, tokenHash, tokenEnc string,
+	name, address, relayAddress, egressIPs, countryCode, tokenHash, tokenEnc string,
 	enabled bool,
 	sortOrder int,
 	routeSetID *int64,
@@ -217,14 +302,14 @@ func (s *Store) CreateNodeFull(
 	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO nodes (
-			name, address, relay_address, country_code, token_hash, token_enc, enabled,
+			name, address, relay_address, egress_ips, country_code, token_hash, token_enc, enabled,
 			revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq,
 			sort, route_set_id,
 			quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action,
 			renew_price, renew_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '', '{}', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		name, address, relayAddress, countryCode, tokenHash, tokenEnc, boolToInt(enabled),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', '{}', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		name, address, relayAddress, egressIPs, countryCode, tokenHash, tokenEnc, boolToInt(enabled),
 		sortOrder, rsVal,
 		quota.QuotaBytes, qResetDay, qMode, quota.QuotaCalibBytes, qAction,
 		quota.RenewPrice, quota.RenewAt,

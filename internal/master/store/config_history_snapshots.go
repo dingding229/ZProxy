@@ -14,9 +14,10 @@ type InboundSnapshot struct {
 	Tag       string          `json:"tag"`
 	Name      string          `json:"name"`
 	Protocol  string          `json:"protocol"`
-	Listen    string          `json:"listen"`
-	Port      int             `json:"port"`
-	Settings  json.RawMessage `json:"settings"`
+	Listen     string          `json:"listen"`
+	Port       int             `json:"port"`
+	PublicPort int             `json:"public_port,omitempty"`
+	Settings   json.RawMessage `json:"settings"`
 	AccessLog bool            `json:"access_log"`
 	AllUsers  bool            `json:"all_users"`
 	UserIDs   []int64         `json:"user_ids"`
@@ -35,9 +36,10 @@ func makeInboundSnapshot(inb Inbound) InboundSnapshot {
 		Tag:       inb.Tag,
 		Name:      inb.Name,
 		Protocol:  inb.Protocol,
-		Listen:    inb.Listen,
-		Port:      inb.Port,
-		Settings:  ParseRawOrEmptyObject(inb.SettingsJSON),
+		Listen:     inb.Listen,
+		Port:       inb.Port,
+		PublicPort: inb.PublicPort,
+		Settings:   ParseRawOrEmptyObject(inb.SettingsJSON),
 		AccessLog: inb.AccessLog,
 		AllUsers:  inb.AllUsers,
 		UserIDs:   uids,
@@ -53,6 +55,7 @@ type ForwardSnapshot struct {
 	Name           string          `json:"name"`
 	Listen         string          `json:"listen"`
 	Port           int             `json:"port"`
+	PublicPort     int             `json:"public_port,omitempty"`
 	PortSpan       int             `json:"port_span"`
 	Network        string          `json:"network"`
 	Targets        json.RawMessage `json:"targets"`
@@ -84,6 +87,7 @@ func makeForwardSnapshot(f Forward) ForwardSnapshot {
 		Name:           f.Name,
 		Listen:         f.Listen,
 		Port:           f.Port,
+		PublicPort:     f.PublicPort,
 		PortSpan:       span,
 		Network:        f.Network,
 		Targets:        targets,
@@ -244,6 +248,7 @@ type NodeSnapshot struct {
 	Name            string `json:"name"`
 	Address         string `json:"address"`
 	RelayAddress    string `json:"relay_address"`
+	EgressIPs       string `json:"egress_ips,omitempty"`
 	CountryCode     string `json:"country_code"`
 	Enabled         bool   `json:"enabled"`
 	Sort            int    `json:"sort"`
@@ -264,6 +269,7 @@ func makeNodeSnapshot(n Node) NodeSnapshot {
 		Name:            n.Name,
 		Address:         n.Address,
 		RelayAddress:    n.RelayAddress,
+		EgressIPs:       n.EgressIPs,
 		CountryCode:     n.CountryCode,
 		Enabled:         n.Enabled,
 		Sort:            n.Sort,
@@ -294,6 +300,7 @@ func nodeSnapshotsEqual(a, b NodeSnapshot) bool {
 		a.Name == b.Name &&
 		a.Address == b.Address &&
 		a.RelayAddress == b.RelayAddress &&
+		a.EgressIPs == b.EgressIPs &&
 		a.CountryCode == b.CountryCode &&
 		a.Enabled == b.Enabled &&
 		a.Sort == b.Sort &&

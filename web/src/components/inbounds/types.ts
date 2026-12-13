@@ -24,6 +24,7 @@ export interface InboundFormValues {
   security: SecurityId | ''
   listen: string
   port: string
+  publicPort: string
   allUsers: boolean
   userIds: number[]
   accessLog: boolean
@@ -165,6 +166,7 @@ export function createDefaultInboundFormValues(
     security: layers.security,
     listen: '::',
     port: '443',
+    publicPort: '',
     allUsers: true,
     userIds: [],
     accessLog: false,

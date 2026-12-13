@@ -190,16 +190,30 @@ export function formatInboundListen(
   port: number,
   protocol: string,
   settings?: Record<string, unknown>,
+  publicPort?: number | null,
 ): { primary: string; sub: string } {
   if (isPortRangeInbound(protocol, settings)) {
     const start = typeof settings?.port_range_start === 'number' ? settings.port_range_start : 0
     const end = typeof settings?.port_range_end === 'number' ? settings.port_range_end : 0
     if (start > 0 && end >= start) {
+      if (publicPort && publicPort > 0 && publicPort !== start) {
+        const span = end - start + 1
+        return {
+          primary: `${publicPort}–${publicPort + span - 1} → ${start}–${end}`,
+          sub: '对外端口 → 监听端口（按用户分配）',
+        }
+      }
       return { primary: `${start}–${end}`, sub: '按用户分配' }
     }
     return { primary: '按用户分配', sub: '独立端口' }
   }
   const allAddr = !listen || listen === '::' || listen === '0.0.0.0'
+  if (publicPort && publicPort > 0 && publicPort !== port) {
+    return {
+      primary: `:${publicPort} → :${port}`,
+      sub: allAddr ? '对外端口 → 监听端口' : `对外 → ${listen}`,
+    }
+  }
   return {
     primary: `:${port}`,
     sub: allAddr ? '全部地址' : listen,

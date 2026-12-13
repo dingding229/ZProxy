@@ -75,6 +75,7 @@ export function ForwardFormDialog({
   const [name, setName] = useState('')
   const [listen, setListen] = useState('::')
   const [port, setPort] = useState('18443')
+  const [publicPort, setPublicPort] = useState('')
   const [network, setNetwork] = useState<ForwardNetwork>('tcp+udp')
   const [targets, setTargets] = useState<TargetDraft[]>([{ id: 't-0', addr: '', weight: '1' }])
   const [healthCheck, setHealthCheck] = useState(false)
@@ -92,6 +93,7 @@ export function ForwardFormDialog({
     name,
     listen,
     port,
+    publicPort,
     network,
     targets: targets.map((t) => ({ addr: t.addr, weight: t.weight })),
     healthCheck,
@@ -118,6 +120,7 @@ export function ForwardFormDialog({
       setName(existing.name)
       setListen(existing.listen || '::')
       setPort(String(existing.port))
+      setPublicPort(existing.public_port && existing.public_port > 0 ? String(existing.public_port) : '')
       setNetwork(
         existing.relay_inbound?.protocol === 'hysteria2'
           ? 'udp'
@@ -143,6 +146,7 @@ export function ForwardFormDialog({
       setName('')
       setListen('::')
       setPort('18443')
+      setPublicPort('')
       setNetwork('tcp+udp')
       setTargets([{ id: `t-${Date.now()}`, addr: '', weight: '1' }])
       setHealthCheck(false)
@@ -279,6 +283,15 @@ export function ForwardFormDialog({
       nextErrs.port = `起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
     }
 
+    const pubRaw = publicPort.trim()
+    const publicPortNum = pubRaw === '' ? 0 : Number(pubRaw)
+    if (!Number.isInteger(publicPortNum) || publicPortNum < 0 || publicPortNum > 65535) {
+      nextErrs.public_port = '对外端口须为 0（同监听端口）或 1–65535 的整数'
+    } else if (publicPortNum > 0 && relayRangeSpan > 1 && publicPortNum + relayRangeSpan - 1 > 65535) {
+      const maxStart = 65535 - relayRangeSpan + 1
+      nextErrs.public_port = `对外起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
+    }
+
     if (!isRelay) {
       const cleaned = targets.map((t) => ({
         addr: t.addr.trim(),
@@ -328,6 +341,7 @@ export function ForwardFormDialog({
             name: name.trim(),
             listen: listen.trim() || '::',
             port: portNum,
+            public_port: publicPortNum,
             network: effNet,
             ...(targetChanged
               ? relayTargetType === 'forward'
@@ -349,6 +363,7 @@ export function ForwardFormDialog({
             name: name.trim(),
             listen: listen.trim() || '::',
             port: portNum,
+            public_port: publicPortNum,
             network,
             targets: cleaned,
             health_check: healthCheck,
@@ -368,6 +383,7 @@ export function ForwardFormDialog({
           name: name.trim(),
           listen: listen.trim() || '::',
           port: portNum,
+          public_port: publicPortNum,
           network,
           targets: cleaned,
           health_check: healthCheck,
@@ -453,6 +469,8 @@ export function ForwardFormDialog({
             onListenChange={setListen}
             port={port}
             onPortChange={setPort}
+            publicPort={publicPort}
+            onPublicPortChange={setPublicPort}
             relayRangeSpan={relayRangeSpan}
             network={network}
             onNetworkChange={setNetwork}
@@ -480,6 +498,8 @@ export function ForwardFormDialog({
             onListenChange={setListen}
             port={port}
             onPortChange={setPort}
+            publicPort={publicPort}
+            onPublicPortChange={setPublicPort}
             network={network}
             onNetworkChange={setNetwork}
             targets={targets}

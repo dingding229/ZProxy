@@ -187,16 +187,16 @@ func (s *Store) updateNodeWithRelayTx(ctx context.Context, id int64, name, addre
 
 // UpdateNodeConfigTx 在同一事务内原子更新节点的基础属性、分流方案与额度配置，并写入一条 config_history。
 func (s *Store) UpdateNodeConfigTx(ctx context.Context, id int64, name, address, relayAddress string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig) (Node, []int64, error) {
-	n, relays, _, err := s.updateNodeConfigTx(ctx, id, name, address, relayAddress, true, "", enabled, sort, routeSetID, quota, nil)
+	n, relays, _, err := s.updateNodeConfigTx(ctx, id, name, address, relayAddress, true, "", true, "", enabled, sort, routeSetID, quota, nil)
 	return n, relays, err
 }
 
-// UpdateNodeConfigTxWithRegion 在同一事务内原子更新节点配置（含 country_code）并按需同步自动格式入站名称及配置历史。
-func (s *Store) UpdateNodeConfigTxWithRegion(ctx context.Context, id int64, name, address, relayAddress, countryCode string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig, renameFn NodeInboundRenameFunc) (Node, []int64, int, error) {
-	return s.updateNodeConfigTx(ctx, id, name, address, relayAddress, false, countryCode, enabled, sort, routeSetID, quota, renameFn)
+// UpdateNodeConfigTxWithRegion 在同一事务内原子更新节点配置（含 egress_ips、country_code）并按需同步自动格式入站名称及配置历史。
+func (s *Store) UpdateNodeConfigTxWithRegion(ctx context.Context, id int64, name, address, relayAddress, egressIPs, countryCode string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig, renameFn NodeInboundRenameFunc) (Node, []int64, int, error) {
+	return s.updateNodeConfigTx(ctx, id, name, address, relayAddress, false, egressIPs, false, countryCode, enabled, sort, routeSetID, quota, renameFn)
 }
 
-func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address, relayAddress string, keepCountryCode bool, countryCode string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig, renameFn NodeInboundRenameFunc) (Node, []int64, int, error) {
+func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address, relayAddress string, keepEgressIPs bool, egressIPs string, keepCountryCode bool, countryCode string, enabled bool, sort int, routeSetID *int64, quota NodeQuotaConfig, renameFn NodeInboundRenameFunc) (Node, []int64, int, error) {
 	if quota.QuotaResetDay < 1 || quota.QuotaResetDay > 31 {
 		quota.QuotaResetDay = 1
 	}
@@ -223,6 +223,9 @@ func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address,
 	if err != nil {
 		return Node{}, nil, 0, err
 	}
+	if keepEgressIPs {
+		egressIPs = oldNode.EgressIPs
+	}
 	if keepCountryCode {
 		countryCode = oldNode.CountryCode
 	}
@@ -231,6 +234,7 @@ func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address,
 	candidateSnap.Name = name
 	candidateSnap.Address = address
 	candidateSnap.RelayAddress = relayAddress
+	candidateSnap.EgressIPs = egressIPs
 	candidateSnap.CountryCode = countryCode
 	candidateSnap.Enabled = enabled
 	candidateSnap.Sort = sort
@@ -249,11 +253,11 @@ func (s *Store) updateNodeConfigTx(ctx context.Context, id int64, name, address,
 	now := Now()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE nodes
-		    SET name = ?, address = ?, relay_address = ?, country_code = ?, enabled = ?, sort = ?, route_set_id = ?,
+		    SET name = ?, address = ?, relay_address = ?, egress_ips = ?, country_code = ?, enabled = ?, sort = ?, route_set_id = ?,
 		        quota_bytes = ?, quota_reset_day = ?, quota_mode = ?, quota_calib_bytes = ?,
 		        quota_action = ?, renew_price = ?, renew_at = ?, updated_at = ?
 		  WHERE id = ?`,
-		name, address, relayAddress, countryCode, boolToInt(enabled), sort, nullInt64Ptr(routeSetID),
+		name, address, relayAddress, egressIPs, countryCode, boolToInt(enabled), sort, nullInt64Ptr(routeSetID),
 		quota.QuotaBytes, quota.QuotaResetDay, quota.QuotaMode, quota.QuotaCalibBytes,
 		quota.QuotaAction, quota.RenewPrice, quota.RenewAt, now, id,
 	)

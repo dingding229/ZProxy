@@ -145,7 +145,7 @@ func (s *Store) ListRelayEntriesForInbounds(ctx context.Context, inboundIDs []in
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT f.id, f.name, f.node_id, rn.name, rn.address, f.port, f.port_span, f.network
+		`SELECT f.id, f.name, f.node_id, rn.name, rn.address, f.port, f.public_port, f.port_span, f.network
 		   FROM forwards f
 		   JOIN nodes rn ON rn.id = f.node_id
 		  WHERE f.id IN (`+strings.Join(placeholders, ",")+`)
@@ -160,7 +160,7 @@ func (s *Store) ListRelayEntriesForInbounds(ctx context.Context, inboundIDs []in
 		var e RelayEntry
 		if err := rows.Scan(
 			&e.ForwardID, &e.ForwardName, &e.RelayNodeID, &e.EntryNodeName, &e.RelayNodeAddress,
-			&e.ListenPort, &e.PortSpan, &e.Network,
+			&e.ListenPort, &e.PublicPort, &e.PortSpan, &e.Network,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan relay entry: %w", err)
 		}
@@ -439,7 +439,7 @@ func bumpRangeRelayNodesForInboundsTx(ctx context.Context, tx *sql.Tx, inboundID
 // syncRelaysForLandingNodeTx 当落地节点地址或启用状态变化时，同步更新所有指向该节点入站的中转入口并递增中转节点 revision。
 func syncRelaysForLandingNodeTx(ctx context.Context, tx *sql.Tx, landingNode Node, now int64) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT DISTINCT i.id, i.node_id, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json,
+		`SELECT DISTINCT i.id, i.node_id, i.tag, i.name, i.protocol, i.listen, i.port, i.public_port, i.settings_json,
 		        i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at
 		   FROM inbounds i
 		   JOIN forwards f ON f.relay_inbound_id = i.id

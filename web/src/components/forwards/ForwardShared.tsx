@@ -62,19 +62,21 @@ export function ForwardListenCell({
   listen,
   port,
   portEnd,
+  publicPort,
   network,
   hideNetwork = false,
 }: {
   listen: string
   port: number
   portEnd?: number | null
+  publicPort?: number | null
   network: string
   hideNetwork?: boolean
 }) {
   const netLabel = formatForwardNetwork(network)
   return (
     <div>
-      <div className="tabular-mono font-semibold">{formatForwardListen(listen, port, portEnd)}</div>
+      <div className="tabular-mono font-semibold">{formatForwardListen(listen, port, portEnd, publicPort)}</div>
       {!hideNetwork && (
         <div className="mt-0.5">
           <Badge variant={netLabel === 'TCP+UDP' ? 'info' : 'default'} className="px-1.5 py-0 text-[10px]">

@@ -19,7 +19,7 @@ func parseSocks5Node(inb store.Inbound, u store.User, landingNode store.Node, _ 
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:      ComboSocks5,
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        s.UDP,
 		Username:   u.SocksUser,
 		Password:   u.SocksPass,

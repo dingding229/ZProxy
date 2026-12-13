@@ -106,14 +106,6 @@ func ValidateNetworkSubset(upstreamNet, requested string) (string, error) {
 	}
 }
 
-func nodeTargetHost(n Node) string {
-	host := strings.TrimSpace(n.RelayAddress)
-	if host == "" {
-		host = strings.TrimSpace(n.Address)
-	}
-	return host
-}
-
 // ResolveForwardChainsBatch 批量解析所有 relay 转发的完整链路（无 N+1 查询）。
 func (s *Store) ResolveForwardChainsBatch(ctx context.Context) (map[int64]ForwardChain, error) {
 	return resolveForwardChainsBatchQuery(ctx, s.DB)
@@ -404,11 +396,11 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		return nil, nil, fmt.Errorf("%w: chain would have %d hops (max %d)", ErrForwardChainTooLong, upDepth+1, MaxForwardChainHops)
 	}
 
-	host := nodeTargetHost(upNode)
+	host, targetPort := RelayTargetHostPort(upNode, upFwd.Port, upFwd.PublicPort)
 	if host == "" {
 		return nil, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
 	}
-	targets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(upFwd.Port)), Weight: 1}}
+	targets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
 	targetsBytes, err := json.Marshal(targets)
 	if err != nil {
 		return nil, nil, fmt.Errorf("store: marshal chained relay targets: %w", err)
@@ -512,9 +504,9 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 			enabled = *it.Enabled
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, relay_forward_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON,
+			`INSERT INTO forwards (node_id, name, listen, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, relay_forward_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.NodeID, name, listen, port, it.PublicPort, span, network, targetsJSON,
 			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, landingInb.ID, upstreamForwardID, now, now,
 		)
 		if err != nil {

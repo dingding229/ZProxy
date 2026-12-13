@@ -56,6 +56,8 @@ export function ForwardRelayFormFields({
   onListenChange,
   port,
   onPortChange,
+  publicPort,
+  onPublicPortChange,
   relayRangeSpan,
   network,
   onNetworkChange,
@@ -91,6 +93,8 @@ export function ForwardRelayFormFields({
   onListenChange: (v: string) => void
   port: string
   onPortChange: (v: string) => void
+  publicPort: string
+  onPublicPortChange: (v: string) => void
   relayRangeSpan: number
   network: ForwardNetwork
   onNetworkChange: (v: ForwardNetwork) => void
@@ -241,6 +245,40 @@ export function ForwardRelayFormFields({
           checked={connLog}
           onChange={onConnLogChange}
         />
+      </div>
+
+      <div className="sm:col-span-2">
+        <details
+          open={Boolean(errors.public_port || publicPort.trim())}
+          className="rounded-[8px] border border-border bg-muted px-3 py-2.5"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
+            <span>高级选项（对外端口映射）</span>
+            <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
+              {publicPort.trim() ? `对外 :${publicPort.trim()}` : '与监听端口相同'} ▾
+            </span>
+          </summary>
+          <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2.5">
+            <Label htmlFor="ff-relay-public-port">对外端口（端口映射，可选）</Label>
+            <Input
+              id="ff-relay-public-port"
+              type="number"
+              min={0}
+              max={65535}
+              placeholder="留空或填 0 表示与监听端口相同"
+              className="tabular-mono"
+              value={publicPort}
+              onChange={(e) => onPublicPortChange(e.target.value)}
+            />
+            {errors.public_port ? (
+              <p className="text-[12px] text-destructive">{errors.public_port}</p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                用于 IPLC / NAT 端口映射：客户端订阅与未配置中转地址的下游转发连此端口，Agent 仍监听上面的真实端口。
+              </p>
+            )}
+          </div>
+        </details>
       </div>
 
       <div className="sm:col-span-2 flex flex-col gap-1.5">

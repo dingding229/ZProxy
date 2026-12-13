@@ -1,4 +1,5 @@
 import type { NodeItem } from '@/api/nodes'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
 import { NodeInstallCard } from './NodeInstallCard'
@@ -25,8 +26,9 @@ export function NodeSettingsTab({
     { label: '所在地区', value: regionLabel, copyable: false },
     { label: '节点地址', value: node.address || '—', copyable: Boolean(node.address) },
     { label: '中转专用地址', value: node.relay_address || '—', copyable: Boolean(node.relay_address) },
-    { label: '上报 IPv4', value: node.reported_ipv4 || '—', copyable: Boolean(node.reported_ipv4) },
-    { label: '上报 IPv6', value: node.reported_ipv6 || '—', copyable: Boolean(node.reported_ipv6) },
+    { label: '手动出口 IP', value: node.egress_ips || '—', copyable: Boolean(node.egress_ips) },
+    { label: '检测到的出口 IP (IPv4)', value: node.reported_ipv4 || '—', copyable: Boolean(node.reported_ipv4) },
+    { label: '检测到的出口 IP (IPv6)', value: node.reported_ipv6 || '—', copyable: Boolean(node.reported_ipv6) },
     { label: 'Agent 来源 IP', value: node.agent_remote_ip || '—', copyable: Boolean(node.agent_remote_ip) },
   ]
 
@@ -34,8 +36,11 @@ export function NodeSettingsTab({
     <div className="flex flex-col gap-4">
       {/* 1. 地址信息 */}
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
           <CardTitle>地址信息</CardTitle>
+          <Button type="button" variant="outline" size="sm" onClick={onEditNode}>
+            编辑地址与出口 IP
+          </Button>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

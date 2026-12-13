@@ -218,10 +218,11 @@ func ExpandNodes(in ExpandInput) []Node {
 		if wantRelay {
 			rangeStart, rangeEnd, isRange := store.InboundPortRange(inb.Protocol, inb.SettingsJSON)
 			for _, re := range in.Relays[inb.ID] {
-				if !re.EffectiveEnabled || re.RelayNodeAddress == "" || re.ListenPort <= 0 {
+				entryPort := re.EffectivePublicPort()
+				if !re.EffectiveEnabled || re.RelayNodeAddress == "" || entryPort <= 0 {
 					continue
 				}
-				relayPort := re.ListenPort
+				relayPort := entryPort
 				if isRange {
 					pU := in.UserPorts[inb.ID]
 					if pU < rangeStart || pU > rangeEnd {
@@ -231,7 +232,7 @@ func ExpandNodes(in ExpandInput) []Node {
 					if re.PortSpan > 0 && offset >= re.PortSpan {
 						continue
 					}
-					relayPort = re.ListenPort + offset
+					relayPort = entryPort + offset
 				}
 				relay := base
 				relay.Entry = EntryRelay

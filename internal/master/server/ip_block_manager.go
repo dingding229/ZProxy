@@ -617,6 +617,9 @@ func buildAllowList(settings store.IPBlockSettings, nodes []store.Node) []string
 		if a, err := netip.ParseAddr(strings.TrimSpace(n.RelayAddress)); err == nil && a.Zone() == "" {
 			add(a.Unmap().String())
 		}
+		for _, ip := range store.ParseEgressIPs(n.EgressIPs) {
+			add(ip)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -641,6 +644,11 @@ func (m *ipBlockManager) buildProtectedPrefixes(ctx context.Context, settings st
 		if a, err := netip.ParseAddr(strings.TrimSpace(n.RelayAddress)); err == nil && a.Zone() == "" {
 			u := a.Unmap()
 			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("节点 %s 中转地址 (%s)", n.Name, u.String())})
+		}
+		for _, ip := range store.ParseEgressIPs(n.EgressIPs) {
+			if pfx, _, err := store.NormalizeIPBlockPrefix(ip); err == nil {
+				list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 出口 IP (%s)", n.Name, ip)})
+			}
 		}
 	}
 	for _, w := range settings.Whitelist {

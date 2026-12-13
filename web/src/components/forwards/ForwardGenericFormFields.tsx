@@ -26,6 +26,8 @@ export function ForwardGenericFormFields({
   onListenChange,
   port,
   onPortChange,
+  publicPort,
+  onPublicPortChange,
   network,
   onNetworkChange,
   targets,
@@ -50,6 +52,8 @@ export function ForwardGenericFormFields({
   onListenChange: (v: string) => void
   port: string
   onPortChange: (v: string) => void
+  publicPort: string
+  onPublicPortChange: (v: string) => void
   network: ForwardNetwork
   onNetworkChange: (v: ForwardNetwork) => void
   targets: TargetDraft[]
@@ -308,34 +312,57 @@ export function ForwardGenericFormFields({
 
       <div className="sm:col-span-2">
         <details
-          open={udpIdleSec.trim() !== ''}
+          open={Boolean(udpIdleSec.trim() !== '' || publicPort.trim() !== '' || errors.public_port)}
           className="rounded-[8px] border border-border bg-muted px-3 py-2.5"
         >
           <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
-            <span>高级设置（UDP 空闲超时）</span>
+            <span>高级选项（对外端口、UDP 空闲超时）</span>
             <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
-              {udpIdleSec.trim() ? `当前 ${udpIdleSec.trim()}s` : '默认 60s'} ▾
+              {publicPort.trim() ? `对外 :${publicPort.trim()} · ` : ''}
+              {udpIdleSec.trim() ? `${udpIdleSec.trim()}s` : '默认 60s'} ▾
             </span>
           </summary>
-          <div className="mt-2.5 border-t border-border pt-2.5 flex flex-col gap-1.5">
-            <Label htmlFor="ff-udp-idle">UDP 会话空闲超时（秒）</Label>
-            <Input
-              id="ff-udp-idle"
-              type="number"
-              min={0}
-              max={3600}
-              placeholder="默认 60 秒"
-              className="tabular-mono"
-              value={udpIdleSec}
-              onChange={(e) => onUdpIdleSecChange(e.target.value)}
-            />
-            {errors.udp_idle_sec ? (
-              <p className="text-[12px] text-destructive">{errors.udp_idle_sec}</p>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">
-                留空使用默认 60 秒；自定义范围 10–3600 秒
-              </p>
-            )}
+          <div className="mt-2.5 flex flex-col gap-3 border-t border-border pt-2.5">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="ff-public-port">对外端口（端口映射，可选）</Label>
+              <Input
+                id="ff-public-port"
+                type="number"
+                min={0}
+                max={65535}
+                placeholder="留空或填 0 表示与监听端口相同"
+                className="tabular-mono"
+                value={publicPort}
+                onChange={(e) => onPublicPortChange(e.target.value)}
+              />
+              {errors.public_port ? (
+                <p className="text-[12px] text-destructive">{errors.public_port}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  用于 IPLC / NAT 端口映射：留空或填 0 表示与监听端口一致，Agent 仍监听真实端口。
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="ff-udp-idle">UDP 会话空闲超时（秒）</Label>
+              <Input
+                id="ff-udp-idle"
+                type="number"
+                min={0}
+                max={3600}
+                placeholder="默认 60 秒"
+                className="tabular-mono"
+                value={udpIdleSec}
+                onChange={(e) => onUdpIdleSecChange(e.target.value)}
+              />
+              {errors.udp_idle_sec ? (
+                <p className="text-[12px] text-destructive">{errors.udp_idle_sec}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  留空使用默认 60 秒；自定义范围 10–3600 秒
+                </p>
+              )}
+            </div>
           </div>
         </details>
       </div>

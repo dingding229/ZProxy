@@ -25,6 +25,7 @@ type forwardDTO struct {
 	Name           string                  `json:"name"`
 	Listen         string                  `json:"listen"`
 	Port           int                     `json:"port"`
+	PublicPort     int                     `json:"public_port"`
 	PortEnd        int                     `json:"port_end"`
 	Network        string                  `json:"network"`
 	Targets        []wire.ForwardTarget    `json:"targets"`
@@ -95,6 +96,7 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 		Name:           f.Name,
 		Listen:         f.Listen,
 		Port:           f.Port,
+		PublicPort:     f.PublicPort,
 		PortEnd:        f.PortEnd(),
 		Network:        f.Network,
 		Targets:        targets,
@@ -182,6 +184,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		Name           string               `json:"name"`
 		Listen         string               `json:"listen"`
 		Port           int                  `json:"port"`
+		PublicPort     int                  `json:"public_port"`
 		Network        string               `json:"network"`
 		Targets        []wire.ForwardTarget `json:"targets"`
 		HealthCheck    bool                 `json:"health_check"`
@@ -208,6 +211,10 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", "port must be 0 or between 1 and 65535")
 			return
 		}
+		if ppCode, ppMsg := validatePublicPort(req.PublicPort, 1); ppCode != "" {
+			writeError(w, http.StatusBadRequest, ppCode, ppMsg)
+			return
+		}
 		listen := strings.TrimSpace(req.Listen)
 		if listen != "" {
 			if _, perr := netip.ParseAddr(listen); perr != nil {
@@ -216,11 +223,12 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		item := store.RelayCreateItem{
-			NodeID:  req.NodeID,
-			Port:    req.Port,
-			Listen:  listen,
-			Name:    strings.TrimSpace(req.Name),
-			Network: strings.TrimSpace(req.Network),
+			NodeID:     req.NodeID,
+			Port:       req.Port,
+			PublicPort: req.PublicPort,
+			Listen:     listen,
+			Name:       strings.TrimSpace(req.Name),
+			Network:    strings.TrimSpace(req.Network),
 		}
 		var (
 			created       []store.Forward

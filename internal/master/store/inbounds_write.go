@@ -27,9 +27,9 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, userIDs
 	now := Now()
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		inb.NodeID, inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		`INSERT INTO inbounds (node_id, tag, name, protocol, listen, port, public_port, settings_json, cert_id, access_log, all_users, enabled, sort, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inb.NodeID, inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.PublicPort, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, now,
 	)
 	if err != nil {
@@ -139,10 +139,10 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE inbounds
-		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, settings_json = ?, cert_id = ?,
+		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, public_port = ?, settings_json = ?, cert_id = ?,
 		        access_log = ?, all_users = ?, enabled = ?, sort = ?, updated_at = ?
 		  WHERE id = ?`,
-		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON, nullableID(certID),
+		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.PublicPort, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.AllUsers), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,
 	)
 	if err != nil {

@@ -272,7 +272,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 }
 
 const forwardSelectJoined = `
-	SELECT f.id, f.node_id, n.name, f.name, f.listen, f.port, f.port_span, f.network,
+	SELECT f.id, f.node_id, n.name, f.name, f.listen, f.port, f.public_port, f.port_span, f.network,
 	       f.targets, f.health_check, f.conn_log, f.udp_idle_sec,
 	       f.enabled, f.remark, f.relay_inbound_id, f.relay_forward_id, f.created_at, f.updated_at,
 	       COALESCE(i.tag, ''), COALESCE(i.name, ''), COALESCE(i.protocol, ''), COALESCE(i.port, 0), COALESCE(i.enabled, 0),

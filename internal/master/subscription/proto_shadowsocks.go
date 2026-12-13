@@ -24,7 +24,7 @@ func parseShadowsocksNode(inb store.Inbound, u store.User, landingNode store.Nod
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Combo:      ComboShadowsocksAEAD,
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        s.UDP,
 		Method:     s.Method,
 		Password:   u.SSKey,

@@ -67,10 +67,21 @@ export function formatPortRange(port: number, portEnd?: number | null): string {
   return String(port)
 }
 
-export function formatForwardListen(listen: string, port: number, portEnd?: number | null): string {
+export function formatForwardListen(
+  listen: string,
+  port: number,
+  portEnd?: number | null,
+  publicPort?: number | null,
+): string {
   const ip = listen || '::'
   const host = ip.includes(':') && !ip.startsWith('[') ? `[${ip}]` : ip
-  return `${host}:${formatPortRange(port, portEnd)}`
+  const listenRange = formatPortRange(port, portEnd)
+  if (publicPort && publicPort > 0 && publicPort !== port) {
+    const span = portEnd && portEnd > port ? portEnd - port + 1 : 1
+    const pubRange = span > 1 ? formatPortRange(publicPort, publicPort + span - 1) : String(publicPort)
+    return `${pubRange} → ${host}:${listenRange}`
+  }
+  return `${host}:${listenRange}`
 }
 
 export function formatForwardNetwork(network: string): string {

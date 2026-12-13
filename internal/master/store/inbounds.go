@@ -19,6 +19,7 @@ type Inbound struct {
 	Protocol     string
 	Listen       string
 	Port         int
+	PublicPort   int
 	SettingsJSON string
 	AccessLog    bool
 	AllUsers     bool
@@ -29,6 +30,14 @@ type Inbound struct {
 	CertID       int64
 	UserIDs      []int64
 	UserPorts    []UserPort
+}
+
+// EffectivePublicPort 返回对外映射端口；未设置（<=0）时返回监听端口 Port。
+func (inb Inbound) EffectivePublicPort() int {
+	if inb.PublicPort > 0 {
+		return inb.PublicPort
+	}
+	return inb.Port
 }
 
 type User struct {
@@ -57,15 +66,15 @@ type User struct {
 	UpdatedAt         int64
 }
 
-const inboundColumns = `id, node_id, tag, name, protocol, listen, port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
+const inboundColumns = `id, node_id, tag, name, protocol, listen, port, public_port, settings_json, access_log, all_users, enabled, sort, created_at, updated_at`
 
-const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.name, i.protocol, i.listen, i.port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
+const inboundWithNodeColumns = `i.id, i.node_id, n.name, i.tag, i.name, i.protocol, i.listen, i.port, i.public_port, i.settings_json, i.access_log, i.all_users, i.enabled, i.sort, i.created_at, i.updated_at`
 
 func scanInbound(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
 	var accessLog, allUsers, enabled int
 	if err := scan(
-		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
+		&inb.ID, &inb.NodeID, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port, &inb.PublicPort,
 		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err
@@ -81,7 +90,7 @@ func scanInboundWithNode(scan func(dest ...any) error) (Inbound, error) {
 	var inb Inbound
 	var accessLog, allUsers, enabled int
 	if err := scan(
-		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port,
+		&inb.ID, &inb.NodeID, &inb.NodeName, &inb.Tag, &inb.Name, &inb.Protocol, &inb.Listen, &inb.Port, &inb.PublicPort,
 		&inb.SettingsJSON, &accessLog, &allUsers, &enabled, &inb.Sort, &inb.CreatedAt, &inb.UpdatedAt,
 	); err != nil {
 		return Inbound{}, err

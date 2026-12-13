@@ -96,6 +96,7 @@ export const forwardSchema = z.object({
     }),
   listen: z.string(),
   port: z.number().int(),
+  public_port: z.number().int().optional().default(0),
   port_end: z.number().int().optional(),
   network: forwardNetworkSchema,
   targets: z
@@ -135,6 +136,7 @@ export const createForwardRequestSchema = z.object({
   name: z.string().trim().optional(),
   listen: z.string().optional(),
   port: z.number().int().min(0).max(65535),
+  public_port: z.number().int().min(0).max(65535).optional(),
   network: forwardNetworkSchema.optional(),
   relay_inbound_id: z.number().int().positive().optional(),
   relay_forward_id: z.number().int().positive().optional(),
@@ -151,6 +153,7 @@ export const updateForwardRequestSchema = z.object({
   name: z.string().trim().min(1).optional(),
   listen: z.string().optional(),
   port: z.number().int().min(1).max(65535).optional(),
+  public_port: z.number().int().min(0).max(65535).optional(),
   network: forwardNetworkSchema.optional(),
   relay_inbound_id: z.number().int().positive().nullable().optional(),
   relay_forward_id: z.number().int().positive().nullable().optional(),
@@ -198,6 +201,7 @@ export const createInboundRelaysRequestSchema = z.object({
       z.object({
         node_id: z.number().int().positive(),
         port: z.number().int().min(0).max(65535).optional(),
+        public_port: z.number().int().min(0).max(65535).optional(),
         listen: z.string().optional(),
         name: z.string().optional(),
         network: forwardNetworkSchema.optional(),

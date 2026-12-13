@@ -88,7 +88,7 @@ export function NodeInboundsTab({
                 </TableHeader>
                 <TableBody>
                   {inbounds.map((ib) => {
-                    const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                    const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
                     const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
                     const effectiveNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
                     const certWarn = Boolean(effectiveNotAfter && isCertExpiringSoon(effectiveNotAfter))
@@ -155,7 +155,7 @@ export function NodeInboundsTab({
             </div>
             <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
               {inbounds.map((ib) => {
-                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
                 const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
                 return (
                   <Link

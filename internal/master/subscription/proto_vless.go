@@ -62,7 +62,7 @@ func parseVLESSNode(inb store.Inbound, u store.User, landingNode store.Node, _ m
 	n := Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        s.UDP,
 		UUID:       u.UUID,
 		Flow:       s.Flow,
@@ -351,7 +351,7 @@ func applyXHTTPSplit(n *Node, sp store.XHTTPSplitDetail, fallbackNodeAddr string
 	n.ProtoLabel = "VLESS XHTTP 分离"
 	n.XHTTPSplit = &XHTTPSplitDownload{
 		Address:     dlAddr,
-		Port:        sp.DownloadInbound.Port,
+		Port:        sp.DownloadInbound.EffectivePublicPort(),
 		SNI:         dlSNI,
 		PublicKey:   pubKey,
 		ShortID:     dlShortID,

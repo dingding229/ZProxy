@@ -18,8 +18,9 @@ type relaySummaryDTO struct {
 	ForwardID int64            `json:"forward_id"`
 	NodeID    int64            `json:"node_id"`
 	NodeName  string           `json:"node_name"`
-	Port      int              `json:"port"`
-	PortEnd   int              `json:"port_end"`
+	Port       int              `json:"port"`
+	PublicPort int              `json:"public_port,omitempty"`
+	PortEnd    int              `json:"port_end"`
 	Status    string           `json:"status"`
 	Chain     []store.ChainHop `json:"chain,omitempty"`
 }
@@ -54,8 +55,9 @@ func (s *Server) toRelaySummary(f store.Forward) relaySummaryDTO {
 		ForwardID: f.ID,
 		NodeID:    f.NodeID,
 		NodeName:  f.NodeName,
-		Port:      f.Port,
-		PortEnd:   f.PortEnd(),
+		Port:       f.Port,
+		PublicPort: f.PublicPort,
+		PortEnd:    f.PortEnd(),
 		Status:    s.relayStatus(f),
 	}
 }
@@ -109,8 +111,9 @@ func (s *Server) toRelaySummaryWithChain(f store.Forward, ch *store.ForwardChain
 		ForwardID: f.ID,
 		NodeID:    f.NodeID,
 		NodeName:  f.NodeName,
-		Port:      f.Port,
-		PortEnd:   f.PortEnd(),
+		Port:       f.Port,
+		PublicPort: f.PublicPort,
+		PortEnd:    f.PortEnd(),
 		Status:    status,
 		Chain:     hops,
 	}
@@ -204,11 +207,12 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 
 	var req struct {
 		Items []struct {
-			NodeID  int64  `json:"node_id"`
-			Port    int    `json:"port"`
-			Listen  string `json:"listen"`
-			Name    string `json:"name"`
-			Network string `json:"network"`
+			NodeID     int64  `json:"node_id"`
+			Port       int    `json:"port"`
+			PublicPort int    `json:"public_port"`
+			Listen     string `json:"listen"`
+			Name       string `json:"name"`
+			Network    string `json:"network"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -230,6 +234,10 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].port must be 0 or between 1 and 65535", i))
 			return
 		}
+		if ppCode, ppMsg := validatePublicPort(it.PublicPort, 1); ppCode != "" {
+			writeError(w, http.StatusBadRequest, ppCode, fmt.Sprintf("items[%d].%s", i, ppMsg))
+			return
+		}
 		listen := strings.TrimSpace(it.Listen)
 		if listen != "" {
 			if _, err := netip.ParseAddr(listen); err != nil {
@@ -238,11 +246,12 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		items = append(items, store.RelayCreateItem{
-			NodeID:  it.NodeID,
-			Port:    it.Port,
-			Listen:  listen,
-			Name:    strings.TrimSpace(it.Name),
-			Network: strings.TrimSpace(it.Network),
+			NodeID:     it.NodeID,
+			Port:       it.Port,
+			PublicPort: it.PublicPort,
+			Listen:     listen,
+			Name:       strings.TrimSpace(it.Name),
+			Network:    strings.TrimSpace(it.Network),
 		})
 	}
 
@@ -336,11 +345,12 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 
 	var req struct {
 		Items []struct {
-			NodeID  int64  `json:"node_id"`
-			Port    int    `json:"port"`
-			Listen  string `json:"listen"`
-			Name    string `json:"name"`
-			Network string `json:"network"`
+			NodeID     int64  `json:"node_id"`
+			Port       int    `json:"port"`
+			PublicPort int    `json:"public_port"`
+			Listen     string `json:"listen"`
+			Name       string `json:"name"`
+			Network    string `json:"network"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -362,6 +372,10 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].port must be 0 or between 1 and 65535", i))
 			return
 		}
+		if ppCode, ppMsg := validatePublicPort(it.PublicPort, 1); ppCode != "" {
+			writeError(w, http.StatusBadRequest, ppCode, fmt.Sprintf("items[%d].%s", i, ppMsg))
+			return
+		}
 		listen := strings.TrimSpace(it.Listen)
 		if listen != "" {
 			if _, err := netip.ParseAddr(listen); err != nil {
@@ -370,11 +384,12 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		items = append(items, store.RelayCreateItem{
-			NodeID:  it.NodeID,
-			Port:    it.Port,
-			Listen:  listen,
-			Name:    strings.TrimSpace(it.Name),
-			Network: strings.TrimSpace(it.Network),
+			NodeID:     it.NodeID,
+			Port:       it.Port,
+			PublicPort: it.PublicPort,
+			Listen:     listen,
+			Name:       strings.TrimSpace(it.Name),
+			Network:    strings.TrimSpace(it.Network),
 		})
 	}
 

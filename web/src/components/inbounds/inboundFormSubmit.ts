@@ -14,6 +14,7 @@ export interface InboundPayload {
   protocol: ProtocolId
   listen: string
   port: number
+  public_port: number
   settings: Record<string, unknown>
   access_log: boolean
   all_users: boolean
@@ -34,6 +35,7 @@ export function buildInboundFormFromDetail(d: Inbound): InboundFormValues {
   next.tag = d.tag
   next.listen = d.listen || '::'
   next.port = String(d.port)
+  next.publicPort = d.public_port && d.public_port > 0 ? String(d.public_port) : ''
   next.allUsers = d.all_users
   next.userIds = d.user_ids ?? []
   next.accessLog = d.access_log
@@ -86,6 +88,12 @@ export function validateAndBuildInboundPayload(
   const portNum = isRange ? 0 : Number(vals.port)
   if (!isRange && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
     setError('port', { message: '端口须为 1–65535 的整数' })
+    valid = false
+  }
+  const pubRaw = vals.publicPort.trim()
+  const publicPortNum = pubRaw === '' ? 0 : Number(pubRaw)
+  if (!Number.isInteger(publicPortNum) || publicPortNum < 0 || publicPortNum > 65535) {
+    setError('publicPort', { message: '对外端口须为 0（同监听端口）或 1–65535 的整数' })
     valid = false
   }
   if (!vals.allUsers && vals.userIds.length === 0) {
@@ -141,6 +149,7 @@ export function validateAndBuildInboundPayload(
     protocol: vals.protocol,
     listen: vals.listen.trim() || '::',
     port: portNum,
+    public_port: publicPortNum,
     settings: adapter.serialize(vals, ctx),
     access_log: vals.accessLog,
     all_users: vals.allUsers,
