@@ -83,6 +83,7 @@ export function ForwardsRelayList({
                       listen={f.listen}
                       port={f.port}
                       portEnd={f.port_end}
+                      publicPort={f.public_port}
                       network={f.network}
                       hideNetwork
                     />
@@ -169,7 +170,7 @@ export function ForwardsRelayList({
               <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
                 <span>{f.node_name}</span>
                 <span className="tabular-mono">
-                  {formatForwardListen(f.listen, f.port, f.port_end)} ({formatForwardNetwork(f.network)})
+                  {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} ({formatForwardNetwork(f.network)})
                 </span>
               </div>
               <div className="tabular-mono flex items-center justify-between gap-2 text-[12px]">

@@ -43,6 +43,7 @@ type inboundDTO struct {
 	Protocol        string            `json:"protocol"`
 	Listen          string            `json:"listen"`
 	Port            int               `json:"port"`
+	PublicPort      int               `json:"public_port"`
 	Settings        json.RawMessage   `json:"settings"`
 	PublicKey       string            `json:"public_key,omitempty"`
 	VLESSEncryption string            `json:"vless_encryption,omitempty"`
@@ -141,6 +142,7 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		Protocol:        inb.Protocol,
 		Listen:          inb.Listen,
 		Port:            inb.Port,
+		PublicPort:      inb.PublicPort,
 		Settings:        settings,
 		PublicKey:       pubKey,
 		VLESSEncryption: vlessEnc,
@@ -155,6 +157,19 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		CreatedAt:       inb.CreatedAt,
 		UpdatedAt:       inb.UpdatedAt,
 	}
+}
+
+func validatePublicPort(publicPort, span int) (string, string) {
+	if publicPort == 0 {
+		return "", ""
+	}
+	if publicPort < 0 || publicPort > 65535 {
+		return "bad_request", "public_port must be 0 or between 1 and 65535"
+	}
+	if span > 1 && publicPort+span-1 > 65535 {
+		return "bad_request", fmt.Sprintf("public_port range %d-%d exceeds 65535", publicPort, publicPort+span-1)
+	}
+	return "", ""
 }
 
 func validateInbound(tag, protocol, listen string, port int, rawSettings json.RawMessage, existing *store.Inbound) (string, string, int, string, string) {

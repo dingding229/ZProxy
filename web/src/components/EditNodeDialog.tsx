@@ -36,6 +36,7 @@ const schema = z.object({
     .trim()
     .max(255, '中转专用地址过长')
     .refine((v) => !v || isValidNodeAddress(v), '中转专用地址必须是合法的域名、IPv4 或 IPv6 地址'),
+  egress_ips: z.string().trim().max(2048, '出口 IP 列表过长'),
 })
 
 type FormValues = z.infer<typeof schema>
@@ -64,6 +65,7 @@ export function EditNodeDialog({
       name: node.name,
       address: node.address,
       relay_address: node.relay_address ?? '',
+      egress_ips: node.egress_ips ?? '',
     },
   })
 
@@ -81,6 +83,7 @@ export function EditNodeDialog({
       name: node.name,
       address: node.address,
       relay_address: node.relay_address ?? '',
+      egress_ips: node.egress_ips ?? '',
     })
     setCountryCode(node.country_code ?? '')
     setQuotaForm(defaultQuotaFormState(node))
@@ -96,6 +99,7 @@ export function EditNodeDialog({
         name: values.name,
         address: values.address,
         relay_address: values.relay_address,
+        egress_ips: values.egress_ips,
         country_code: countryCode,
         ...quotaFormToPatch(quotaForm),
       })
@@ -187,7 +191,7 @@ export function EditNodeDialog({
             />
             {(node.reported_ipv4 || node.reported_ipv6) && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <span className="text-[11.5px] text-muted-foreground">Agent 上报：</span>
+                <span className="text-[11.5px] text-muted-foreground">检测到的出口 IP：</span>
                 {node.reported_ipv4 && (
                   <button
                     type="button"
@@ -236,6 +240,26 @@ export function EditNodeDialog({
             ) : (
               <p className="m-0 text-[11.5px] text-muted-foreground">
                 留空时中转入口自动使用公网地址；变更后指向本节点的中转入口目标会自动同步。
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-node-egress-ips">出口 IP（可选）</Label>
+            <textarea
+              id="edit-node-egress-ips"
+              rows={2}
+              className="tabular-mono w-full rounded-[6px] border border-input bg-background px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              placeholder="多个 IPv4 / IPv6 用逗号或换行分隔，例如：203.0.113.10, 2001:db8::1"
+              autoComplete="off"
+              spellCheck={false}
+              {...register('egress_ips')}
+            />
+            {errors.egress_ips ? (
+              <p className="m-0 text-[11.5px] text-destructive">{errors.egress_ips.message}</p>
+            ) : (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                IPLC / 多出口服务器访问落地机时对方看到的源 IP（自动与检测到的出口 IP 合并加入白名单与 IP 封禁保护列表）。
               </p>
             )}
           </div>

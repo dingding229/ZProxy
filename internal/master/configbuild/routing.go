@@ -331,7 +331,7 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 	out := wire.NodeOutboundSettings{
 		Protocol: inb.Protocol,
 		Server:   targetNode.Address,
-		Port:     inb.Port,
+		Port:     inb.EffectivePublicPort(),
 	}
 
 	switch inb.Protocol {

@@ -291,6 +291,7 @@ export interface NodeItem {
   name: string
   address: string
   relay_address?: string
+  egress_ips?: string
   country_code?: string
   effective_country_code?: string
   reported_ipv4?: string

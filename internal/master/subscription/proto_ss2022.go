@@ -28,7 +28,7 @@ func parseSS2022Node(inb store.Inbound, u store.User, landingNode store.Node, us
 	n := Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        s.UDP,
 		Method:     s.Method,
 		UserKey:    userKey,
@@ -39,6 +39,11 @@ func parseSS2022Node(inb store.Inbound, u store.User, landingNode store.Node, us
 		port := userPorts[inb.ID]
 		if port <= 0 {
 			return Node{}, false
+		}
+		if inb.PublicPort > 0 {
+			if rangeStart, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok && port >= rangeStart {
+				port = inb.PublicPort + (port - rangeStart)
+			}
 		}
 		n.Port = port
 		n.Combo = ComboSS2022ChaCha20

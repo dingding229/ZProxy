@@ -207,7 +207,7 @@ export function NodeOverviewTab({
           ) : (
             <div className="flex flex-col divide-y divide-border">
               {inbounds.map((ib) => {
-                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
                 return (
                   <Link
                     key={ib.id}

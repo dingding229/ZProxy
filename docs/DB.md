@@ -25,8 +25,8 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 
 | 表名 | 迁移 | 主键 | 用途 |
 |---|---|---|---|
-| `nodes` | 00001, 00010, 00014, 00021 | `id` | 被控端节点信息、令牌哈希、配置版本（revision/applied_rev）、路由方案、服务器流量额度与网卡计数状态 |
-| `inbounds` | 00001, 00003, 00011 | `id` | 节点上的代理入站配置（protocol、listen、port、settings_json、cert_id、all_users） |
+| `nodes` | 00001, 00002 | `id` | 被控端节点信息、令牌哈希、配置版本（revision/applied_rev）、中转专用地址（`relay_address`）、手工出口 IP（`egress_ips`）、检测到的出口 IP（`reported_ipv4`/`reported_ipv6`）、路由方案、服务器流量额度与网卡计数状态 |
+| `inbounds` | 00001, 00002 | `id` | 节点上的代理入站配置（protocol、listen、port、对外映射端口 `public_port`、settings_json、cert_id、all_users） |
 | `users` | 00001, 00002, 00013 | `id` | 代理用户凭据（UUID、ss_key、anytls_pass、socks、snell_psk）、订阅令牌与活跃时间 |
 | `inbound_users` | 00001 | `(inbound_id, user_id)` | 无套餐用户的入站显式授权多对多表（`all_users = 0` 时生效） |
 | `user_ports` | 00004 | `(inbound_id, user_id)` | 独占端口协议（Snell、SS2022 chacha20）按 `(node_id, port)` 唯一分配的用户端口 |
@@ -47,7 +47,7 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 
 | 表名 | 迁移 | 主键 | 用途 |
 |---|---|---|---|
-| `forwards` | 00006, 00010 | `id` | 节点端口转发规则（`kind='generic'` 通用转发；`kind='relay'` 关联落地入站的中转入口） |
+| `forwards` | 00001, 00002 | `id` | 节点中转与端口转发规则（`port`、`public_port` 对外映射端口、`port_span`、`relay_inbound_id`、`relay_forward_id`） |
 | `forward_traffic_hourly` | 00006 | `(forward_id, hour_ts)` | 转发规则按小时聚合的上下行流量 |
 | `forward_conn_logs` | 00006 | `id` | 开启 `conn_log` 的转发规则新连接来源记录 |
 

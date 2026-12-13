@@ -25,7 +25,7 @@ func parseAnyTLSNode(inb store.Inbound, u store.User, landingNode store.Node, _ 
 	n := Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        true,
 		Password:   u.AnyTLSPass,
 		Security:   secType,

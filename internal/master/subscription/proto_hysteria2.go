@@ -21,7 +21,7 @@ func parseHysteria2Node(inb store.Inbound, u store.User, landingNode store.Node,
 	n := Node{
 		ProtoLabel: ProtocolDisplayName(inb.Protocol, inb.SettingsJSON),
 		Server:     landingNode.Address,
-		Port:       inb.Port,
+		Port:       inb.EffectivePublicPort(),
 		UDP:        s.UDP,
 		Password:   u.UUID, // 见 docs/design/protocol-contract.md §2
 		Security:   "tls",

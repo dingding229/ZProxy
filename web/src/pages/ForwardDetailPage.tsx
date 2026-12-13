@@ -218,7 +218,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               {fwd.node_name}
             </Link>
             {' · '}
-            {formatForwardListen(fwd.listen, fwd.port, fwd.port_end)}
+            {formatForwardListen(fwd.listen, fwd.port, fwd.port_end, fwd.public_port)}
             {' · '}
             {formatForwardNetwork(fwd.network)}
             {isRelay && (fwd.relay_inbound || fwd.relay_forward_id || (fwd.chain?.hops?.length ?? 0) > 0) ? (

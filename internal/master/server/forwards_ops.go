@@ -39,6 +39,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		Name           *string               `json:"name"`
 		Listen         *string               `json:"listen"`
 		Port           *int                  `json:"port"`
+		PublicPort     *int                  `json:"public_port"`
 		PortSpan       *int                  `json:"port_span"`
 		Network        *string               `json:"network"`
 		RelayInboundID *int64                `json:"relay_inbound_id"`
@@ -134,6 +135,14 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	if req.Port != nil {
 		in.Port = *req.Port
 	}
+	publicPort := existing.PublicPort
+	if req.PublicPort != nil {
+		publicPort = *req.PublicPort
+	}
+	if ppCode, ppMsg := validatePublicPort(publicPort, existing.PortSpan); ppCode != "" {
+		writeError(w, http.StatusBadRequest, ppCode, ppMsg)
+		return
+	}
 	if req.Network != nil {
 		in.Network = *req.Network
 	}
@@ -169,6 +178,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		Name:        v.Name,
 		Listen:      v.Listen,
 		Port:        v.Port,
+		PublicPort:  publicPort,
 		Network:     v.Network,
 		Targets:     v.Targets,
 		HealthCheck: v.HealthCheck,

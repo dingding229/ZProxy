@@ -279,19 +279,13 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 		var targetHost string
 		var targetPortBase int
 		if ch.UpstreamForward != nil && ch.UpstreamNode != nil {
-			targetHost = strings.TrimSpace(ch.UpstreamNode.RelayAddress)
-			if targetHost == "" {
-				targetHost = strings.TrimSpace(ch.UpstreamNode.Address)
-			}
-			targetPortBase = ch.UpstreamForward.Port
+			targetHost, targetPortBase = store.RelayTargetHostPort(*ch.UpstreamNode, ch.UpstreamForward.Port, ch.UpstreamForward.PublicPort)
 		} else {
-			targetHost = strings.TrimSpace(ln.RelayAddress)
-			if targetHost == "" {
-				targetHost = strings.TrimSpace(ln.Address)
-			}
+			rangeStart := inb.Port
 			if s, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok {
-				targetPortBase = s
+				rangeStart = s
 			}
+			targetHost, targetPortBase = store.RelayTargetHostPort(ln, rangeStart, inb.PublicPort)
 		}
 
 		out[f.ID] = RelayLandingContext{
@@ -558,16 +552,17 @@ func expandRangeRelayForward(
 		return nil
 	}
 	host := strings.TrimSpace(rc.TargetHost)
+	targetPortBase := rc.TargetPortBase
 	if host == "" {
-		host = strings.TrimSpace(rc.LandingNode.RelayAddress)
-		if host == "" {
-			host = strings.TrimSpace(rc.LandingNode.Address)
+		var fallbackPort int
+		host, fallbackPort = store.RelayTargetHostPort(rc.LandingNode, rangeStart, rc.Inbound.PublicPort)
+		if targetPortBase <= 0 {
+			targetPortBase = fallbackPort
 		}
 	}
 	if host == "" {
 		return nil
 	}
-	targetPortBase := rc.TargetPortBase
 	if targetPortBase <= 0 {
 		targetPortBase = rangeStart
 	}

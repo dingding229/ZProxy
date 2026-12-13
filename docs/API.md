@@ -133,10 +133,10 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
-| `POST /api/nodes` | 创建节点（`201 Created`），可选 `country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
-| `GET /api/nodes/{id}` | 获取单个节点详情（含 `country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
-| `PUT /api/nodes/{id}` | 更新节点名称、地址、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
+| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`、中转地址 `relay_address`、手工出口 IP `egress_ips`、检测到的出口 IP `reported_ipv4`/`reported_ipv6`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
+| `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，自动规范化去重，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
+| `GET /api/nodes/{id}` | 获取单个节点详情（含 `relay_address`、`egress_ips`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
+| `PUT /api/nodes/{id}` | 更新节点名称、地址、`relay_address`、`egress_ips`（支持逗号/换行分隔的多个 IPv4/IPv6，非法返回 `400 invalid_egress_ips`；变更后自动向全节点推送更新后的 IP 封禁白名单）、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
 | `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
 | `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
 | `GET /api/nodes/{id}/status` | 获取节点最近一次心跳与 `config.result` 应用结果。 |
@@ -213,9 +213,9 @@
 |---|---|
 | `GET /api/inbounds` | 列出全部节点的入站（附带中转摘要 `relays`、XHTTP 分离绑定 `xhttp_split`、证书信息）。 |
 | `GET /api/nodes/{id}/inbounds` | 列出指定节点的入站。 |
-| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。可选 `name`（显示名称，去首尾空白最长 64 字符，允许 emoji/空格/`|`；不传或为空时按 `<国旗> <节点名> \| <协议显示名>` 自动生成，同节点自动重名依次追加 ` 2`、` 3`…）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
-| `GET /api/inbounds/{id}` | 获取单个入站详情（含显示名称 `name` 与内部标识 `tag`；私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
-| `PUT /api/inbounds/{id}` | 更新入站（支持更新 `name`，传空字符串将重新自动生成；未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置。 |
+| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。可选 `public_port`（对外映射端口，`0` 表示与监听端口相同，`1–65535` 用于 IPLC/NAT 端口映射，订阅与未配置 `relay_address` 的上游中转使用该端口，Agent 仍监听 `port`）、`name`（显示名称，去首尾空白最长 64 字符，允许 emoji/空格/`|`；不传或为空时按 `<国旗> <节点名> \| <协议显示名>` 自动生成，同节点自动重名依次追加 ` 2`、` 3`…）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
+| `GET /api/inbounds/{id}` | 获取单个入站详情（含 `port`、`public_port`、显示名称 `name` 与内部标识 `tag`；私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
+| `PUT /api/inbounds/{id}` | 更新入站（支持更新 `public_port`、`name`，传空字符串将重新自动生成；未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置（同时自动同步指向该入站的中转目标）。 |
 | `DELETE /api/inbounds/{id}` | 删除入站。若被中转、XHTTP 分离或出站引用，返回 `409 inbound_in_use`（含引用详情）。 |
 | `POST /api/inbounds/reality-keypair` | 生成一对 x25519 REALITY 密钥：`{"private_key": "...", "public_key": "..."}`。 |
 | `POST /api/inbounds/vless-enc-keypair` | 生成 VLESS Encryption 服务端/客户端密钥串：`{"decryption": "...", "encryption": "..."}`。 |
@@ -259,8 +259,8 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>&kind=generic|relay`）；每条转发包含 `port`、`port_end`、以及中转链路字段 `relay_forward_id` 与 `chain`（`{hops: [{forward_id, node_id, node_name, port, port_end}], inbound: {...}}`）。 |
-| `POST /api/forwards` | 创建端口转发（`201 Created`）；传 `relay_inbound_id` 或 `relay_forward_id`（二选一）可创建单跳或多层中转转发（总跳数 ≤ 5，超限返回 `400 forward_chain_too_long`，成环返回 `400`，`network` 须为上游子集）；端口冲突返回 `409 port_conflict`。 |
+| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>`）；每条转发包含 `port`、`public_port`（对外映射端口，`0` 表示与监听端口相同）、`port_end`、以及中转链路字段 `relay_forward_id` 与 `chain`（`{hops: [{forward_id, node_id, node_name, port, port_end}], inbound: {...}}`）。 |
+| `POST /api/forwards` | 创建端口转发（`201 Created`），可选 `public_port`（`0` 或 `1–65535`，对外端口映射）；传 `relay_inbound_id` 或 `relay_forward_id`（二选一）可创建单跳或多层中转转发（总跳数 ≤ 5，超限返回 `400 forward_chain_too_long`，成环返回 `400`，`network` 须为上游子集）；端口冲突返回 `409 port_conflict`。 |
 | `GET /api/forwards/{id}` | 获取单条转发详情（含 `port_end`、`relay_forward_id`、`chain`）。 |
 | `PUT /api/forwards/{id}` | 更新转发规则并级联重建下游转发；中转入口可修改 `port`、`network` 及目标（`relay_inbound_id` / `relay_forward_id`），`port_span` / `targets` / `balance` 锁定（`400 relay_locked`）。 |
 | `DELETE /api/forwards/{id}` | 删除转发规则并推送配置；若被下游多层转发引用返回 `409 forward_in_use`（`error.details.downstreams` 列出引用它的下游转发 `id` / `name` / `node_id` / `node_name`）。 |

@@ -71,7 +71,7 @@ export function NodeForwardsCards({
                         </Link>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
-                        <ForwardListenCell listen={f.listen} port={f.port} network={f.network} />
+                        <ForwardListenCell listen={f.listen} port={f.port} publicPort={f.public_port} network={f.network} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <ForwardTargetsCell forward={f} />
@@ -108,7 +108,7 @@ export function NodeForwardsCards({
                   </div>
                   <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                     <span>
-                      {formatForwardListen(f.listen, f.port)} · {f.network.toUpperCase()}
+                      {formatForwardListen(f.listen, f.port, undefined, f.public_port)} · {f.network.toUpperCase()}
                     </span>
                     <span>
                       {f.targets[0]?.addr || '—'}
@@ -165,6 +165,7 @@ export function NodeForwardsCards({
                               listen={f.listen}
                               port={f.port}
                               portEnd={f.port_end}
+                              publicPort={f.public_port}
                               network={f.network}
                             />
                           </TableCell>
@@ -202,7 +203,7 @@ export function NodeForwardsCards({
                         <ForwardStatusBadge forward={f} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port, f.port_end)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
+                        {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
                       </div>
                     </Link>
                   ))}
@@ -250,6 +251,7 @@ export function NodeForwardsCards({
                               listen={f.listen}
                               port={f.port}
                               portEnd={f.port_end}
+                              publicPort={f.public_port}
                               network={f.network}
                             />
                           </TableCell>
@@ -298,7 +300,7 @@ export function NodeForwardsCards({
                         <ForwardStatusBadge forward={f} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
-                        {formatForwardListen(f.listen, f.port, f.port_end)} →{' '}
+                        {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} →{' '}
                         {f.relay_inbound
                           ? `${f.relay_inbound.tag || `#${f.relay_inbound.id}`}${f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}`
                           : '—'}

@@ -18,6 +18,7 @@ type Forward struct {
 	Name           string
 	Listen         string
 	Port           int
+	PublicPort     int
 	PortSpan       int
 	Network        string
 	TargetsJSON    string
@@ -41,6 +42,14 @@ type Forward struct {
 	RelayLandingNodeID   int64
 	RelayLandingNodeName string
 	RelayLandingEnabled  bool
+}
+
+// EffectivePublicPort 返回对外映射端口；未设置（<=0）时返回监听端口 Port。
+func (f Forward) EffectivePublicPort() int {
+	if f.PublicPort > 0 {
+		return f.PublicPort
+	}
+	return f.Port
 }
 
 // PortEnd 返回该转发规则占用的结束端口（单端口规则等于 Port；端口块中转等于 Port + PortSpan - 1）。
@@ -80,7 +89,7 @@ func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	var relayInbID, relayFwdID sql.NullInt64
 	var inbEnabled, landingEnabled int
 	if err := scan(
-		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.PortSpan, &f.Network,
+		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.Port, &f.PublicPort, &f.PortSpan, &f.Network,
 		&f.TargetsJSON, &healthCheck, &connLog, &f.UDPIdleSec,
 		&enabled, &f.Remark, &relayInbID, &relayFwdID, &f.CreatedAt, &f.UpdatedAt,
 		&f.RelayInboundTag, &f.RelayInboundName, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
@@ -157,9 +166,9 @@ func (s *Store) CreateForward(ctx context.Context, f Forward) (Forward, error) {
 
 	now := Now()
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO forwards (node_id, name, listen, port, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.NodeID, f.Name, f.Listen, f.Port, f.Network, targetsJSON,
+		`INSERT INTO forwards (node_id, name, listen, port, public_port, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.NodeID, f.Name, f.Listen, f.Port, f.PublicPort, f.Network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, now, now,
 	)
@@ -315,10 +324,10 @@ func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
 	now := Now()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE forwards
-		    SET name = ?, listen = ?, port = ?, network = ?, targets = ?,
+		    SET name = ?, listen = ?, port = ?, public_port = ?, network = ?, targets = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?, updated_at = ?
 		  WHERE id = ?`,
-		f.Name, f.Listen, f.Port, f.Network, targetsJSON,
+		f.Name, f.Listen, f.Port, f.PublicPort, f.Network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, now, f.ID,
 	)

@@ -115,6 +115,10 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 	if snap.RelayAddress != "" && !isValidNodeAddress(snap.RelayAddress) {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_address", Message: "relay_address must be a valid domain name, IPv4, or IPv6"}
 	}
+	_, egressIPs, egressErr := store.NormalizeEgressIPs(snap.EgressIPs)
+	if egressErr != nil {
+		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_egress_ips", Message: egressErr.Error()}
+	}
 	countryCode, ccErr := validateNodeCountryCode(snap.CountryCode)
 	if ccErr != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_country_code", Message: ccErr}
@@ -161,7 +165,7 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 
 	if exists {
 		// 保留当前节点的 token_hash 与 token_enc，不回写占位符；回滚地区/名称时自动格式入站名称在同一事务内跟随。
-		updated, affectedRelays, _, uerr := s.store.UpdateNodeConfigTxWithRegion(ctx, existing.ID, snap.Name, snap.Address, snap.RelayAddress, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, s.planAutoInboundRenames)
+		updated, affectedRelays, _, uerr := s.store.UpdateNodeConfigTxWithRegion(ctx, existing.ID, snap.Name, snap.Address, snap.RelayAddress, egressIPs, countryCode, snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg, s.planAutoInboundRenames)
 		if uerr != nil {
 			if errors.Is(uerr, store.ErrConflict) {
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusConflict, Code: "conflict", Message: "node name already exists"}
@@ -181,6 +185,9 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 		if routingNodes, rerr := s.store.ListNodeIDsAffectedByTargetNode(ctx, updated.ID); rerr == nil && len(routingNodes) > 0 {
 			affected = append(affected, routingNodes...)
 		}
+		if s.ipBlock != nil && (existing.Address != updated.Address || existing.RelayAddress != updated.RelayAddress || existing.EgressIPs != updated.EgressIPs) {
+			s.ipBlock.SchedulePushAll()
+		}
 		return HistoryRestoreResult{
 			ObjectID:        strconv.FormatInt(updated.ID, 10),
 			Recreated:       false,
@@ -196,7 +203,7 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 	tokenEnc := s.encryptNodeToken(token)
 	created, cerr := s.store.CreateNodeFull(
 		ctx,
-		snap.Name, snap.Address, snap.RelayAddress, countryCode, auth.HashToken(token), tokenEnc,
+		snap.Name, snap.Address, snap.RelayAddress, egressIPs, countryCode, auth.HashToken(token), tokenEnc,
 		snap.Enabled, snap.Sort, snap.RouteSetID, quotaCfg,
 	)
 	if cerr != nil {

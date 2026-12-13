@@ -229,6 +229,7 @@ export function InboundDetailExtraCards({
                                 listen={rf.listen}
                                 port={rf.port}
                                 portEnd={rf.port_end}
+                                publicPort={rf.public_port}
                                 network={rf.network}
                               />
                             </TableCell>
@@ -328,7 +329,7 @@ export function InboundDetailExtraCards({
                           </div>
                         )}
                         <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
-                          <span>{formatForwardListen(rf.listen, rf.port, rf.port_end)}</span>
+                          <span>{formatForwardListen(rf.listen, rf.port, rf.port_end, rf.public_port)}</span>
                           <span>
                             ↑ {fmtBytes(rf.today_up)} · ↓ {fmtBytes(rf.today_down)}
                           </span>

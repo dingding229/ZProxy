@@ -205,7 +205,20 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
   - Hysteria2：放行对应 **UDP** 端口（含端口跳跃范围，如有配置）；
   - 端口转发（Forwards）：放行转发监听的 TCP/UDP 端口。
 
-### 3.4 卸载 Agent
+### 3.4 IPLC / NAT 端口映射节点
+
+对于 IPLC 专线、NAT VPS 或入口与出口 IP/端口分离的服务器，可按以下方式配置：
+
+1. **入口端口映射（`public_port`）**：
+   - 将节点的 **公网地址（`address`）** 设为国内入口 IP/域名。
+   - 在入站或转发的高级选项中填写 **对外端口（`public_port`）** 为入口映射端口（如 `21080`），监听端口（`port`）保持为服务器实际监听端口（如 `11080`）；留空或填 `0` 表示与监听端口一致。
+   - Agent 始终按真实监听端口（`port`）启动服务，端口冲突检查也按监听端口执行；订阅、客户端配置与分享链接自动使用 `address + public_port`。
+   - **上游节点中转目标规则**：其他节点通过 `relay_inbound_id` 或 `relay_forward_id` 中转到该节点时，若目标节点填写了 **中转专用地址（`relay_address`）**（直连服务器或内网专线），自动连接 `relay_address + 监听端口`；未填写 `relay_address` 时，自动连接 `address + 对外端口`。
+2. **出口 IP（`egress_ips`）**：
+   - 当节点访问外网或落地机时对方看到的源 IP 与 `address`、`relay_address` 不同（或存在多出口/内网对等 IP），可在节点编辑弹窗的 **出口 IP（`egress_ips`）** 中填写（支持多个 IPv4/IPv6，逗号或换行分隔，保存时自动规范化去重）。
+   - Agent 每 30 分钟访问 `https://cloudflare.com/cdn-cgi/trace` 自动检测公网出口 IP，并在节点详情页显示为 **检测到的出口 IP（`reported_ipv4` / `reported_ipv6`）**；手工填写的 `egress_ips` 与检测结果取并集，一并加入全节点 IP 封禁自动白名单、受保护前缀列表以及订阅泄露检测的本方节点排除列表。
+
+### 3.5 卸载 Agent
 
 ```sh
 # 卸载服务与二进制，保留 /etc/zproxy-agent、/var/lib/zproxy-agent 与日志

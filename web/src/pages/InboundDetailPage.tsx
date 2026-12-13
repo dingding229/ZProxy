@@ -136,7 +136,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   const landingNode = nodeMap.get(ib.node_id)
   const landingNodeName = ib.node_name || landingNode?.name || `节点 #${ib.node_id}`
   const landingAddr = landingNode?.relay_address || landingNode?.address || ''
-  const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+  const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
   const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
   const certNotAfter = ib.cert_ref?.not_after ?? ib.cert_info?.not_after
   const certWarn = Boolean(certNotAfter && isCertExpiringSoon(certNotAfter))

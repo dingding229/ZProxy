@@ -46,7 +46,7 @@ export const nodesApi = {
   getNode(id: number) {
     return request<NodeItem>(`api/nodes/${id}`)
   },
-  createNode(name: string, address: string, extra?: { country_code?: string } & NodeQuotaPatch) {
+  createNode(name: string, address: string, extra?: { country_code?: string; egress_ips?: string } & NodeQuotaPatch) {
     return request<CreateNodeResponse>('api/nodes', {
       method: 'POST',
       body: { name, address, ...extra },
@@ -58,6 +58,7 @@ export const nodesApi = {
       name?: string
       address?: string
       relay_address?: string
+      egress_ips?: string
       country_code?: string
       enabled?: boolean
       sort?: number
@@ -312,6 +313,7 @@ export function useUpdateNode(id: number) {
         name?: string
         address?: string
         relay_address?: string
+        egress_ips?: string
         country_code?: string
         enabled?: boolean
         sort?: number

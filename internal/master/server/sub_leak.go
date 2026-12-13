@@ -169,6 +169,9 @@ func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, l
 		addCandidate(n.ReportedIPv4)
 		addCandidate(n.ReportedIPv6)
 		addCandidate(n.RelayAddress)
+		for _, ip := range store.ParseEgressIPs(n.EgressIPs) {
+			addCandidate(ip)
+		}
 	}
 	if lookup != nil && len(domains) > 0 {
 		const maxDNSConcurrency = 8

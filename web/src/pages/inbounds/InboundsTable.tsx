@@ -60,7 +60,7 @@ export function InboundsTable({
               </TableRow>
             ) : (
               items.map((ib) => {
-                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+                const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
                 const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
                 const userPorts = (ib.user_ports ?? []).map((it) => ({
                   label: it.user_name || userNameMap.get(it.user_id) || `#${it.user_id}`,
@@ -222,7 +222,7 @@ export function InboundsTable({
           <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的入站配置</div>
         ) : null}
         {items.map((ib) => {
-          const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings)
+          const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
           const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
           const displayName = getInboundDisplayName(ib)
           return (

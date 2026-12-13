@@ -33,11 +33,11 @@ func syncDownstreamForwardsTx(ctx context.Context, tx *sql.Tx, rootForwardID int
 			}
 			nodeCache[parent.NodeID] = parentNode
 		}
-		host := nodeTargetHost(parentNode)
+		host, targetPort := RelayTargetHostPort(parentNode, parent.Port, parent.PublicPort)
 		if host == "" {
 			return nil, fmt.Errorf("store: upstream relay node %d has empty address", parentNode.ID)
 		}
-		newTargets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(parent.Port)), Weight: 1}}
+		newTargets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
 		targetsBytes, _ := json.Marshal(newTargets)
 		targetsJSON := string(targetsBytes)
 		newSpan := parent.PortSpan
@@ -262,11 +262,11 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			if err != nil {
 				return Forward{}, nil, err
 			}
-			host := nodeTargetHost(upNode)
+			host, targetPort := RelayTargetHostPort(upNode, upFwd.Port, upFwd.PublicPort)
 			if host == "" {
 				return Forward{}, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
 			}
-			targets = []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(upFwd.Port)), Weight: 1}}
+			targets = []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
 			network = normNet
 			portSpan = upFwd.PortSpan
 			if portSpan < 1 {
@@ -313,11 +313,11 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE forwards
-		    SET name = ?, listen = ?, port = ?, port_span = ?, network = ?, targets = ?,
+		    SET name = ?, listen = ?, port = ?, public_port = ?, port_span = ?, network = ?, targets = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?,
 		        relay_inbound_id = ?, relay_forward_id = ?, updated_at = ?
 		  WHERE id = ?`,
-		f.Name, f.Listen, f.Port, portSpan, network, targetsJSON,
+		f.Name, f.Listen, f.Port, f.PublicPort, portSpan, network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, inbVal, fwdVal, now, f.ID,
 	)

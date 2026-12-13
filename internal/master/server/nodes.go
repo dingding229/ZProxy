@@ -73,6 +73,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name        string `json:"name"`
 		Address     string `json:"address"`
+		EgressIPs   string `json:"egress_ips"`
 		CountryCode string `json:"country_code"`
 		nodeQuotaPatch
 	}
@@ -105,6 +106,11 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	_, egressIPs, egressErr := store.NormalizeEgressIPs(req.EgressIPs)
+	if egressErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_egress_ips", egressErr.Error())
+		return
+	}
 	var quotaCfg store.NodeQuotaConfig
 	if req.nodeQuotaPatch.hasAny() {
 		var errMsg string
@@ -125,7 +131,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	node, err := s.store.CreateNodeWithRegion(r.Context(), req.Name, req.Address, countryCode, auth.HashToken(token), tokenEnc)
+	node, err := s.store.CreateNodeWithRegionAndEgress(r.Context(), req.Name, req.Address, egressIPs, countryCode, auth.HashToken(token), tokenEnc)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
@@ -149,9 +155,14 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if (node.Address != "" || node.EgressIPs != "") && s.ipBlock != nil {
+		s.ipBlock.SchedulePushAll()
+	}
+
 	s.audit(r.Context(), admin.Username, "node.create", node.Name, map[string]any{
 		"node_id":      node.ID,
 		"address":      node.Address,
+		"egress_ips":   node.EgressIPs,
 		"country_code": node.CountryCode,
 	}, clientIPString(r))
 
@@ -257,6 +268,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		Address      *string `json:"address"`
 		RelayAddress *string `json:"relay_address"`
+		EgressIPs    *string `json:"egress_ips"`
 		CountryCode  *string `json:"country_code"`
 		Enabled      *bool   `json:"enabled"`
 		Sort         *int    `json:"sort"`
@@ -288,6 +300,15 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	relayAddress := existing.RelayAddress
 	if req.RelayAddress != nil {
 		relayAddress = strings.TrimSpace(*req.RelayAddress)
+	}
+	egressIPs := existing.EgressIPs
+	if req.EgressIPs != nil {
+		var egressErr error
+		_, egressIPs, egressErr = store.NormalizeEgressIPs(*req.EgressIPs)
+		if egressErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_egress_ips", egressErr.Error())
+			return
+		}
 	}
 	countryCode := existing.CountryCode
 	if req.CountryCode != nil {
@@ -361,7 +382,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, affectedRelayNodes, renamedInbounds, err := s.store.UpdateNodeConfigTxWithRegion(
-		r.Context(), id, name, address, relayAddress, countryCode, enabled, sort, nextRouteSetID, quotaCfg, s.planAutoInboundRenames,
+		r.Context(), id, name, address, relayAddress, egressIPs, countryCode, enabled, sort, nextRouteSetID, quotaCfg, s.planAutoInboundRenames,
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -380,6 +401,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	quotaChanged := nodeQuotaConfigFromNode(existing) != nodeQuotaConfigFromNode(updated)
 	enabledChanged := existing.Enabled != updated.Enabled
 	addressChanged := existing.Address != updated.Address || existing.RelayAddress != updated.RelayAddress
+	egressIPsChanged := existing.EgressIPs != updated.EgressIPs
 	countryCodeChanged := existing.CountryCode != updated.CountryCode
 
 	if routeSetChanged {
@@ -427,10 +449,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	for _, relayNodeID := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(relayNodeID)
 	}
-	if addressChanged {
+	if addressChanged || egressIPsChanged {
 		if s.ipBlock != nil {
 			s.ipBlock.SchedulePushAll()
 		}
+	}
+	if addressChanged {
 		if routingNodes, err := s.store.ListNodeIDsAffectedByTargetNode(r.Context(), updated.ID); err == nil && len(routingNodes) > 0 {
 			s.applyChange(r.Context(), routingNodes...)
 		}
@@ -440,6 +464,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		"node_id":       updated.ID,
 		"address":       updated.Address,
 		"relay_address": updated.RelayAddress,
+		"egress_ips":    updated.EgressIPs,
 		"country_code":  updated.CountryCode,
 		"enabled":       updated.Enabled,
 	}, clientIPString(r))

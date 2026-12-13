@@ -438,17 +438,39 @@ export function InboundFormDialog({
           )}
 
           <details
-            open={Boolean(errors.tag?.message)}
+            open={Boolean(errors.tag?.message || errors.publicPort?.message || values.publicPort.trim())}
             className="rounded-[8px] border border-border bg-muted px-3 py-2.5 sm:col-span-2"
           >
             <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
-              <span>高级选项（内部标识 Tag）</span>
+              <span>高级选项（对外端口、内部标识 Tag）</span>
               <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
+                {values.publicPort.trim() ? `对外 :${values.publicPort.trim()} · ` : ''}
                 {tag || '自动生成'} ▾
               </span>
             </summary>
-            <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2.5">
-              <Label htmlFor="ib-tag">内部标识（Tag{isEdit ? '' : '，可选'}）</Label>
+            <div className="mt-2.5 flex flex-col gap-3 border-t border-border pt-2.5">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="ib-public-port">对外端口（端口映射，可选）</Label>
+                <Input
+                  id="ib-public-port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  className="tabular-mono"
+                  placeholder="留空或填 0 表示与监听端口相同"
+                  value={values.publicPort}
+                  onChange={(e) => form.setValue('publicPort', e.target.value, { shouldDirty: true })}
+                />
+                {errors.publicPort?.message ? (
+                  <p className="text-[12px] text-destructive">{errors.publicPort.message}</p>
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    用于 IPLC / NAT 端口映射：订阅和未配置中转地址的上游节点连此端口，Agent 仍监听上面的真实端口。
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="ib-tag">内部标识（Tag{isEdit ? '' : '，可选'}）</Label>
               <div className="flex items-center gap-1.5">
                 <Input
                   id="ib-tag"
@@ -490,6 +512,7 @@ export function InboundFormDialog({
                   仅限小写字母、数字和短横线（1–32 位），用于节点配置内部标识
                 </span>
               )}
+              </div>
             </div>
           </details>
 

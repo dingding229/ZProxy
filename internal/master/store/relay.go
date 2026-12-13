@@ -52,6 +52,7 @@ func (e *RelayPortConflictError) Unwrap() error {
 type RelayCreateItem struct {
 	NodeID      int64
 	Port        int    // 0 表示默认取入站端口，冲突时自动往上顺延
+	PublicPort  int    // 可选对外映射端口；0 表示与监听端口相同
 	Listen      string // 空表示 "::"
 	Name        string // 空表示自动生成
 	Network     string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
@@ -80,9 +81,33 @@ type RelayEntry struct {
 	RelayNodeName    string `json:"relay_node_name"`
 	RelayNodeAddress string `json:"relay_node_address"`
 	ListenPort       int    `json:"listen_port"`
+	PublicPort       int    `json:"public_port,omitempty"`
 	PortSpan         int    `json:"port_span"`
 	Network          string `json:"network"`
 	EffectiveEnabled bool   `json:"effective_enabled"`
+}
+
+// EffectivePublicPort 返回中转入口的对外映射端口；未设置（<=0）时返回监听端口 ListenPort。
+func (e RelayEntry) EffectivePublicPort() int {
+	if e.PublicPort > 0 {
+		return e.PublicPort
+	}
+	return e.ListenPort
+}
+
+// RelayTargetHostPort 返回其他节点中转连接到目标节点上的入站或转发时应使用的主机与端口：
+// - 若目标节点设置了 relay_address（直连服务器/内网专线地址），走 relay_address + 真实监听端口 listenPort；
+// - 否则走节点 address（客户端入口地址）+ 对外端口（publicPort > 0 时取 publicPort，否则取 listenPort）。
+func RelayTargetHostPort(n Node, listenPort, publicPort int) (string, int) {
+	if r := strings.TrimSpace(n.RelayAddress); r != "" {
+		return r, listenPort
+	}
+	host := strings.TrimSpace(n.Address)
+	port := listenPort
+	if publicPort > 0 {
+		port = publicPort
+	}
+	return host, port
 }
 
 // RelayInboundPortRange 返回落地入站的端口区间 [start, end]、块长度 span 及是否为端口范围类入站。
@@ -114,14 +139,11 @@ func RelayForwardSpec(inb Inbound, landingNode Node) ([]wire.ForwardTarget, stri
 		return nil, "", fmt.Errorf("%w: inbound has no valid listen port or port range", ErrRelayUnsupported)
 	}
 
-	host := strings.TrimSpace(landingNode.RelayAddress)
-	if host == "" {
-		host = strings.TrimSpace(landingNode.Address)
-	}
+	host, targetPort := RelayTargetHostPort(landingNode, startPort, inb.PublicPort)
 	if host == "" {
 		return nil, "", fmt.Errorf("store: landing node %d has empty address", landingNode.ID)
 	}
-	targetAddr := net.JoinHostPort(host, strconv.Itoa(startPort))
+	targetAddr := net.JoinHostPort(host, strconv.Itoa(targetPort))
 	targets := []wire.ForwardTarget{{Addr: targetAddr, Weight: 1}}
 
 	network := deriveRelayNetwork(inb.Protocol, inb.SettingsJSON)
@@ -370,9 +392,9 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			enabled = *it.Enabled
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.NodeID, name, listen, port, span, network, targetsJSON,
+			`INSERT INTO forwards (node_id, name, listen, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.NodeID, name, listen, port, it.PublicPort, span, network, targetsJSON,
 			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, inboundID, now, now,
 		)
 		if err != nil {

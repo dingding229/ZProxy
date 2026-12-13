@@ -42,6 +42,11 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 		}
 		return Node{}, false
 	}
+	if inb.PublicPort > 0 {
+		if rangeStart, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok && port >= rangeStart {
+			port = inb.PublicPort + (port - rangeStart)
+		}
+	}
 	if u.SnellPSK == "" {
 		return Node{}, false
 	}
