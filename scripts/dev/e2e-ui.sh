@@ -166,15 +166,19 @@ api('POST', f'/api/nodes/{nid1}/inbounds', {
     'user_ids': [uid1],
 })
 
-# 5. 2 条通用转发（1 条用于详情页与保留，1 条用于交互测试删除）
+# 5. 2 条中转转发（1 条用于详情页与保留，1 条用于交互测试删除）
+inb_landing2 = api('POST', f'/api/nodes/{nid2}/inbounds', {
+    'tag': 'ui-landing-socks', 'protocol': 'socks5', 'listen': '::', 'port': 18299,
+    'settings': {'udp': False}, 'user_ids': [uid1],
+})
 fwd1 = api('POST', '/api/forwards', {
-    'node_id': nid1, 'name': 'ui-fwd-keep', 'listen': '::', 'port': 18120,
-    'network': 'tcp', 'targets': [{'addr': '1.1.1.1:80', 'weight': 1}], 'balance': 'roundrobin',
+    'node_id': nid1, 'relay_inbound_id': inb_landing2['id'], 'name': 'ui-fwd-keep', 'listen': '::', 'port': 18120,
+    'network': 'tcp',
 })
 fwd1_id = fwd1['id']
 api('POST', '/api/forwards', {
-    'node_id': nid1, 'name': 'ui-fwd-del', 'listen': '::', 'port': 18121,
-    'network': 'tcp', 'targets': [{'addr': '1.1.1.1:80', 'weight': 1}], 'balance': 'roundrobin',
+    'node_id': nid1, 'relay_inbound_id': inb_landing2['id'], 'name': 'ui-fwd-del', 'listen': '::', 'port': 18121,
+    'network': 'tcp',
 })
 
 # 6. 1 个中转入口（ui-relay-node -> ui-vless）

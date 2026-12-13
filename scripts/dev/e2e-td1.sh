@@ -124,8 +124,16 @@ remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"tag\":\"td1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18105,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
+LANDING_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"td1-landing\",\"address\":\"$DL_CONT\"}' $BASE_URL/api/nodes")"
+LANDING_NODE_ID="$(printf '%s' "$LANDING_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+LANDING_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"td1-landing-up\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":8080,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  $BASE_URL/api/nodes/$LANDING_NODE_ID/inbounds")"
+LANDING_INB_ID="$(printf '%s' "$LANDING_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"td1-fwd\",\"listen\":\"::\",\"port\":18106,\"network\":\"tcp\",\"targets\":[{\"addr\":\"$DL_CONT:8080\",\"weight\":1}],\"balance\":\"roundrobin\",\"enabled\":true}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$LANDING_INB_ID,\"name\":\"td1-fwd\",\"listen\":\"::\",\"port\":18106,\"network\":\"tcp\",\"enabled\":true}' \
   $BASE_URL/api/forwards >/dev/null"
 
 wait_applied "$NODE_ID" || fail "inbound & forward not applied"
