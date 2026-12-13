@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle,
   Pencil,
   Plus,
   RefreshCw,
@@ -13,7 +12,6 @@ import {
   useBatchDeleteIPBlocks,
   useDeleteIPBlock,
   useIPBlockCandidates,
-  useIPBlockSettings,
   useIPBlocks,
   useUpdateIPBlock,
   type IPBlockItem,
@@ -115,7 +113,6 @@ export function IPBlocksTab({
     page,
     page_size: PAGE_SIZE,
   })
-  const settingsQ = useIPBlockSettings()
   const listsQ = useIPLists()
   const subBansQ = useSubIPBans()
   const kickedQ = useKickedIPs()
@@ -145,7 +142,6 @@ export function IPBlocksTab({
   useEffect(() => {
     setSelectedIds([])
   }, [q, sourceFilter, statusFilter])
-  const unsupportedNodes = settingsQ.data?.unsupported_nodes ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
   const visibleIdSet = useMemo(() => new Set(items.map((it) => it.id)), [items])
@@ -234,21 +230,6 @@ export function IPBlocksTab({
 
       {activeSubTab === 'node-blocks' && (
         <>
-          {unsupportedNodes.length > 0 && (
-            <div
-              role="alert"
-              className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[12px] leading-relaxed text-warning"
-            >
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-              <span>
-                以下节点需升级 Agent 才能生效：
-                <strong className="font-semibold">
-                  {unsupportedNodes.map((n) => n.name).join('、')}
-                </strong>
-              </span>
-            </div>
-          )}
-
           <Card>
             <CardHeader className="flex-wrap gap-3">
               <div>

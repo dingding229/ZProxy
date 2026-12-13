@@ -149,13 +149,6 @@ export function suggestInboundRelayPorts(
   )
 }
 
-export function convertForwardToRelay(forwardId: number, inboundId: number): Promise<Forward> {
-  return requestJSON(`api/forwards/${forwardId}/convert-to-relay`, forwardSchema, {
-    method: 'POST',
-    body: { inbound_id: inboundId },
-  })
-}
-
 // ---------- TanStack Query Hooks ----------
 
 export function useForwards(
@@ -319,21 +312,6 @@ export function useCreateChainedRelays(upstreamForwardId: number) {
   return useMutation({
     mutationFn: (req: CreateInboundRelaysRequest) => createChainedRelays(upstreamForwardId, req),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: forwardKeys.all })
-      void qc.invalidateQueries({ queryKey: inboundKeys.all })
-      void qc.invalidateQueries({ queryKey: ['nodes'] })
-      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
-    },
-  })
-}
-
-export function useConvertForwardToRelay() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (params: { forwardId: number; inboundId: number }) =>
-      convertForwardToRelay(params.forwardId, params.inboundId),
-    onSuccess: (updated) => {
-      qc.setQueryData(forwardKeys.detail(updated.id), updated)
       void qc.invalidateQueries({ queryKey: forwardKeys.all })
       void qc.invalidateQueries({ queryKey: inboundKeys.all })
       void qc.invalidateQueries({ queryKey: ['nodes'] })

@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, Info, Radar, RefreshCw } from 'lucide-react'
+import { Info, Radar, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCertificates } from '@/api/certificates'
 import { useGenerateRealityKeypair } from '@/api/inbounds'
-import { useNodes } from '@/api/nodes'
 import { ApiError } from '@/api/http'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -74,17 +73,6 @@ export function RealitySecuritySection({
   const decoyStaticDir = form.watch('reality.decoyStaticDir')
   const decoyUpstream = form.watch('reality.decoyUpstream')
   const realityErrors = form.formState.errors.reality
-
-  const nodesQ = useNodes()
-  const selectedNode = useMemo(
-    () => (nodeId > 0 ? (nodesQ.data ?? []).find((n) => n.id === nodeId) ?? null : null),
-    [nodesQ.data, nodeId],
-  )
-  const missingDecoyV2 = useMemo(() => {
-    if (!selectedNode) return false
-    const caps = selectedNode.capabilities ?? []
-    return selectedNode.online && !caps.includes('decoy.v2')
-  }, [selectedNode])
 
   const certsQ = useCertificates({ enabled: mode === 'self' })
   const certs = useMemo(() => certsQ.data ?? [], [certsQ.data])
@@ -290,14 +278,6 @@ export function RealitySecuritySection({
                 {realityErrors?.decoyUpstream?.message && (
                   <p className="m-0 text-[12px] text-destructive">{realityErrors.decoyUpstream.message}</p>
                 )}
-              </div>
-            )}
-            {missingDecoyV2 && (
-              <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2 text-[12px] text-warning">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  当前节点 Agent 尚未支持诱饵站点伪装改进（decoy.v2），升级 Agent 后将启用 Caddy v2 伪装及自定义内容模式；旧版 Agent 会自动回退为默认行为。
-                </span>
               </div>
             )}
           </div>

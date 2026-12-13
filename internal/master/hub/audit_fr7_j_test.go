@@ -84,7 +84,7 @@ func TestFR7J1PeriodicReaperReleasesLegacyStaleTaskWithSingleHelloAndKeepsConnec
 	// 1. 只在 t=5m 发一次 hello（之后不再发任何 hello，只持续心跳）
 	h.reconcileUpgradeOnHello(nodeLegacy, wire.Hello{
 		AgentVersion: "0.0.15",
-		Capabilities: []string{wire.CapRouting},
+		Capabilities: nil,
 	}, nowFn())
 	sess := &session{
 		hub:             h,

@@ -174,14 +174,14 @@ func TestFR6R603HelloActiveUpgradeAndManualCancelLateTerminalAck(t *testing.T) {
 	}
 	h.reconcileUpgradeOnHello(node, wire.Hello{
 		AgentVersion: "0.0.15",
-		Capabilities: []string{wire.CapRouting},
+		Capabilities: nil,
 	}, time.Unix(rec2.StartedAt, 0).Add(5*time.Minute))
 	if got, _ := st.GetAgentUpgradeByID(ctx, rec2.ID); got.State != store.UpgradeStateDownloading {
 		t.Fatalf("R6-03: legacy agent reconnect within 30m must keep downloading, got %s", got.State)
 	}
 	h.reconcileUpgradeOnHello(node, wire.Hello{
 		AgentVersion: "0.0.15",
-		Capabilities: []string{wire.CapRouting},
+		Capabilities: nil,
 	}, time.Unix(rec2.StartedAt, 0).Add(35*time.Minute))
 	if got, _ := st.GetAgentUpgradeByID(ctx, rec2.ID); got.State != store.UpgradeStateFailed || got.FinishedAt == 0 {
 		t.Fatalf("R6-03: legacy agent stale >30m must converge to failed, got %+v", got)

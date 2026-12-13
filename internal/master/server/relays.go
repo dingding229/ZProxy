@@ -446,45 +446,6 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
 }
 
-func (s *Server) handleConvertForwardToRelay(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	admin, _, _ := auth.SessionFromContext(ctx)
-	fwdID, err := parseIDParam(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid forward id")
-		return
-	}
-	var req struct {
-		InboundID int64 `json:"inbound_id"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-		return
-	}
-	if req.InboundID <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "inbound_id is required")
-		return
-	}
-
-	updated, err := s.store.ConvertForwardToRelay(ctx, fwdID, req.InboundID)
-	if err != nil {
-		s.writeRelayError(w, r, err, "convert forward to relay failed", fwdID)
-		return
-	}
-
-	s.hub.NotifyConfigChanged(updated.NodeID)
-	s.audit(ctx, admin.Username, "forward.convert_to_relay", fmt.Sprintf("%s/%s", updated.NodeName, updated.Name), map[string]any{
-		"forward_id": updated.ID,
-		"inbound_id": req.InboundID,
-		"node_id":    updated.NodeID,
-	}, clientIPString(r))
-
-	loc := s.store.LoadTimezone(ctx)
-	now := store.Now()
-	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
-	writeJSON(w, http.StatusOK, s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID]))
-}
-
 func (s *Server) writeRelayError(w http.ResponseWriter, r *http.Request, err error, logMsg string, refID int64) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -501,8 +462,6 @@ func (s *Server) writeRelayError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrRelayPortConflict):
 		writeError(w, http.StatusConflict, "relay_port_conflict", err.Error())
-	case errors.Is(err, store.ErrRelayConvertTarget):
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, store.ErrNoFreePort):
 		writeError(w, http.StatusBadRequest, "no_free_port", err.Error())
 	case errors.Is(err, store.ErrConflict):

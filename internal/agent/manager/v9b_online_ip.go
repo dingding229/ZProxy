@@ -12,7 +12,7 @@ import (
 )
 
 // ApplyOnlineIPPolicy 应用主控下发的在线 IP 限制策略到内核 Tracker 与 Snell nft 规则（V9B）。
-// M09/R2-14：按单调递增 Revision 忽略乱序旧策略（Revision==0 兼容旧主控）；
+// M09/R2-14：按单调递增 Revision 忽略乱序旧策略；
 // 仅当所有适用执行器（含 Snell nft）全部生效后才推进可上报的 onlineIPPolicyRev，
 // 防止 Snell nft 失败时仍向主控回执已生效导致主控停止重发。
 func (m *Manager) ApplyOnlineIPPolicy(ctx context.Context, pol wire.OnlineIPPolicy) {

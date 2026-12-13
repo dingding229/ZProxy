@@ -156,9 +156,6 @@ func TestIPBlockCRUDCascadeAndUnsupportedNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create n1: %v", err)
 	}
-	if err := st.UpdateNodeCapabilities(ctx, n1.ID, []string{wire.CapIPBlock}); err != nil {
-		t.Fatalf("update n1 capabilities: %v", err)
-	}
 	n2, err := st.CreateNodeWithRegion(ctx, "Node-Old", "198.51.100.2", "US", auth.HashToken("tok-2"), "")
 	if err != nil {
 		t.Fatalf("create n2: %v", err)
@@ -166,22 +163,10 @@ func TestIPBlockCRUDCascadeAndUnsupportedNodes(t *testing.T) {
 
 	cookie := loginAdminAtPath(t, srv, "")
 
-	// GET /api/ip-blocks/settings 必须包含 unsupported_nodes，且仅包含不支持 ip.block.v1 的节点
+	// GET /api/ip-blocks/settings 正常返回
 	rec := doIPBlockJSONReq(t, srv, http.MethodGet, "/api/ip-blocks/settings", cookie, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get settings: %d %s", rec.Code, rec.Body.String())
-	}
-	var setResp struct {
-		UnsupportedNodes []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		} `json:"unsupported_nodes"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &setResp); err != nil {
-		t.Fatalf("unmarshal settings: %v", err)
-	}
-	if len(setResp.UnsupportedNodes) != 1 || setResp.UnsupportedNodes[0].ID != n2.ID {
-		t.Fatalf("expected unsupported_nodes=[Node-Old], got %+v", setResp.UnsupportedNodes)
 	}
 
 	// 创建仅作用于 n2 的屏蔽条目
@@ -315,7 +300,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	if err := conn.Write(ctx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)
@@ -554,7 +539,7 @@ func TestIPBlockConcurrentPushMonotonicity(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
@@ -662,7 +647,7 @@ func TestIPBlockRevisionPersistenceClockRollbackAndRestore(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
@@ -788,7 +773,7 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
@@ -1004,7 +989,7 @@ func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
@@ -1254,7 +1239,7 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})
@@ -1364,7 +1349,7 @@ func TestIPBlockV2KnownUserQueryErrorFailSafe(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapIPBlock},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(ctx, websocket.MessageText, helloBytes)
 	hbBytes, _ := wire.Encode(wire.TypeHeartbeat, "", wire.Heartbeat{Time: time.Now().Unix()})

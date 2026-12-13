@@ -514,7 +514,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1}
+	caps := []string{wire.CapUpgradeV2, wire.CapUpgradeBindV1}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -599,7 +599,7 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	}
 
 	c := client.New(&cfg, log,
-		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2, wire.CapUpgradeBindV1}),
+		client.WithCapabilities([]string{wire.CapUpgradeV2, wire.CapUpgradeBindV1}),
 		client.WithLogReporter(logRep),
 		client.WithLogPathResolver(func(source string) string {
 			if source == "agent" {

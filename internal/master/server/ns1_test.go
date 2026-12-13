@@ -121,14 +121,11 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	_ = nodeObj
 	_ = inb
 
-	// 3. 模拟老节点（token_enc 为空）连入 WS → 自动回填 token_enc，并通过心跳上报公网 IP 自动填入空 address
+	// 3. 节点连入 WS 并通过心跳上报公网 IP 自动填入空 address
 	legacyToken, _ := auth.RandomToken()
 	legacyNode, err := st.CreateNode(ctx, "legacy-node", "", auth.HashToken(legacyToken))
 	if err != nil {
 		t.Fatalf("create legacy node: %v", err)
-	}
-	if legacyNode.TokenEnc != "" {
-		t.Fatalf("expected empty token_enc for legacy node")
 	}
 
 	ts := httptest.NewServer(srv.Handler())
@@ -147,7 +144,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "0.0.2",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapRouting, wire.CapSnell},
+		Capabilities:    []string{wire.CapSnell},
 	})
 	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)

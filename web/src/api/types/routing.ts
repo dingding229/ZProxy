@@ -202,8 +202,6 @@ export function formatRoutingError(err: unknown): string {
         return '该出站正被路由规则引用，无法删除'
       case 'route_set_in_use':
         return '该路由方案正被节点使用，请先在节点详情解绑'
-      case 'agent_upgrade_required':
-        return '该节点 Agent 版本过旧，不支持出站与分流（routing.v1），请先升级 Agent'
       case 'outbound_loop':
         return `检测到出站链路成环：${err.message}`
       case 'node_offline':

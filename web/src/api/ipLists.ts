@@ -82,7 +82,6 @@ export const ipListNodeStatusSchema = z.object({
   node_id: z.number(),
   node_name: z.string().default(''),
   online: z.boolean().default(false),
-  supported: z.boolean().default(false),
   state: z.string().default('pending'),
   error: z.string().default(''),
   revision: z.number().default(0),

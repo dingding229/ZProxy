@@ -19,7 +19,7 @@ import (
 
 // TestAudit4_H4_VLESSDecryptionNoneRollbackRecreate 验证 H4：
 // 1. VLESS decryption="none" 不被脱敏，真实 VLESS Encryption 密钥仍脱敏；
-// 2. 历史库中旧版被误脱敏为 RedactString("none") 的快照仍可回滚重建。
+// 2. decryption="none" 的快照删除后可正常回滚重建。
 func TestAudit4_H4_VLESSDecryptionNoneRollbackRecreate(t *testing.T) {
 	srv, st, _ := newAudit4Server(t)
 	ctx := context.Background()
@@ -40,26 +40,26 @@ func TestAudit4_H4_VLESSDecryptionNoneRollbackRecreate(t *testing.T) {
 		t.Fatalf("real VLESS decryption key must be redacted: %s", realJSON)
 	}
 
-	// 2. 旧历史快照里 decryption 为 RedactString("none") 时，删除后回滚重建应成功
+	// 2. decryption="none" 快照删除后回滚重建应成功
 	node, err := st.CreateNode(ctx, "vless-node", "1.2.3.4", "tok-vless")
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	legacySnap, _ := json.Marshal(store.InboundSnapshot{
+	snap, _ := json.Marshal(store.InboundSnapshot{
 		ID:       999,
 		NodeID:   node.ID,
-		Tag:      "vless-legacy",
-		Name:     "vless-legacy",
+		Tag:      "vless-none",
+		Name:     "vless-none",
 		Protocol: wire.ProtoVLESS,
 		Listen:   "::",
 		Port:     1443,
-		Settings: json.RawMessage(`{"decryption":"` + store.RedactString("none") + `","security":{"type":"none"},"transport":{"type":"tcp"}}`),
+		Settings: json.RawMessage(`{"decryption":"none","security":{"type":"none"},"transport":{"type":"tcp"}}`),
 		AllUsers: true,
 		Enabled:  true,
 	})
-	res, err := srv.restoreInboundFromHistory(ctx, "999", legacySnap)
+	res, err := srv.restoreInboundFromHistory(ctx, "999", snap)
 	if err != nil {
-		t.Fatalf("restore legacy VLESS inbound failed: %v", err)
+		t.Fatalf("restore VLESS inbound failed: %v", err)
 	}
 	if !res.Recreated {
 		t.Fatalf("expected Recreated=true, got %+v", res)
@@ -235,9 +235,9 @@ func TestAudit4_M9_OnDatabaseRestoredDisabledMissingStillPushes(t *testing.T) {
 	}
 }
 
-// TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized 验证 M10：
+// TestAudit4_M10_AgentReleaseProxyRedacted 验证 M10：
 // 新保存带账密的 agent_release_proxy 在 config_history 中自动脱敏。
-func TestAudit4_M10_AgentReleaseProxyRedactedAndSanitized(t *testing.T) {
+func TestAudit4_M10_AgentReleaseProxyRedacted(t *testing.T) {
 	_, st, _ := newAudit4Server(t)
 	ctx := context.Background()
 
@@ -386,64 +386,6 @@ func TestAudit4_M12_M14_M15_M16_HistoryRollbacksAndPagination(t *testing.T) {
 	}
 	if len(pageResp.Items) != 200 || !pageResp.HasMore {
 		t.Fatalf("limit=200 pagination broken: len=%d has_more=%v", len(pageResp.Items), pageResp.HasMore)
-	}
-
-	// M16：ConvertForwardToRelay 后回滚到 generic 快照必须恢复 kind='generic' 且清空 relay_inbound_id
-	nA, _ := st.CreateNode(ctx, "m16-entry", "198.51.100.1", "tok-m16-a")
-	nB, _ := st.CreateNode(ctx, "m16-land", "198.51.100.2", "tok-m16-b")
-	inbB, err := st.CreateInbound(ctx, store.Inbound{
-		NodeID:       nB.ID,
-		Tag:          "inb-b",
-		Name:         "inb-b",
-		Protocol:     wire.ProtoSocks5,
-		Listen:       "::",
-		Port:         2080,
-		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
-		Enabled:      true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("create inbB: %v", err)
-	}
-	fwd, err := st.CreateForward(ctx, store.Forward{
-		NodeID:      nA.ID,
-		Name:        "f1",
-		Listen:      "::",
-		Port:        3080,
-		Network:     "tcp",
-		Targets:     []wire.ForwardTarget{{Addr: "198.51.100.2:2080", Weight: 1}},
-		Balance:     wire.BalanceRoundRobin,
-		HealthCheck: true,
-		Enabled:     true,
-	})
-	if err != nil {
-		t.Fatalf("create fwd: %v", err)
-	}
-	if _, err := st.ConvertForwardToRelay(ctx, fwd.ID, inbB.ID); err != nil {
-		t.Fatalf("convert to relay: %v", err)
-	}
-	genericSnap, _ := json.Marshal(store.ForwardSnapshot{
-		ID:          fwd.ID,
-		NodeID:      nA.ID,
-		Name:        "f1",
-		Listen:      "::",
-		Port:        3080,
-		Network:     "tcp",
-		Targets:     json.RawMessage(`[{"addr":"198.51.100.2:2080","weight":1}]`),
-		Balance:     wire.BalanceRoundRobin,
-		HealthCheck: true,
-		Enabled:     true,
-		Kind:        store.ForwardKindGeneric,
-	})
-	if _, err := srv.restoreForwardFromHistory(ctx, "", genericSnap); err != nil {
-		t.Fatalf("rollback relay->generic failed: %v", err)
-	}
-	gotFwd, err := st.GetForward(ctx, fwd.ID)
-	if err != nil {
-		t.Fatalf("get fwd: %v", err)
-	}
-	if gotFwd.Kind != store.ForwardKindGeneric || gotFwd.RelayInboundID != nil {
-		t.Fatalf("expected kind=generic and relay_inbound_id=nil, got kind=%q relay_inbound_id=%v", gotFwd.Kind, gotFwd.RelayInboundID)
 	}
 }
 

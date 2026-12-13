@@ -233,48 +233,13 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 		t.Fatalf("unexpected M7 entries after re-enable: %+v", m7Map[inb.ID][0])
 	}
 
-	// Convert generic -> relay 成功与失败分支
-	genGood, err := st.CreateForward(ctx, Forward{
-		NodeID:  relay2.ID,
-		Name:    "manual-relay",
-		Listen:  "::",
-		Port:    16000,
-		Network: wire.ForwardNetUDP,
-		Targets: []wire.ForwardTarget{{Addr: "10.99.0.1:15010", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
-		Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateForward genGood: %v", err)
-	}
-	genBad, err := st.CreateForward(ctx, Forward{
-		NodeID:  relay2.ID,
-		Name:    "manual-wrong",
-		Listen:  "::",
-		Port:    16001,
-		Network: wire.ForwardNetUDP,
-		Targets: []wire.ForwardTarget{{Addr: "10.99.0.2:15010", Weight: 1}},
-		Balance: wire.BalanceRoundRobin,
-		Enabled: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateForward genBad: %v", err)
-	}
-	if _, err := st.ConvertForwardToRelay(ctx, genBad.ID, inb.ID); !errors.Is(err, ErrRelayConvertTarget) {
-		t.Fatalf("expected ErrRelayConvertTarget for wrong target, got %v", err)
-	}
-	converted, err := st.ConvertForwardToRelay(ctx, genGood.ID, inb.ID)
-	if err != nil || converted.Kind != ForwardKindRelay || converted.RelayInboundID == nil || *converted.RelayInboundID != inb.ID {
-		t.Fatalf("ConvertForwardToRelay failed: %+v err=%v", converted, err)
-	}
-
-	// 级联删除入站 -> 3 条中转入口均被删除且受影响中转节点 revision 递增
+	// 级联删除入站 -> 2 条中转入口均被删除且受影响中转节点 revision 递增
 	deletedRelays, affDel, err := st.DeleteInboundWithRelays(ctx, inb.ID)
 	if err != nil {
 		t.Fatalf("DeleteInboundWithRelays: %v", err)
 	}
-	if len(deletedRelays) != 3 || len(affDel) != 2 {
-		t.Fatalf("expected 3 deleted relays across 2 nodes, got %d / %v", len(deletedRelays), affDel)
+	if len(deletedRelays) != 2 || len(affDel) != 2 {
+		t.Fatalf("expected 2 deleted relays across 2 nodes, got %d / %v", len(deletedRelays), affDel)
 	}
 	remaining, _ := st.ListForwardsByFilter(ctx, 0, ForwardKindRelay)
 	if len(remaining) != 0 {

@@ -219,9 +219,7 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		"protocol":   created.Protocol,
 		"port":       created.Port,
 	}
-	if created.Protocol == wire.ProtoVLESSReality {
-		auditDetail["private_key"] = "***"
-	} else if created.Protocol == wire.ProtoAnyTLS || created.Protocol == wire.ProtoHysteria2 {
+	if created.Protocol == wire.ProtoAnyTLS || created.Protocol == wire.ProtoHysteria2 {
 		auditDetail["key_pem"] = "***"
 	} else {
 		auditRedactXrayInbound(created.Protocol, created.SettingsJSON, auditDetail)
@@ -231,7 +229,6 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(created, true)
 	s.enrichInboundCertRef(r.Context(), &dto, created)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, &node)
-	s.appendShadowTLSCapabilityWarning(r.Context(), &dto, &node)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusCreated, dtos[0])
@@ -424,9 +421,7 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		"port":       updated.Port,
 		"enabled":    updated.Enabled,
 	}
-	if updated.Protocol == wire.ProtoVLESSReality {
-		auditDetail["private_key"] = "***"
-	} else if updated.Protocol == wire.ProtoAnyTLS || updated.Protocol == wire.ProtoHysteria2 {
+	if updated.Protocol == wire.ProtoAnyTLS || updated.Protocol == wire.ProtoHysteria2 {
 		auditDetail["key_pem"] = "***"
 	} else {
 		auditRedactXrayInbound(updated.Protocol, updated.SettingsJSON, auditDetail)
@@ -436,7 +431,6 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(updated, true)
 	s.enrichInboundCertRef(r.Context(), &dto, updated)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, nil)
-	s.appendShadowTLSCapabilityWarning(r.Context(), &dto, nil)
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusOK, dtos[0])

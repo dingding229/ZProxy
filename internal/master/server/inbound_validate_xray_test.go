@@ -94,8 +94,6 @@ func TestValidateXrayInboundMatrix(t *testing.T) {
 		{"vless-xhttp-extra-not-object", wire.ProtoVLESS, wire.VLESSSettings{Transport: wire.TransportSettings{Type: "xhttp", Path: "/xh", Mode: "auto", Extra: json.RawMessage(`[1,2,3]`)}, Security: noneSec}, "bad_request"},
 		{"vless-enc-invalid-format", wire.ProtoVLESS, wire.VLESSSettings{Decryption: "mlkem768x25519plus.native.0rtt.xxx", Transport: wire.TransportSettings{Type: "tcp"}, Security: noneSec}, "bad_request"},
 		{"vless-grpc-empty-svc", wire.ProtoVLESS, wire.VLESSSettings{Transport: wire.TransportSettings{Type: "grpc"}, Security: realitySec}, "bad_request"},
-		// Deprecated vless_reality
-		{"vless-reality-deprecated", wire.ProtoVLESSReality, wire.VLESSRealitySettings{}, "protocol_deprecated"},
 		// Valid & Invalid Trojan
 		{"trojan-tcp-tls", wire.ProtoTrojan, wire.TrojanSettings{UDP: true, Transport: wire.TransportSettings{Type: "tcp"}, Security: tlsSec}, ""},
 		{"trojan-tcp-reality", wire.ProtoTrojan, wire.TrojanSettings{Transport: wire.TransportSettings{Type: "tcp"}, Security: realitySec}, ""},

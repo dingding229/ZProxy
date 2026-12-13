@@ -1,14 +1,11 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
 
-	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -54,36 +51,4 @@ func validateShadowTLSSettings(stls **wire.ShadowTLSSettings) (string, string) {
 	}
 	cfg.Handshake = net.JoinHostPort(host, strconv.Itoa(port))
 	return "", ""
-}
-
-func inboundHasShadowTLS(protocol string, settings json.RawMessage) bool {
-	switch protocol {
-	case wire.ProtoSS2022:
-		var s wire.SS2022Settings
-		return json.Unmarshal(settings, &s) == nil && s.ShadowTLS != nil && s.ShadowTLS.Enabled
-	case wire.ProtoShadowsocks:
-		var s wire.ShadowsocksSettings
-		return json.Unmarshal(settings, &s) == nil && s.ShadowTLS != nil && s.ShadowTLS.Enabled
-	case wire.ProtoSnell:
-		var s wire.SnellSettings
-		return json.Unmarshal(settings, &s) == nil && s.ShadowTLS != nil && s.ShadowTLS.Enabled
-	default:
-		return false
-	}
-}
-
-func (s *Server) appendShadowTLSCapabilityWarning(ctx context.Context, dto *inboundDTO, node *store.Node) {
-	if !inboundHasShadowTLS(dto.Protocol, dto.Settings) {
-		return
-	}
-	if node == nil {
-		n, err := s.store.GetNode(ctx, dto.NodeID)
-		if err != nil {
-			return
-		}
-		node = &n
-	}
-	if s.hub != nil && s.hub.Online(node.ID) && !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapShadowTLS) {
-		dto.Warnings = append(dto.Warnings, "shadowtls_unavailable_on_node: 该节点当前在线 Agent 不支持 ShadowTLS v3（缺少 shadowtls.v1 能力），请升级 Agent")
-	}
 }

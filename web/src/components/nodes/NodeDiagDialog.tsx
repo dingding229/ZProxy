@@ -138,7 +138,6 @@ export function NodeDiagDialog({
   onOpenChange: (open: boolean) => void
   node: NodeItem
 }) {
-  const supportsDiag = Boolean(node.capabilities?.includes('diag.v1'))
   const cacheQ = useNodeDiag(node.id, { enabled: open })
   const runDiag = useRunNodeDiag(node.id)
   const { copied, copy } = useCopyFeedback(1600)
@@ -154,11 +153,9 @@ export function NodeDiagDialog({
     } catch (err) {
       const msg =
         err instanceof ApiError
-          ? err.code === 'agent_upgrade_required'
-            ? '当前节点 Agent 版本不支持自检，请先升级 Agent。'
-            : err.code === 'node_offline'
-              ? '节点当前离线，无法执行自检。'
-              : err.message
+          ? err.code === 'node_offline'
+            ? '节点当前离线，无法执行自检。'
+            : err.message
           : err instanceof Error
             ? err.message
             : '执行节点自检失败'
@@ -175,7 +172,6 @@ export function NodeDiagDialog({
     }
     if (
       !autoTriggeredRef.current &&
-      supportsDiag &&
       node.online &&
       cacheQ.isFetched &&
       !cacheQ.data?.result &&
@@ -185,7 +181,7 @@ export function NodeDiagDialog({
       void triggerDiag()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, supportsDiag, node.online, cacheQ.isFetched, cacheQ.data?.result])
+  }, [open, node.online, cacheQ.isFetched, cacheQ.data?.result])
 
   const groups = useMemo(() => (result ? groupDiagItems(result.items) : []), [result])
 
@@ -216,7 +212,7 @@ export function NodeDiagDialog({
               type="button"
               variant="default"
               size="sm"
-              disabled={!supportsDiag || !node.online || runDiag.isPending}
+              disabled={!node.online || runDiag.isPending}
               onClick={() => void triggerDiag()}
             >
               {runDiag.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
@@ -227,20 +223,7 @@ export function NodeDiagDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        {!supportsDiag && (
-          <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <div>
-              <div className="font-semibold">当前节点 Agent 不支持一键自检</div>
-              <div className="mt-0.5 text-[12px]">
-                节点当前版本为 <span className="tabular-mono font-medium">{node.agent_version || '未知'}</span>，尚未声明{' '}
-                <span className="tabular-mono">diag.v1</span> 能力。请先在「设置 → Agent 版本与升级」中升级 Agent。
-              </div>
-            </div>
-          </div>
-        )}
-
-        {supportsDiag && !node.online && (
+        {!node.online && (
           <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">
             <XCircle className="mt-0.5 size-4 shrink-0" />
             <div>
@@ -264,7 +247,7 @@ export function NodeDiagDialog({
           </div>
         )}
 
-        {!runDiag.isPending && !result && supportsDiag && node.online && !runError && (
+        {!runDiag.isPending && !result && node.online && !runError && (
           <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center text-muted-foreground">
             <Stethoscope className="size-7 opacity-60" />
             <div className="text-[13px]">尚未执行自检，点击下方「重新检测」开始检查节点状态。</div>

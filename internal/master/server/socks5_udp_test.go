@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -154,12 +155,23 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 		t.Fatalf("expected 409 for overlapping fallback range, got %d %s", conflictInb2.Code, conflictInb2.Body.String())
 	}
 
+	landNode, err := st.CreateNode(context.Background(), "s5-udp-land", "198.51.100.99", "s5-udp-land-hash")
+	if err != nil {
+		t.Fatalf("create land node: %v", err)
+	}
+	landUDPInb, err := st.CreateInbound(context.Background(), store.Inbound{
+		NodeID: landNode.ID, Tag: "land-hy2", Protocol: wire.ProtoHysteria2,
+		Listen: "::", Port: 25053, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, AllUsers: true, Enabled: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create land udp inbound: %v", err)
+	}
 	conflictFwd := doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id": node.ID,
-		"name":    "fwd-conflict-fb",
-		"port":    44205,
-		"network": "udp",
-		"targets": []map[string]any{{"addr": "198.51.100.99:53", "weight": 1}},
+		"node_id":          node.ID,
+		"name":             "fwd-conflict-fb",
+		"port":             44205,
+		"network":          "udp",
+		"relay_inbound_id": landUDPInb.ID,
 	})
 	if conflictFwd.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for forward overlapping socks5 fallback range, got %d %s", conflictFwd.Code, conflictFwd.Body.String())

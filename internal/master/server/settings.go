@@ -65,11 +65,9 @@ type settingsDTO struct {
 	AgentReleaseProxy            string                     `json:"agent_release_proxy"`
 	MasterUpdateCheckEnabled     bool                       `json:"master_update_check_enabled"`
 	OnlineIPWindowSec            int                        `json:"online_ip_window_sec"`
-	AccessControlMode            string                     `json:"access_control_mode"`
-	AccessControlDegradedNodes   []string                   `json:"access_control_degraded_nodes"`
-	AccessControlUnknownNodes    []string                   `json:"access_control_unknown_nodes,omitempty"`
-	AccessControlDegradedUnknown bool                       `json:"access_control_degraded_unknown,omitempty"`
-	RestartRequired              bool                       `json:"restart_required,omitempty"`
+	AccessControlMode         string                     `json:"access_control_mode"`
+	AccessControlUnknownNodes []string                   `json:"access_control_unknown_nodes,omitempty"`
+	RestartRequired           bool                       `json:"restart_required,omitempty"`
 }
 
 func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
@@ -171,15 +169,11 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		return settingsDTO{}, err
 	}
 	acMode := s.store.LoadAccessControlMode(ctx)
-	degradedNodes := []string{}
 	unknownNodes := []string{}
-	degradedUnknown := false
 	if acMode == wire.AccessControlModeStrict {
 		nodes, nerr := s.store.ListNodes(ctx)
 		if nerr != nil {
-			// R4-M05：查节点失败时不得静默返回空降级列表，标记未知并记日志。
-			degradedUnknown = true
-			s.log.Warn("list nodes for access control degraded check failed", "request_id", RequestID(r), "err", nerr)
+			s.log.Warn("list nodes for access control status check failed", "request_id", RequestID(r), "err", nerr)
 		} else {
 			for _, n := range nodes {
 				if !n.Enabled {
@@ -193,14 +187,8 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 				if !st.Online && n.LastSeenAt <= 0 {
 					continue
 				}
-				var caps []string
-				if n.CapabilitiesJSON != "" {
-					_ = json.Unmarshal([]byte(n.CapabilitiesJSON), &caps)
-				}
-				_, _, applied, _, degraded := computeNodeAccessControlState(acMode, caps, n.Revision, n.LastSeenAt, st, hasStatus)
-				if degraded {
-					degradedNodes = append(degradedNodes, n.Name)
-				} else if applied == "unknown" {
+				_, applied, _ := computeNodeAccessControlState(acMode, n.Revision, st, hasStatus)
+				if applied == "unknown" {
 					unknownNodes = append(unknownNodes, n.Name)
 				}
 			}
@@ -242,11 +230,9 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		SubLeakCountryThreshold:      subLeakCfg.CountryThreshold,
 		AgentReleaseProxy:            relProxy,
 		MasterUpdateCheckEnabled:     s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
-		OnlineIPWindowSec:            s.store.LoadOnlineIPWindowSec(ctx),
-		AccessControlMode:            acMode,
-		AccessControlDegradedNodes:   degradedNodes,
-		AccessControlUnknownNodes:    unknownNodes,
-		AccessControlDegradedUnknown: degradedUnknown,
+		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
+		AccessControlMode:         acMode,
+		AccessControlUnknownNodes: unknownNodes,
 	}, nil
 }
 

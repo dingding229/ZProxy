@@ -9,7 +9,6 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NodeLatencySection } from './NodeLatencySection'
-import { formatAccessControlCapability } from './nodeAccessControl'
 
 export function NodeOverviewTab({
   node,
@@ -116,18 +115,14 @@ export function NodeOverviewTab({
                 <div className="text-[11px] text-muted-foreground">访问日志占用</div>
                 <div className="tabular-mono mt-0.5 flex items-baseline gap-2">
                   {node.online && hb ? (
-                    node.capabilities?.includes('access.stats.v1') || (hb.access_log_bytes ?? 0) > 0 || (hb.access_log_days ?? 0) > 0 ? (
-                      <>
-                        <span className="text-[15px] font-bold text-foreground">
-                          {fmtBytes(hb.access_log_bytes ?? 0)}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {hb.access_log_days ?? 0} 天
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-[12px] font-medium text-warning">需升级 Agent</span>
-                    )
+                    <>
+                      <span className="text-[15px] font-bold text-foreground">
+                        {fmtBytes(hb.access_log_bytes ?? 0)}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {hb.access_log_days ?? 0} 天
+                      </span>
+                    </>
                   ) : (
                     <span className="text-[15px] font-bold text-foreground">—</span>
                   )}
@@ -136,11 +131,7 @@ export function NodeOverviewTab({
             </div>
 
             <div
-              className={
-                node.access_control_degraded
-                  ? 'flex items-center justify-between gap-3 rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2'
-                  : 'flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2'
-              }
+              className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted/40 px-3 py-2"
               data-testid="node-access-control-mode"
             >
               <div className="min-w-0">
@@ -151,23 +142,12 @@ export function NodeOverviewTab({
                       node.access_control_applied_mode ?? node.access_control_effective_mode ?? 'unknown'
                     const desiredLabel =
                       node.access_control_desired_mode === 'remote_dns_compat' ? '远端 DNS 兼容' : '严格模式'
-                    const capLabel = formatAccessControlCapability(node.access_control_capable)
                     if (applied === 'unknown') {
                       return (
                         <>
                           <span className="text-[14px] font-bold text-muted-foreground">未知</span>
                           <span className="text-[11px] text-muted-foreground">
-                            期望：{desiredLabel} · 能力：{capLabel}（节点离线或未下发最新配置）
-                          </span>
-                        </>
-                      )
-                    }
-                    if (node.access_control_degraded || applied === 'degraded') {
-                      return (
-                        <>
-                          <span className="text-[14px] font-bold text-warning">降级</span>
-                          <span className="text-[11px] text-warning/90">
-                            期望：{desiredLabel} · 旧版 Agent，需升级
+                            期望：{desiredLabel}（节点离线或未下发最新配置）
                           </span>
                         </>
                       )

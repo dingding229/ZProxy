@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"time"
 
@@ -57,14 +56,13 @@ func (c *Client) sendOrReconnect(
 func (c *Client) startAuxReportWorker(
 	runCtx, sessCtx context.Context,
 	wg *sync.WaitGroup,
-	masterCaps []string,
 	includeIPBlock bool,
 	includeIPList bool,
 	writeMsg writeMsgFunc,
 	sessCancel context.CancelFunc,
 	closeAbort func(),
 ) {
-	includeLogs := c.logReporter != nil && slices.Contains(masterCaps, wire.CapLogReport)
+	includeLogs := c.logReporter != nil
 	if c.mgr == nil {
 		includeIPBlock = false
 		includeIPList = false

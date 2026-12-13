@@ -145,19 +145,16 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		return userAccessResponseDTO{}, err
 	}
 	nodeNameByID := make(map[int64]string, len(nodes))
-	nodeByID := make(map[int64]store.Node, len(nodes))
 	for _, n := range nodes {
 		nodeNameByID[n.ID] = n.Name
-		nodeByID[n.ID] = n
 	}
 
-	// 构建入站显示名与协议映射（nodeID:tag -> name || tag / protocol）并找出该用户可用入站所在节点
+	// 构建入站显示名映射（nodeID:tag -> name || tag）并找出该用户可用入站所在节点
 	inbounds, err := s.store.ListAllInbounds(ctx, 0, "")
 	if err != nil {
 		return userAccessResponseDTO{}, err
 	}
 	inbNameMap := make(map[string]string, len(inbounds))
-	inbProtoMap := make(map[string]string, len(inbounds))
 	userNodeSet := make(map[int64]bool)
 	for _, inb := range inbounds {
 		disp := strings.TrimSpace(inb.Name)
@@ -166,7 +163,6 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 		}
 		key := fmt.Sprintf("%d:%s", inb.NodeID, inb.Tag)
 		inbNameMap[key] = disp
-		inbProtoMap[key] = strings.ToLower(strings.TrimSpace(inb.Protocol))
 		if inb.AllUsers {
 			userNodeSet[inb.NodeID] = true
 			continue
@@ -344,14 +340,12 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 			singleNodeNextCursor = r.data.NextCursor
 		}
 		nodeName := nodeNameByID[r.nodeID]
-		node := nodeByID[r.nodeID]
 		for _, e := range r.data.Entries {
 			inbKey := fmt.Sprintf("%d:%s", r.nodeID, e.Inbound)
 			inbName := inbNameMap[inbKey]
 			if inbName == "" {
 				inbName = e.Inbound
 			}
-			source := sanitizeAccessSource(e.Source, inbProtoMap[inbKey], node)
 			allEntries = append(allEntries, userAccessEntryDTO{
 				Time:        e.Time,
 				NodeID:      r.nodeID,
@@ -359,7 +353,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				Inbound:     e.Inbound,
 				InboundName: inbName,
 				UserID:      e.UserID,
-				Source:      source,
+				Source:      strings.TrimSpace(e.Source),
 				Destination: e.Destination,
 				DestIP:      e.DestIP,
 				Network:     e.Network,

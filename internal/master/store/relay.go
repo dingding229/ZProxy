@@ -6,21 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strconv"
 	"strings"
 	"zproxy/internal/wire"
 )
 
 const (
-	ForwardKindGeneric = "generic"
-	ForwardKindRelay   = "relay"
+	ForwardKindRelay = "relay"
 )
 
 var (
 	ErrRelayUnsupported    = errors.New("store: relay unsupported for this inbound")
 	ErrRelaySameNode       = errors.New("store: relay node cannot be the same as landing node")
-	ErrRelayConvertTarget  = errors.New("store: forward target does not match landing inbound")
 	ErrNoFreePort          = errors.New("store: no free port available on node")
 	ErrRelayPortConflict   = errors.New("store: relay port block conflict")
 	ErrRelayInvalidNetwork = errors.New("store: invalid relay network")
@@ -417,134 +414,6 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 		return nil, nil, fmt.Errorf("store: commit create relays: %w", err)
 	}
 	return created, affectedNodes, nil
-}
-
-// ConvertForwardToRelay 将单目标且指向目标入站的 generic 转发转换为 relay 中转入口。
-func (s *Store) ConvertForwardToRelay(ctx context.Context, forwardID, inboundID int64) (Forward, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: begin convert forward: %w", err)
-	}
-	defer tx.Rollback()
-
-	fwd, err := getForwardTx(ctx, tx, forwardID)
-	if err != nil {
-		return Forward{}, err
-	}
-	if fwd.Kind == ForwardKindRelay {
-		return Forward{}, fmt.Errorf("%w: forward is already a relay entry", ErrConflict)
-	}
-	if len(fwd.Targets) != 1 {
-		return Forward{}, fmt.Errorf("%w: forward must have exactly 1 target", ErrRelayConvertTarget)
-	}
-
-	inb, err := getInboundTx(ctx, tx, inboundID)
-	if err != nil {
-		return Forward{}, err
-	}
-	if fwd.NodeID == inb.NodeID {
-		return Forward{}, ErrRelaySameNode
-	}
-	landingNode, err := getNodeTx(ctx, tx, inb.NodeID)
-	if err != nil {
-		return Forward{}, err
-	}
-	targets, _, err := RelayForwardSpec(inb, landingNode)
-	if err != nil {
-		return Forward{}, err
-	}
-	if _, _, isRange := InboundPortRange(inb.Protocol, inb.SettingsJSON); isRange {
-		return Forward{}, fmt.Errorf("%w: single-port forward cannot be converted into a port-range relay", ErrRelayConvertTarget)
-	}
-	network, err := NormalizeRelayNetwork(inb, fwd.Network)
-	if err != nil {
-		network = deriveRelayNetwork(inb.Protocol, inb.SettingsJSON)
-	}
-
-	// 校验单目标是否与入站的落地地址（relay_address 或 address）及端口一致
-	if !targetMatchesLanding(fwd.Targets[0].Addr, inb.Port, landingNode) {
-		return Forward{}, fmt.Errorf("%w: target %q does not match inbound %s (%s:%d)",
-			ErrRelayConvertTarget, fwd.Targets[0].Addr, inb.Tag, landingNode.Address, inb.Port)
-	}
-
-	// 若转换后 network 变化，需检查该中转节点上是否与其他端口冲突
-	if fwd.Network != network {
-		ports, err := nodePortUsageQuery(ctx, tx, fwd.NodeID)
-		if err != nil {
-			return Forward{}, err
-		}
-		if netName, conflict := ports.Conflict(network, fwd.Port, fwd.Port, "forward", fwd.ID); conflict != nil {
-			return Forward{}, &PortConflictError{
-				NodeID:   fwd.NodeID,
-				Start:    fwd.Port,
-				End:      fwd.Port,
-				Network:  netName,
-				Conflict: *conflict,
-			}
-		}
-	}
-
-	targetsBytes, _ := json.Marshal(targets)
-	now := Now()
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE forwards
-		    SET kind = 'relay', relay_inbound_id = ?, targets = ?, network = ?, balance = ?, updated_at = ?
-		  WHERE id = ?`,
-		inboundID, string(targetsBytes), network, wire.BalanceRoundRobin, now, forwardID,
-	); err != nil {
-		return Forward{}, fmt.Errorf("store: convert forward %d to relay: %w", forwardID, err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, fwd.NodeID); err != nil {
-		return Forward{}, fmt.Errorf("store: bump node revision on convert: %w", err)
-	}
-	newFwd, err := getForwardTx(ctx, tx, forwardID)
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: reload converted forward %d for history: %w", forwardID, err)
-	}
-	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-		ObjectType: "forward",
-		ObjectID:   strconv.FormatInt(forwardID, 10),
-		ObjectName: newFwd.Name,
-		Action:     HistoryActionUpdate,
-		Before:     makeForwardSnapshot(fwd),
-		After:      makeForwardSnapshot(newFwd),
-	}); herr != nil {
-		return Forward{}, herr
-	}
-
-	if err := tx.Commit(); err != nil {
-		return Forward{}, fmt.Errorf("store: commit convert forward: %w", err)
-	}
-	return s.GetForward(ctx, forwardID)
-}
-
-func targetMatchesLanding(targetAddr string, inboundPort int, landingNode Node) bool {
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(targetAddr))
-	if err != nil {
-		return false
-	}
-	p, err := strconv.Atoi(portStr)
-	if err != nil || p != inboundPort {
-		return false
-	}
-	candidates := []string{strings.TrimSpace(landingNode.Address)}
-	if ra := strings.TrimSpace(landingNode.RelayAddress); ra != "" {
-		candidates = append(candidates, ra)
-	}
-	for _, cand := range candidates {
-		if cand == "" {
-			continue
-		}
-		if strings.EqualFold(host, cand) {
-			return true
-		}
-		if a, err1 := netip.ParseAddr(host); err1 == nil {
-			if b, err2 := netip.ParseAddr(cand); err2 == nil && a.Unmap() == b.Unmap() {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // ListRelaysByInbound 返回指向某个落地入站的全部中转入口（含多层转发链路）。

@@ -53,9 +53,6 @@ func TestNH1UpdateNodeSingleHistoryNoOpSkipAndRollback(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &createResp)
 	nodeID := createResp.Node.ID
 
-	if err := st.UpdateNodeCapabilities(ctx, nodeID, []string{wire.CapRouting}); err != nil {
-		t.Fatalf("UpdateNodeCapabilities: %v", err)
-	}
 	rs, _, err := st.CreateRouteSet(ctx, store.RouteSet{Name: "nh1-rs"}, nil)
 	if err != nil {
 		t.Fatalf("CreateRouteSet: %v", err)

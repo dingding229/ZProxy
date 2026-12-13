@@ -71,15 +71,10 @@ export const settingsSchema = z.object({
     .enum(['strict', 'remote_dns_compat'])
     .optional()
     .default('strict'),
-  access_control_degraded_nodes: z
-    .array(z.string())
-    .nullish()
-    .transform((v) => v ?? []),
   access_control_unknown_nodes: z
     .array(z.string())
     .nullish()
     .transform((v) => v ?? []),
-  access_control_degraded_unknown: z.boolean().optional().default(false),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   master_update_check_enabled: z.boolean().optional().default(true),

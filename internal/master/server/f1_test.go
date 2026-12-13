@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -22,6 +23,24 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 	node, err := st.CreateNode(ctx, "f1-node", "203.0.113.10", "f1-token-hash")
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
+	}
+	landNode, err := st.CreateNode(ctx, "f1-land", "203.0.113.20", "f1-land-hash")
+	if err != nil {
+		t.Fatalf("CreateNode land: %v", err)
+	}
+	landTCPInb, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID: landNode.ID, Tag: "land-tcp", Protocol: wire.ProtoSocks5,
+		Listen: "::", Port: 29001, SettingsJSON: `{"udp":false}`, AllUsers: true, Enabled: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreateInbound landTCP: %v", err)
+	}
+	landUDPInb, err := st.CreateInbound(ctx, store.Inbound{
+		NodeID: landNode.ID, Tag: "land-udp", Protocol: wire.ProtoHysteria2,
+		Listen: "::", Port: 29002, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, AllUsers: true, Enabled: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreateInbound landUDP: %v", err)
 	}
 
 	doJSON := func(method, path string, payload any) *httptest.ResponseRecorder {
@@ -51,11 +70,11 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 
 	// 2. 在 :19001 创建 TCP 转发应返回 409 port_conflict 并说明冲突对象
 	rr = doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id": node.ID,
-		"name":    "bad-conflict",
-		"port":    19001,
-		"network": "tcp",
-		"targets": []map[string]any{{"addr": "10.0.0.2:80", "weight": 1}},
+		"node_id":          node.ID,
+		"name":             "bad-conflict",
+		"port":             19001,
+		"network":          "tcp",
+		"relay_inbound_id": landTCPInb.ID,
 	})
 	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "port_conflict") || !strings.Contains(rr.Body.String(), "socks-19001") {
 		t.Fatalf("expected 409 port_conflict mentioning socks-19001, got %d %s", rr.Code, rr.Body.String())
@@ -63,13 +82,13 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 
 	// 3. 在 :19001 创建 UDP 转发应成功（与 TCP 入站共存）
 	rr = doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id":      node.ID,
-		"name":         "udp-coexist",
-		"port":         19001,
-		"network":      "udp",
-		"targets":      []map[string]any{{"addr": "10.0.0.2:53", "weight": 1}},
-		"conn_log":     true,
-		"udp_idle_sec": 90,
+		"node_id":          node.ID,
+		"name":             "udp-coexist",
+		"port":             19001,
+		"network":          "udp",
+		"relay_inbound_id": landUDPInb.ID,
+		"conn_log":         true,
+		"udp_idle_sec":     90,
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create udp forward on :19001: %d %s", rr.Code, rr.Body.String())
@@ -90,12 +109,11 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 
 	// 4. 在 :19002 创建 TCP 转发，然后尝试在 :19002 创建 Socks5 入站应冲突
 	rr = doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id": node.ID,
-		"name":    "tcp-19002",
-		"port":    19002,
-		"network": "tcp",
-		"targets": []map[string]any{{"addr": "10.0.0.3:80", "weight": 3}, {"addr": "10.0.0.4:80", "weight": 1}},
-		"balance": "roundrobin",
+		"node_id":          node.ID,
+		"name":             "tcp-19002",
+		"port":             19002,
+		"network":          "tcp",
+		"relay_inbound_id": landTCPInb.ID,
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create tcp forward: %d %s", rr.Code, rr.Body.String())

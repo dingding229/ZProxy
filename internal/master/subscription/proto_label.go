@@ -17,8 +17,6 @@ func ProtocolDisplayName(protocol, settingsJSON string) string {
 			return "VLESS Reality"
 		}
 		return "VLESS"
-	case wire.ProtoVLESSReality:
-		return "VLESS Reality"
 	case wire.ProtoTrojan:
 		return "Trojan"
 	case wire.ProtoVMess:

@@ -35,8 +35,7 @@ type IPListNodeStatus struct {
 	NodeID         int64  `json:"node_id"`
 	NodeName       string `json:"node_name"`
 	Online         bool   `json:"online"`
-	Supported      bool   `json:"supported"`
-	State          string `json:"state"` // ok | userspace_only | error | pending | unsupported
+	State          string `json:"state"` // ok | userspace_only | error | pending
 	Error          string `json:"error"`
 	Revision       int64  `json:"revision"`
 	TargetRevision int64  `json:"target_revision"`
@@ -708,7 +707,7 @@ func (m *ipListManager) flushScheduledPush() {
 	m.PushNodesNow(ctx, nids)
 }
 
-// PushAllNow 立即向所有支持 ip.list.v1 的在线节点推送名单清单。
+// PushAllNow 立即向所有在线节点推送名单清单。
 func (m *ipListManager) PushAllNow(ctx context.Context) {
 	if m == nil || m.hub == nil {
 		return
@@ -740,7 +739,7 @@ func (m *ipListManager) pushSingleNode(ctx context.Context, nodeID int64) {
 	defer mu.Unlock()
 
 	node, err := m.store.GetNode(ctx, nodeID)
-	if err != nil || !node.Enabled || !nodeHasCapability(node.CapabilitiesJSON, wire.CapIPList) {
+	if err != nil || !node.Enabled {
 		return
 	}
 
@@ -882,15 +881,12 @@ func (m *ipListManager) ListNodeStatuses(ctx context.Context) ([]IPListNodeStatu
 	out := make([]IPListNodeStatus, 0, len(nodes))
 	for _, n := range nodes {
 		online := onlineSet[n.ID]
-		supported := nodeHasCapability(n.CapabilitiesJSON, wire.CapIPList)
 		rep, hasRep := reports[n.ID]
 		targetRev := targets[n.ID]
 
 		state := "pending"
 		errMsg := ""
-		if online && !supported {
-			state = "unsupported"
-		} else if hasRep {
+		if hasRep {
 			if rep.State == "error" {
 				state = "error"
 				errMsg = rep.Error
@@ -906,7 +902,6 @@ func (m *ipListManager) ListNodeStatuses(ctx context.Context) ([]IPListNodeStatu
 			NodeID:         n.ID,
 			NodeName:       n.Name,
 			Online:         online,
-			Supported:      supported,
 			State:          state,
 			Error:          errMsg,
 			Revision:       rep.Revision,

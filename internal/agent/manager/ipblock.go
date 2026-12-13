@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"zproxy/internal/agent/nft"
-	"zproxy/internal/core/ipblock"
 	"zproxy/internal/core/proto/socks5"
 	"zproxy/internal/wire"
 )
@@ -54,11 +53,6 @@ func ipBlockLoopTimings(leaseDur time.Duration) (renewDur, tickDur time.Duration
 
 type ipKiller interface {
 	KillByIP(match func(netip.Addr) bool)
-}
-
-// IPBlocker 返回内核共享的来源 IP 屏蔽器（供单测与内部调用）。
-func (m *Manager) IPBlocker() *ipblock.Blocker {
-	return m.ipBlocker
 }
 
 // LoadIPBlocks 启动监听前从磁盘加载持久化的来源 IP 屏蔽名单。

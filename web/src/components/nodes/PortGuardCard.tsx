@@ -52,7 +52,6 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
   const data = guardQ.data
   const state = data?.status.state ?? node.port_guard_state ?? 'off'
   const stateMeta = formatPortGuardStateLabel(state)
-  const supported = data?.supported ?? false
   const online = data?.online ?? node.online
   const isPending = state === 'pending'
   const isEffective = data?.status.effective ?? state === 'active'
@@ -103,7 +102,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!supported || !online}
+                  disabled={!online}
                   onClick={() => setWizardOpen(true)}
                 >
                   <Pencil className="size-3.5" />
@@ -112,7 +111,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
                 <Button
                   size="sm"
                   variant="destructive-outline"
-                  disabled={!supported || updateM.isPending}
+                  disabled={updateM.isPending}
                   onClick={() => setDisableOpen(true)}
                 >
                   <PowerOff className="size-3.5" />
@@ -123,7 +122,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
               <Button
                 variant="default"
                 size="sm"
-                disabled={!supported || !online || isPending}
+                disabled={!online || isPending}
                 onClick={() => setWizardOpen(true)}
               >
                 <ShieldCheck className="size-3.5" />
@@ -147,15 +146,8 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
             />
           ) : (
             <>
-              {/* Agent 不可用 / 离线 / 异常 / 自动恢复提示 */}
-              {!supported && (
-                <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] text-warning">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                  <span>当前节点 Agent 版本过旧，不支持端口防护，请先升级 Agent。</span>
-                </div>
-              )}
-
-              {supported && !online && (
+              {/* 离线 / 异常 / 自动恢复提示 */}
+              {!online && (
                 <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] text-warning">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <span>节点当前离线，无法扫描端口或修改端口防护配置。</span>

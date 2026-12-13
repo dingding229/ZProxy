@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -431,7 +430,7 @@ func (m *ipBlockManager) runExpiryWatcher(ctx context.Context, startCheck int64,
 	}
 }
 
-// SchedulePushAll 在约 500ms 合并窗口后向所有在线且支持 ip.block.v1 的节点推送最新名单。
+// SchedulePushAll 在约 500ms 合并窗口后向所有在线节点推送最新名单。
 func (m *ipBlockManager) SchedulePushAll() {
 	if m == nil || m.hub == nil || m.store == nil {
 		return
@@ -510,7 +509,7 @@ func (m *ipBlockManager) flushScheduledPushes() {
 	m.PushNodesNow(ctx, targetIDs...)
 }
 
-// PushNodeNow 立即向单个在线且支持 ip.block.v1 的节点推送全量屏蔽名单（上线或 DB 恢复时使用）。
+// PushNodeNow 立即向单个在线节点推送全量屏蔽名单（上线或 DB 恢复时使用）。
 func (m *ipBlockManager) PushNodeNow(ctx context.Context, nodeID int64) {
 	if m == nil || m.hub == nil || m.store == nil || nodeID <= 0 {
 		return
@@ -551,11 +550,11 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 			break
 		}
 	}
-	if target == nil || !target.Enabled || !nodeHasCapability(target.CapabilitiesJSON, wire.CapIPBlock) {
+	if target == nil || !target.Enabled {
 		return
 	}
 
-	// FA-B-L16：仅在确认节点启用且具备 ip.block.v1 能力后再递增/持久化版本号，避免无意义写库。
+	// FA-B-L16：仅在确认节点启用后再递增/持久化版本号，避免无意义写库。
 	rev := m.nextRevision(ctx)
 
 	settings := m.store.LoadIPBlockSettings(ctx)
@@ -586,22 +585,6 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 	if err := m.hub.Send(nid, wire.TypeIPBlockApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) && m.log != nil {
 		m.log.Warn("send ip_block.apply failed", "node_id", nid, "rev", rev, "err", err)
 	}
-}
-
-func nodeHasCapability(capsJSON, capName string) bool {
-	if strings.TrimSpace(capsJSON) == "" {
-		return false
-	}
-	var caps []string
-	if err := json.Unmarshal([]byte(capsJSON), &caps); err != nil {
-		return false
-	}
-	for _, c := range caps {
-		if c == capName {
-			return true
-		}
-	}
-	return false
 }
 
 func buildAllowList(settings store.IPBlockSettings, nodes []store.Node) []string {

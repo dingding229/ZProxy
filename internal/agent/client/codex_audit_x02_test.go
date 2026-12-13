@@ -82,7 +82,6 @@ func TestCodexAudit_X02_AuxReportWorkerAbortsOnWriteErrAndRequeues(t *testing.T)
 	}
 	c.startAuxReportWorker(
 		runCtx, sessCtx, &wg,
-		[]string{wire.CapLogReport},
 		true, true,
 		writeErr,
 		sessCancel,

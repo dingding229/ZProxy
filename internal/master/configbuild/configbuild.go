@@ -37,7 +37,6 @@ type Input struct {
 	Users          []store.User
 	InboundUsers   map[int64]map[int64]bool                // inbound_id -> set of user_id
 	UserPorts      map[int64]map[int64]int                 // inbound_id -> user_id -> port（通用，覆盖 SS2022 chacha20 与 Snell）
-	SnellPorts     map[int64]map[int64]int                 // Deprecated: 兼容旧测试，优先使用 UserPorts
 	XHTTPSplits    map[int64]store.XHTTPSplit              // inbound_id -> #12 分离绑定（用于下发时自动补齐 xver=2 与 PROXY 接收）
 	UsersWithPlans map[int64]bool                          // 存在任意 user_plans 行的用户集合（PK1）
 	PlanAccess     map[int64]map[int64]store.PlanRateLimit // inbound_id -> user_id -> 最高优先级 active 套餐限速（PK1）
@@ -431,9 +430,6 @@ func Build(in Input) wire.ConfigApply {
 
 		allowed := in.InboundUsers[inb.ID]
 		ports := in.UserPorts[inb.ID]
-		if ports == nil {
-			ports = in.SnellPorts[inb.ID]
-		}
 		creds := selectInboundUsers(inb, ssMethod, shadowTLSEnabled, in.Users, allowed, ports, in.UsersWithPlans, in.PlanAccess[inb.ID])
 
 		out.Inbounds = append(out.Inbounds, wire.InboundSpec{
@@ -642,7 +638,7 @@ func mapUserCred(protocol, ssMethod string, shadowTLSEnabled bool, u store.User,
 	case wire.ProtoSocks5:
 		c.Username = u.SocksUser
 		c.Password = u.SocksPass
-	case wire.ProtoVLESS, wire.ProtoVMess, wire.ProtoVLESSReality:
+	case wire.ProtoVLESS, wire.ProtoVMess:
 		c.UUID = u.UUID
 	case wire.ProtoTrojan, wire.ProtoHysteria2:
 		c.Password = u.UUID

@@ -70,11 +70,9 @@ type nodeDTO struct {
 	Quota                      *store.NodeQuotaSummary `json:"quota,omitempty"`
 	PortGuardState             string                  `json:"port_guard_state,omitempty"`
 	AccessControlDesiredMode   string                  `json:"access_control_desired_mode"`
-	AccessControlCapable       bool                    `json:"access_control_capable"`
 	AccessControlAppliedMode   string                  `json:"access_control_applied_mode"`
 	AccessControlAppliedRev    int64                   `json:"access_control_applied_rev,omitempty"`
 	AccessControlEffectiveMode string                  `json:"access_control_effective_mode"`
-	AccessControlDegraded      bool                    `json:"access_control_degraded"`
 }
 
 // confirmedAppliedRevision 从实时会话状态提取节点已确认生效的配置版本号（R4-M05）。
@@ -95,39 +93,24 @@ func confirmedAppliedRevision(st hub.NodeStatus, hasStatus bool) (int64, bool) {
 	return 0, false
 }
 
-// computeNodeAccessControlState 根据全局期望、节点能力与实时已应用确认证据，计算三态访问控制状态（N14 + R4-M05）。
-// 缺在线确认证据、版本落后或最近应用失败时，appliedMode 返回 "unknown"，不再以「期望+历史能力」冒充已生效。
+// computeNodeAccessControlState 根据全局期望与实时已应用确认证据，计算访问控制生效状态（R4-M05）。
+// 缺在线确认证据、版本落后或最近应用失败时，appliedMode 返回 "unknown"。
 func computeNodeAccessControlState(
 	globalMode string,
-	caps []string,
 	nodeRev int64,
-	lastSeenAt int64,
 	st hub.NodeStatus,
 	hasStatus bool,
-) (desiredMode string, capable bool, appliedMode string, appliedRev int64, degraded bool) {
+) (desiredMode string, appliedMode string, appliedRev int64) {
 	desiredMode = wire.AccessControlModeStrict
 	if globalMode == wire.AccessControlModeRemoteDNSCompat {
 		desiredMode = wire.AccessControlModeRemoteDNSCompat
 	}
-	for _, c := range caps {
-		if c == wire.CapAccessControlStrict {
-			capable = true
-			break
-		}
-	}
-	degraded = desiredMode == wire.AccessControlModeStrict && !capable && (st.Online || lastSeenAt > 0)
 	rev, confirmed := confirmedAppliedRevision(st, hasStatus)
 	appliedRev = rev
 	if !confirmed || (nodeRev > 0 && rev != nodeRev) {
-		return desiredMode, capable, "unknown", appliedRev, degraded
+		return desiredMode, "unknown", appliedRev
 	}
-	if desiredMode == wire.AccessControlModeRemoteDNSCompat {
-		return desiredMode, capable, wire.AccessControlModeRemoteDNSCompat, appliedRev, false
-	}
-	if capable {
-		return desiredMode, capable, wire.AccessControlModeStrict, appliedRev, false
-	}
-	return desiredMode, capable, "degraded", appliedRev, true
+	return desiredMode, desiredMode, appliedRev
 }
 
 func (s *Server) applyNodeAccessControlState(globalMode string, n store.Node, dto *nodeDTO) {
@@ -136,15 +119,13 @@ func (s *Server) applyNodeAccessControlState(globalMode string, n store.Node, dt
 	if s.hub != nil {
 		st, hasStatus = s.hub.Status(n.ID)
 	}
-	desired, capable, applied, appliedRev, degraded := computeNodeAccessControlState(
-		globalMode, dto.Capabilities, n.Revision, n.LastSeenAt, st, hasStatus,
+	desired, applied, appliedRev := computeNodeAccessControlState(
+		globalMode, n.Revision, st, hasStatus,
 	)
 	dto.AccessControlDesiredMode = desired
-	dto.AccessControlCapable = capable
 	dto.AccessControlAppliedMode = applied
 	dto.AccessControlAppliedRev = appliedRev
 	dto.AccessControlEffectiveMode = applied
-	dto.AccessControlDegraded = degraded
 }
 
 func (s *Server) toNodeDTO(ctx context.Context, n store.Node) nodeDTO {

@@ -3,17 +3,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { formatAccessControlCapability } from '../src/components/nodes/nodeAccessControl.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
 
-test('FR5-F / FA-F: formatAccessControlCapability returns 未知 when capability field is missing and NodeOverviewTab uses 已下发', () => {
-  assert.equal(formatAccessControlCapability(undefined), '未知')
-  assert.equal(formatAccessControlCapability(null), '未知')
-  assert.equal(formatAccessControlCapability(true), '支持严格模式')
-  assert.equal(formatAccessControlCapability(false), '不支持严格模式')
-
+test('FR5-F / FA-F: NodeOverviewTab uses 已下发 rev for access control mode', () => {
   const overview = fs.readFileSync(
     path.join(repoRoot, 'web/src/components/nodes/NodeOverviewTab.tsx'),
     'utf8',

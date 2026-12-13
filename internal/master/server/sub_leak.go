@@ -48,13 +48,6 @@ func newSubLeakDetector() *subLeakDetector {
 	}
 }
 
-// WithSubLeakLookup 允许测试替换域名解析函数（用于验证域名型节点 address/relay_address 排除）。
-func WithSubLeakLookup(fn func(ctx context.Context, host string) ([]string, error)) Option {
-	return func(s *Server) {
-		s.SetSubLeakLookup(fn)
-	}
-}
-
 // SetSubLeakLookup 替换域名解析函数并清空节点 IP 缓存（用于测试）。
 func (s *Server) SetSubLeakLookup(fn func(ctx context.Context, host string) ([]string, error)) {
 	if s.subLeak == nil {
@@ -226,11 +219,6 @@ func (d *subLeakDetector) clearUserAlertCooldown(userID int64) {
 	d.alertMu.Lock()
 	delete(d.lastAlerted, userID)
 	d.alertMu.Unlock()
-}
-
-// recordSubFetchIPAndCheckLeak 在订阅拉取时写入 sub_fetch_ips，识别节点出口 IP 并在超阈时发送 subscription_leak 告警。
-func (s *Server) recordSubFetchIPAndCheckLeak(ctx context.Context, user store.User, rawIP, ua string) {
-	s.recordSubFetchIPAndCheckLeakForInstance(ctx, "", user, rawIP, ua)
 }
 
 // recordSubFetchIPAndCheckLeakForInstance 在写事务内校验 db_instance_id 后记录订阅拉取来源 IP 并检测泄露（H08）。

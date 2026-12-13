@@ -27,7 +27,7 @@ import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
-import { ForwardsLegacyGenericCard, ForwardsRelayList } from './forwards/ForwardsListSections'
+import { ForwardsRelayList } from './forwards/ForwardsListSections'
 import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 
 type StatusFilter = 'all' | 'ok' | 'error' | 'offline' | 'disabled'
@@ -76,15 +76,7 @@ export function ForwardsPage() {
     return m
   }, [nodes])
 
-  const allForwards = useMemo(() => forwardsQ.data?.forwards ?? [], [forwardsQ.data?.forwards])
-  const relayList = useMemo(
-    () => allForwards.filter((f) => f.kind === 'relay'),
-    [allForwards],
-  )
-  const genericList = useMemo(
-    () => allForwards.filter((f) => f.kind !== 'relay'),
-    [allForwards],
-  )
+  const relayList = useMemo(() => forwardsQ.data?.forwards ?? [], [forwardsQ.data?.forwards])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -183,7 +175,6 @@ export function ForwardsPage() {
           <p className="mt-1 text-[13px] text-muted-foreground">
             {relayList.length} 条转发 · {activeCount} 条运行中
             {errorCount ? ` · ${errorCount} 条错误` : ''}
-            {genericList.length > 0 ? ` · 另有旧版 ${genericList.length} 条` : ''}
             ，目标跟随入站自动同步
           </p>
         </div>
@@ -299,14 +290,6 @@ export function ForwardsPage() {
               />
             )}
           </Card>
-
-          <ForwardsLegacyGenericCard
-            genericList={genericList}
-            nodeMap={nodeMap}
-            isTogglePending={setEnabledMut.isPending}
-            onToggleEnabled={(f) => void handleToggleEnabled(f)}
-            onDelete={setDeleteTarget}
-          />
         </>
       )}
 

@@ -113,26 +113,6 @@ func toInboundDTO(inb store.Inbound, includePrivateKey bool) inboundDTO {
 		vlessEnc = ve
 		certInfo = ci
 		warnings = warns
-	} else if inb.Protocol == wire.ProtoVLESSReality {
-		var rs wire.VLESSRealitySettings
-		if err := json.Unmarshal(settings, &rs); err == nil {
-			if pk, err := deriveRealityPublicKey(rs.PrivateKey); err == nil {
-				pubKey = pk
-			}
-			if !includePrivateKey {
-				// 列表中不返回私钥
-				redacted := map[string]any{
-					"flow":         rs.Flow,
-					"dest":         rs.Dest,
-					"server_names": rs.ServerNames,
-					"short_ids":    rs.ShortIDs,
-					"udp":          rs.UDP,
-				}
-				if b, err := json.Marshal(redacted); err == nil {
-					settings = b
-				}
-			}
-		}
 	} else if inb.Protocol == wire.ProtoHysteria2 {
 		settings, certInfo = redactHysteria2InboundDTO(settings)
 	} else if inb.Protocol == wire.ProtoAnyTLS {
@@ -203,9 +183,6 @@ func validateInbound(tag, protocol, listen string, port int, rawSettings json.Ra
 
 	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess, wire.ProtoShadowsocks:
 		return validateXrayInbound(tag, protocol, listen, port, rawSettings, existing)
-
-	case wire.ProtoVLESSReality:
-		return "", "", 0, "protocol_deprecated", "vless_reality is deprecated; use vless with transport=tcp and security=reality"
 
 	case wire.ProtoHysteria2:
 		return validateHysteria2Inbound(tag, listen, port, rawSettings, existing)

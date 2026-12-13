@@ -142,9 +142,6 @@ func TestFAB_H01_DeleteInboundNotifiesRoutingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateNodeCapabilities(ctx, nodeA.ID, []string{wire.CapRouting}); err != nil {
-		t.Fatal(err)
-	}
 	if bindRec := doAdminReq(t, srv, http.MethodPut, "/api/nodes/"+strconv.FormatInt(nodeA.ID, 10), tok, map[string]any{
 		"route_set_id": rs.ID,
 	}); bindRec.Code != http.StatusOK {
@@ -213,9 +210,6 @@ func TestFAB_H02_DeleteNodeNotifiesRoutingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateNodeCapabilities(ctx, nodeA.ID, []string{wire.CapRouting}); err != nil {
-		t.Fatal(err)
-	}
 	if bindRec := doAdminReq(t, srv, http.MethodPut, "/api/nodes/"+strconv.FormatInt(nodeA.ID, 10), tok, map[string]any{
 		"route_set_id": rs.ID,
 	}); bindRec.Code != http.StatusOK {
@@ -249,9 +243,6 @@ func TestFAB_H03_PlanAuthorizedUserIncludedInAccessQuery(t *testing.T) {
 
 	node1, err := st.CreateNode(ctx, "node-plan-only", "203.0.113.31", "hash-p1")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.UpdateNodeCapabilities(ctx, node1.ID, []string{wire.CapAccessStats}); err != nil {
 		t.Fatal(err)
 	}
 	u, err := st.CreateUser(ctx, store.User{Name: "plan-user", UUID: "11111111-1111-1111-1111-111111111103", SubToken: "tok-h03", SocksUser: "pu", SocksPass: "pp", Enabled: true})
@@ -551,9 +542,6 @@ func TestFAB_M15_PortGuardDisableUnderLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateNodeCapabilities(ctx, node1.ID, []string{wire.CapPortGuard}); err != nil {
-		t.Fatal(err)
-	}
 	if err := st.SaveNodePortGuard(ctx, store.NodePortGuard{
 		NodeID:    node1.ID,
 		Enabled:   true,
@@ -578,26 +566,24 @@ func TestFAB_M15_PortGuardDisableUnderLock(t *testing.T) {
 	}
 }
 
-// TestR4_M05_AccessControlThreeStateModel 验证 R4-M05：
-// 节点访问控制模式区分「期望 / 能力 / 实际已应用」三态：在线且确认最新 revision 才报 strict/degraded，
+// TestR4_M05_AccessControlAppliedStateModel 验证 R4-M05：
+// 节点访问控制模式区分期望与实际已应用：在线且确认最新 revision 才报生效模式，
 // 离线、应用失败或版本落后均报 unknown。
-func TestR4_M05_AccessControlThreeStateModel(t *testing.T) {
-	desired, capable, applied, rev, degraded := computeNodeAccessControlState(
+func TestR4_M05_AccessControlAppliedStateModel(t *testing.T) {
+	desired, applied, rev := computeNodeAccessControlState(
 		wire.AccessControlModeStrict,
-		[]string{wire.CapAccessControlStrict},
-		5, 1700000000,
+		5,
 		hub.NodeStatus{Online: true, ConfigResult: &wire.ConfigResult{Revision: 5, OK: true}},
 		true,
 	)
-	if desired != wire.AccessControlModeStrict || !capable || applied != wire.AccessControlModeStrict || rev != 5 || degraded {
-		t.Fatalf("online confirmed modern: got desired=%q capable=%v applied=%q rev=%d degraded=%v", desired, capable, applied, rev, degraded)
+	if desired != wire.AccessControlModeStrict || applied != wire.AccessControlModeStrict || rev != 5 {
+		t.Fatalf("online confirmed node: got desired=%q applied=%q rev=%d", desired, applied, rev)
 	}
 
 	// 应用失败 -> unknown
-	_, _, appliedFail, _, _ := computeNodeAccessControlState(
+	_, appliedFail, _ := computeNodeAccessControlState(
 		wire.AccessControlModeStrict,
-		[]string{wire.CapAccessControlStrict},
-		5, 1700000000,
+		5,
 		hub.NodeStatus{Online: true, ConfigResult: &wire.ConfigResult{Revision: 5, OK: false}},
 		true,
 	)
@@ -606,26 +592,13 @@ func TestR4_M05_AccessControlThreeStateModel(t *testing.T) {
 	}
 
 	// 离线 -> unknown
-	_, _, appliedOff, _, _ := computeNodeAccessControlState(
+	_, appliedOff, _ := computeNodeAccessControlState(
 		wire.AccessControlModeStrict,
-		[]string{wire.CapAccessControlStrict},
-		5, 1700000000,
+		5,
 		hub.NodeStatus{Online: false},
 		true,
 	)
 	if appliedOff != "unknown" {
 		t.Fatalf("offline node must report applied=unknown, got %q", appliedOff)
-	}
-
-	// 在线且确认但无严格模式能力 -> degraded
-	_, capLeg, appliedLeg, _, degLeg := computeNodeAccessControlState(
-		wire.AccessControlModeStrict,
-		[]string{wire.CapAccessStats},
-		5, 1700000000,
-		hub.NodeStatus{Online: true, ConfigResult: &wire.ConfigResult{Revision: 5, OK: true}},
-		true,
-	)
-	if capLeg || appliedLeg != "degraded" || !degLeg {
-		t.Fatalf("online confirmed legacy node: got capable=%v applied=%q degraded=%v", capLeg, appliedLeg, degLeg)
 	}
 }

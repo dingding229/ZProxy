@@ -57,13 +57,6 @@ func WithStatusPageNow(fn func() time.Time) Option {
 	}
 }
 
-func (m *statusPageManager) invalidateCache() {
-	m.mu.Lock()
-	m.cachedBytes = nil
-	m.cachedAt = time.Time{}
-	m.mu.Unlock()
-}
-
 // knownAdminSPASegments 与 web/src/api/http.ts 的 KNOWN_SPA_SEGMENTS 保持一致。
 // 当 admin_path 为 "/" 时，portal_path 首段不得与这些后台页面路由重名。
 var knownAdminSPASegments = map[string]struct{}{

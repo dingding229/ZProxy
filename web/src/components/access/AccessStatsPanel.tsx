@@ -104,26 +104,12 @@ export function AccessStatsPanel({
   }
 
   const summary = data?.summary ?? { count: 0, up: 0, down: 0, domains: 0 }
-  const unsupportedNodes = data?.unsupported_nodes ?? []
   const failedNodes = data?.failed_nodes ?? []
   const nodesDist = data?.nodes ?? []
   const truncated = Boolean(data?.truncated)
 
   return (
     <div className="flex flex-col gap-4" data-testid="access-stats-panel">
-      {/* 需升级 Agent 提示 */}
-      {unsupportedNodes.length > 0 && (
-        <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            以下节点 Agent 版本较旧，不支持访问统计（需升级 Agent）：
-            {unsupportedNodes
-              .map((n) => `${n.node_name}${n.agent_version ? ` (${n.agent_version})` : ''}`)
-              .join('、')}
-          </span>
-        </div>
-      )}
-
       {/* 节点离线 / 查询失败提示 */}
       {failedNodes.length > 0 && (
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning">
@@ -172,8 +158,8 @@ export function AccessStatsPanel({
           value={String(nodesDist.length)}
           meta={
             <span>
-              {failedNodes.length > 0 || unsupportedNodes.length > 0
-                ? `${failedNodes.length} 失败 / ${unsupportedNodes.length} 需升级`
+              {failedNodes.length > 0
+                ? `${failedNodes.length} 个节点失败`
                 : '全部参与统计'}
             </span>
           }

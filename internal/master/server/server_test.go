@@ -599,25 +599,13 @@ func TestVLESSRealityInboundAPI(t *testing.T) {
 		t.Fatalf("invalid keypair: %+v err=%v", kp, err)
 	}
 
-	// 2. 旧协议 vless_reality 返回 400 protocol_deprecated
-	deprecatedReq := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
-		`{"tag":"vr-1","protocol":"vless_reality","port":443,"settings":{"flow":"","dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2"]}}`,
-	))
-	deprecatedReq.Header.Set("Content-Type", "application/json")
-	deprecatedReq.AddCookie(cookie)
-	rr := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rr, deprecatedReq)
-	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "protocol_deprecated") {
-		t.Fatalf("expected 400 protocol_deprecated, got %d %s", rr.Code, rr.Body.String())
-	}
-
-	// 3. 合法创建 vless (tcp + reality + vision) 入站
+	// 2. 合法创建 vless (tcp + reality + vision) 入站
 	createReq := httptest.NewRequest(http.MethodPost, "/api/nodes/1/inbounds", strings.NewReader(
 		`{"tag":"vr-1","protocol":"vless","port":443,"settings":{"flow":"xtls-rprx-vision","decryption":"none","udp":true,"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":"`+kp.PrivateKey+`","short_ids":["a1b2",""]}}}}`,
 	))
 	createReq.Header.Set("Content-Type", "application/json")
 	createReq.AddCookie(cookie)
-	rr = httptest.NewRecorder()
+	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, createReq)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create vless: %d %s", rr.Code, rr.Body.String())

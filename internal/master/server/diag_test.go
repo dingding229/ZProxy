@@ -17,7 +17,7 @@ import (
 )
 
 func TestDIAG1NodeDiagCapabilityOfflineRPCAndCache(t *testing.T) {
-	srv, st, h := newTestServer(t, nil)
+	srv, _, h := newTestServer(t, nil)
 	ctx := context.Background()
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
@@ -49,16 +49,7 @@ func TestDIAG1NodeDiagCapabilityOfflineRPCAndCache(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &created)
 	nodeID := created.Node.ID
 
-	// 2. Without diag.v1 capability -> 409 agent_upgrade_required
-	rr = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/diag", nodeID), nil)
-	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"agent_upgrade_required"`) {
-		t.Fatalf("expected 409 agent_upgrade_required, got %d %s", rr.Code, rr.Body.String())
-	}
-
-	// 3. Grant diag.v1 capability while offline -> 409 node_offline
-	if err := st.UpdateNodeCapabilities(ctx, nodeID, []string{wire.CapDiag}); err != nil {
-		t.Fatalf("UpdateNodeCapabilities: %v", err)
-	}
+	// 2. While offline -> 409 node_offline
 	rr = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/diag", nodeID), nil)
 	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"node_offline"`) {
 		t.Fatalf("expected 409 node_offline, got %d %s", rr.Code, rr.Body.String())
@@ -85,7 +76,7 @@ func TestDIAG1NodeDiagCapabilityOfflineRPCAndCache(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "done")
 
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
-		AgentVersion: "0.0.11", ProtocolVersion: wire.ProtocolVersion, Capabilities: []string{wire.CapRouting, wire.CapDiag},
+		AgentVersion: "1.0.0", ProtocolVersion: wire.ProtocolVersion,
 	})
 	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)

@@ -252,22 +252,8 @@ func TestE2_CapabilityCheck_LoopDetection_409_RevisionBump(t *testing.T) {
 	rsC := mkRS("rs-c", fmt.Sprintf("out-%d", obToA))
 	rsSelf := mkRS("rs-self", fmt.Sprintf("out-%d", obToA))
 
-	// 1. Old Agent (no routing.v1 capability) -> 409 agent_upgrade_required
+	// 1. Direct self-loop A -> A must fail with 400 outbound_loop
 	rec := doJSON(t, srv, cookie, http.MethodPut, fmt.Sprintf("/api/nodes/%d", nA.ID), map[string]any{
-		"route_set_id": rsA,
-	})
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "agent_upgrade_required") {
-		t.Fatalf("expected 409 agent_upgrade_required, got %d %s", rec.Code, rec.Body.String())
-	}
-
-	for _, nid := range []int64{nA.ID, nB.ID, nC.ID} {
-		if err := st.UpdateNodeCapabilities(ctx, nid, []string{wire.CapRouting}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// 2. Direct self-loop A -> A must fail with 400 outbound_loop
-	rec = doJSON(t, srv, cookie, http.MethodPut, fmt.Sprintf("/api/nodes/%d", nA.ID), map[string]any{
 		"route_set_id": rsSelf,
 	})
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "outbound_loop") {
@@ -545,8 +531,7 @@ func TestE2_AutoWarpPerNode_And_UnavailableOutboundWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = st.UpdateNodeCapabilities(ctx, n1.ID, []string{wire.CapRouting})
-	_ = st.UpdateNodeCapabilities(ctx, n2.ID, []string{wire.CapRouting})
+	// 清理测试中的旧能力写入（routing 默认支持）
 
 	// 1. Create global auto-register WARP outbound (node_id omitted)
 	rec := doJSON(t, srv, cookie, http.MethodPost, "/api/outbounds/warp/register", map[string]any{
