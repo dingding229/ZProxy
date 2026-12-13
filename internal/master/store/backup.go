@@ -319,6 +319,9 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	if version.Int64 > maxVer {
 		return fmt.Errorf("%w (backup=%d, supported=%d)", ErrBackupVersionTooHigh, version.Int64, maxVer)
 	}
+	if version.Int64 < maxVer {
+		return fmt.Errorf("%w: schema version is older than current application (backup=%d, required=%d)", ErrInvalidBackup, version.Int64, maxVer)
+	}
 
 	// 3. admins 表至少包含一个管理员
 	var adminCount int

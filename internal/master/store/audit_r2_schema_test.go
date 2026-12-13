@@ -70,22 +70,6 @@ func TestAuditR2_13_CandidateValidationCovers00049To00052(t *testing.T) {
 			name:  "00051_missing_idx_user_batch_requests_expires",
 			stmts: []string{`DROP INDEX idx_user_batch_requests_expires`},
 		},
-		{
-			name:  "00052_missing_node_issued_user_scopes_table",
-			stmts: []string{`DROP TABLE node_issued_user_scopes`},
-		},
-		{
-			name:  "00052_missing_idx_node_issued_user_scopes_ts",
-			stmts: []string{`DROP INDEX idx_node_issued_user_scopes_ts`},
-		},
-		{
-			name:  "00052_missing_node_issued_rule_scopes_table",
-			stmts: []string{`DROP TABLE node_issued_rule_scopes`},
-		},
-		{
-			name:  "00052_missing_idx_node_issued_rule_scopes_ts",
-			stmts: []string{`DROP INDEX idx_node_issued_rule_scopes_ts`},
-		},
 	}
 
 	// 正常完整库应通过
@@ -188,18 +172,21 @@ func TestAuditR3_N19_SchemaPrecheckConstraintsAndNoErrorCaching(t *testing.T) {
 			},
 		},
 		{
-			name:       "00052_missing_foreign_key",
+			name:       "scope_intervals_missing_foreign_key",
 			wantSubstr: "missing required foreign key",
 			stmts: []string{
-				`DROP TABLE node_issued_user_scopes`,
-				`CREATE TABLE node_issued_user_scopes (
-					node_id        INTEGER NOT NULL,
-					inbound_tag    TEXT    NOT NULL,
-					user_id        INTEGER NOT NULL,
-					last_issued_at INTEGER NOT NULL,
-					PRIMARY KEY (node_id, inbound_tag, user_id)
+				`DROP TABLE node_scope_user_intervals`,
+				`CREATE TABLE node_scope_user_intervals (
+					id          INTEGER PRIMARY KEY AUTOINCREMENT,
+					node_id     INTEGER NOT NULL,
+					inbound_tag TEXT    NOT NULL,
+					user_id     INTEGER NOT NULL,
+					revision    INTEGER NOT NULL DEFAULT 0,
+					granted_at  INTEGER NOT NULL,
+					revoked_at  INTEGER NOT NULL DEFAULT 0
 				)`,
-				`CREATE INDEX idx_node_issued_user_scopes_ts ON node_issued_user_scopes(last_issued_at)`,
+				`CREATE INDEX idx_node_scope_user_intervals_node ON node_scope_user_intervals(node_id, revoked_at)`,
+				`CREATE INDEX idx_node_scope_user_intervals_revoked ON node_scope_user_intervals(revoked_at) WHERE revoked_at > 0`,
 			},
 		},
 		{

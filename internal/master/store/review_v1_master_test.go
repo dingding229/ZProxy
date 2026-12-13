@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/pressly/goose/v3"
-
-	"zproxy/migrations"
 )
 
 func TestErrorLogs00048ExplainQueryPlans(t *testing.T) {
@@ -205,119 +198,6 @@ func TestBatchedCleanupConcurrentWriteLatency(t *testing.T) {
 	if writeCount.Load() == 0 {
 		t.Fatalf("concurrent writer made no progress during batched cleanup")
 	}
-}
-
-// BenchmarkLargeDBMigration00042To00048 实测大库（110 万行）从 00042 迁到 00048 的真实耗时。
-func BenchmarkLargeDBMigration00042To00048(b *testing.B) {
-	ctx := context.Background()
-	dbPath := filepath.Join(b.TempDir(), "large00042.db")
-
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
-	if err != nil {
-		b.Fatalf("open raw db: %v", err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-
-	sub, err := fs.Sub(migrations.SQLite, "sqlite")
-	if err != nil {
-		b.Fatalf("fs.Sub: %v", err)
-	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub, goose.WithAllowOutofOrder(true))
-	if err != nil {
-		b.Fatalf("goose provider: %v", err)
-	}
-	if _, err := p.UpTo(ctx, 42); err != nil {
-		b.Fatalf("migrate UpTo 42: %v", err)
-	}
-
-	seedStart := time.Now()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		b.Fatalf("begin seed: %v", err)
-	}
-	// 1. 400,000 行 traffic_hourly（约 50 用户 × 4 入站 × 2000 小时）
-	stH, _ := tx.PrepareContext(ctx, `INSERT INTO traffic_hourly (user_id, inbound_id, hour, up, down) VALUES (?, ?, ?, 1024, 4096)`)
-	for i := 0; i < 400000; i++ {
-		if _, err := stH.ExecContext(ctx, int64(i%50+1), int64((i/50)%4+1), int64(1_700_000_000+(i/200)*3600)); err != nil {
-			b.Fatalf("seed traffic_hourly %d: %v", i, err)
-		}
-	}
-	_ = stH.Close()
-
-	// 2. 100,000 行 traffic_daily
-	stD, _ := tx.PrepareContext(ctx, `INSERT INTO traffic_daily (user_id, inbound_id, day, up, down) VALUES (?, ?, ?, 10240, 40960)`)
-	for i := 0; i < 100000; i++ {
-		if _, err := stD.ExecContext(ctx, int64(i%50+1), int64((i/50)%4+1), int64(1_650_000_000+(i/200)*86400)); err != nil {
-			b.Fatalf("seed traffic_daily %d: %v", i, err)
-		}
-	}
-	_ = stD.Close()
-
-	// 3. 200,000 行 traffic_peak_hourly
-	stP, _ := tx.PrepareContext(ctx, `INSERT INTO traffic_peak_hourly (user_id, inbound_id, hour, peak_up, peak_down) VALUES (?, ?, ?, 1000, 2000)`)
-	for i := 0; i < 200000; i++ {
-		if _, err := stP.ExecContext(ctx, int64(i%50+1), int64((i/50)%4+1), int64(1_700_000_000+(i/200)*3600)); err != nil {
-			b.Fatalf("seed traffic_peak_hourly %d: %v", i, err)
-		}
-	}
-	_ = stP.Close()
-
-	// 4. 200,000 行 events
-	stE, err := tx.PrepareContext(ctx, `INSERT INTO events (type, node_id, user_id, payload_json, created_at) VALUES ('node.online', ?, ?, '{}', ?)`)
-	if err != nil {
-		b.Fatalf("prepare events: %v", err)
-	}
-	for i := 0; i < 200000; i++ {
-		if _, err := stE.ExecContext(ctx, int64(i%10+1), int64(i%50+1), int64(1_700_000_000+i)); err != nil {
-			b.Fatalf("seed events %d: %v", i, err)
-		}
-	}
-	_ = stE.Close()
-
-	// 5. 100,000 行 alert_deliveries
-	stA, err := tx.PrepareContext(ctx, `INSERT INTO alert_deliveries (channel_id, event_type, dedup_key, severity, status, attempts, message, created_at) VALUES (?, 'node_offline', ?, 'warning', 'sent', 1, 'msg', ?)`)
-	if err != nil {
-		b.Fatalf("prepare alert_deliveries: %v", err)
-	}
-	for i := 0; i < 100000; i++ {
-		if _, err := stA.ExecContext(ctx, int64(i%3+1), fmt.Sprintf("k-%d", i), int64(1_700_000_000+i)); err != nil {
-			b.Fatalf("seed alert_deliveries %d: %v", i, err)
-		}
-	}
-	_ = stA.Close()
-
-	// 6. 100,000 行 known_client_ips
-	stK, err := tx.PrepareContext(ctx, `INSERT INTO known_client_ips (ip, user_id, ip_prefix64, last_seen) VALUES (?, ?, '', ?)`)
-	if err != nil {
-		b.Fatalf("prepare known_client_ips: %v", err)
-	}
-	for i := 0; i < 100000; i++ {
-		ip := fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255)
-		if _, err := stK.ExecContext(ctx, ip, int64(i%50+1), int64(1_700_000_000+i)); err != nil {
-			b.Fatalf("seed known_client_ips %d: %v", i, err)
-		}
-	}
-	_ = stK.Close()
-
-	if err := tx.Commit(); err != nil {
-		b.Fatalf("commit seed: %v", err)
-	}
-	fi, _ := os.Stat(dbPath)
-	b.Logf("seeded 1,100,000 rows in %v (db size: %.1f MiB)", time.Since(seedStart), float64(fi.Size())/(1024*1024))
-
-	// 实测从 00042 迁到 00048
-	b.ResetTimer()
-	migStart := time.Now()
-	results, err := p.Up(ctx)
-	migDur := time.Since(migStart)
-	if err != nil {
-		b.Fatalf("migrate 00042->00048 failed: %v", err)
-	}
-	for _, r := range results {
-		b.Logf("migration %s took %v", r.Source.Path, r.Duration)
-	}
-	b.Logf("TOTAL migration 00042->00048 on 1.1M rows: %v", migDur)
 }
 
 func TestResolveAllErrorLogsWithFilter(t *testing.T) {

@@ -38,17 +38,6 @@ type nodeUserScopeKey struct {
 	userID int64
 }
 
-// UpsertNodeIssuedScopes 兼容旧签名，委托给 SyncNodeIssuedScopes(revision=0)。
-func (s *Store) UpsertNodeIssuedScopes(
-	ctx context.Context,
-	nodeID int64,
-	users []NodeIssuedUserScope,
-	rules []NodeIssuedRuleScope,
-	issuedAt int64,
-) error {
-	return s.SyncNodeIssuedScopes(ctx, nodeID, 0, users, rules, issuedAt)
-}
-
 // SyncNodeIssuedScopes 在单事务内按最新已确认配置（revision, appliedAt）对账节点的授权生效区间（N12）：
 //   - 新出现在配置中的 (inbound_tag, user_id) / rule_id 开启一条新区间（granted_at = appliedAt, revoked_at = 0）；
 //   - 仍在配置中的保持原开放区间不变（保留原始 granted_at，revoked_at = 0，永不自然过期）；
@@ -332,10 +321,6 @@ func (s *Store) CleanupOldNodeIssuedScopes(ctx context.Context, cutoffUnix int64
 	if err != nil {
 		return n1 + n2, fmt.Errorf("store: cleanup old node_scope_rule_intervals: %w", err)
 	}
-
-	// 顺带分批清理 00052 旧表残留行，避免长期膨胀
-	_, _ = s.deleteBatched(ctx, "node_issued_user_scopes", "last_issued_at < ?", cutoffUnix)
-	_, _ = s.deleteBatched(ctx, "node_issued_rule_scopes", "last_issued_at < ?", cutoffUnix)
 
 	return n1 + n2, nil
 }

@@ -336,15 +336,6 @@ func (s *Server) verifyPortalTOTPOrRecovery(ctx context.Context, user store.User
 			}
 		}
 	}
-	if hash := auth.HashRecoveryCode(code); hash != "" {
-		consumed, remaining, rerr := s.store.ConsumeUserRecoveryCode(ctx, user.ID, hash)
-		if rerr != nil {
-			return false, 0, false, fmt.Errorf("portal consume recovery code: %w", rerr)
-		}
-		if consumed {
-			return true, remaining, true, nil
-		}
-	}
 	if decryptErr != nil {
 		return false, 0, false, decryptErr
 	}

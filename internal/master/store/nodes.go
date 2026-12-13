@@ -561,20 +561,6 @@ func (s *Store) UpdateNodeToken(ctx context.Context, id int64, tokenHash, tokenE
 	return nil
 }
 
-// BackfillNodeTokenEnc 仅当 token_enc 为空时回填加密令牌（兼容老节点首次重连）。
-func (s *Store) BackfillNodeTokenEnc(ctx context.Context, id int64, tokenEnc string) error {
-	if tokenEnc == "" {
-		return nil
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE nodes SET token_enc = ? WHERE id = ? AND token_enc = ''`,
-		tokenEnc, id,
-	); err != nil {
-		return fmt.Errorf("store: backfill node token_enc %d: %w", id, err)
-	}
-	return nil
-}
-
 // UpdateNodeReportedIP 更新 Agent 上报的公网 IPv4 / IPv6 与上报时间。
 func (s *Store) UpdateNodeReportedIP(ctx context.Context, id int64, ipv4, ipv6 string, reportedAt int64) error {
 	if _, err := s.DB.ExecContext(ctx,

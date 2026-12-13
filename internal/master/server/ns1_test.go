@@ -171,7 +171,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		n, err := st.GetNode(ctx, legacyNode.ID)
-		if err == nil && n.Address == "203.0.113.55" && n.ReportedIPv4 == "203.0.113.55" && n.ReportedIPv6 == "2001:db8::55" && n.TokenEnc != "" {
+		if err == nil && n.Address == "203.0.113.55" && n.ReportedIPv4 == "203.0.113.55" && n.ReportedIPv6 == "2001:db8::55" {
 			break
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -179,9 +179,6 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	refreshed, err := st.GetNode(ctx, legacyNode.ID)
 	if err != nil {
 		t.Fatalf("get refreshed legacy node: %v", err)
-	}
-	if refreshed.TokenEnc == "" {
-		t.Fatal("expected legacy node token_enc backfilled on connect")
 	}
 	if refreshed.Address != "203.0.113.55" || refreshed.ReportedIPv4 != "203.0.113.55" || refreshed.ReportedIPv6 != "2001:db8::55" {
 		t.Fatalf("expected auto-filled address & reported IPs, got addr=%q v4=%q v6=%q", refreshed.Address, refreshed.ReportedIPv4, refreshed.ReportedIPv6)
