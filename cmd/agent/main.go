@@ -546,15 +546,6 @@ func run(cfgPath string) error {
 				exitedViaUpgrade.Store(true)
 				mgr.StopAccepting()
 			},
-			OnDowngrade: func() {
-				mgr.CleanupIPBlockNFTForDowngrade()
-				// R-06 / R5-19：降级回旧版 Agent 时尽力导出旧版 traffic-pending.json 与 traffic-last-seq，
-				// 导出失败记录 Error 日志（含路径与错误原因）供人工排查。
-				if err := rep.ExportLegacyForDowngrade(); err != nil {
-					log.Error("export legacy traffic pending for downgrade failed",
-						"pending_path", cfg.PendingTrafficPath(), "err", err)
-				}
-			},
 			ActiveConns: func() int { return mgr.Tracker().Count() },
 			FlushTraffic: func() error {
 				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()

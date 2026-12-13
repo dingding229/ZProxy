@@ -58,8 +58,6 @@ type Hooks struct {
 	StopAccepting     func()
 	ActiveConns       func() int
 	FlushTraffic      func() error
-	// OnDowngrade 在明确向更低版本回退/降级前调用，用于直接清理旧版不认识的 nftables 表。
-	OnDowngrade func()
 }
 
 // Config 描述 Upgrader 的运行参数。
@@ -263,11 +261,6 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 	defer u.opMu.Unlock()
 	if os.Getenv("ZPROXY_OPENRC") == "1" {
 		return u.switchoverOpenRC(ctx, newBinPath, targetVersion, meta, onSwitched)
-	}
-	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
-		u.cfg.Log.Info("downgrade detected before switchover; cleaning up nftables tables before detach",
-			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
-		u.cfg.Hooks.OnDowngrade()
 	}
 	if u.cfg.Hooks.PrepareTrafficSwitchover != nil {
 		if err := u.cfg.Hooks.PrepareTrafficSwitchover(); err != nil {
@@ -520,11 +513,6 @@ func (u *Upgrader) switchoverOpenRC(ctx context.Context, newBinPath, targetVersi
 
 	if onSwitched != nil {
 		onSwitched()
-	}
-	if targetVersion != "" && release.IsNewer(u.cfg.CurrentVersion, targetVersion) && u.cfg.Hooks.OnDowngrade != nil {
-		u.cfg.Log.Info("downgrade detected in openrc switchover; cleaning up ipblock nftables table",
-			"current_version", u.cfg.CurrentVersion, "target_version", targetVersion)
-		u.cfg.Hooks.OnDowngrade()
 	}
 	// N04：OpenRC 同样在排空前冻结发送并封账既有在途批次（Unsent=false 保留原 Seq），防止已入账未 ACK 的队头被重编号。
 	if u.cfg.Hooks.PrepareSwitchover != nil {
