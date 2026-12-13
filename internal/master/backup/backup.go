@@ -555,15 +555,6 @@ func WithStartupDelay(d time.Duration) Option {
 	}
 }
 
-// WithTickInterval 注入调度检查间隔（默认 5 秒，用于测试）。
-func WithTickInterval(d time.Duration) Option {
-	return func(s *Service) {
-		if d > 0 {
-			s.tickInterval = d
-		}
-	}
-}
-
 // WithOnRestored 注入恢复完成后的回调（如断开所有 Agent 连接）。
 func WithOnRestored(fn func()) Option {
 	return func(s *Service) {

@@ -1,28 +1,40 @@
 package hub
 
 import (
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
 	"zproxy/internal/wire"
 )
 
-func TestQ1_M5_TruncateAndClampReportTime(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	items := make([]wire.TrafficItem, MaxTrafficItems+50)
-	fwds := make([]wire.ForwardTraffic, MaxTrafficForwards+10)
-	evs := make([]wire.ConnEvent, MaxConnEvents+25)
-	obs := make([]wire.OutboundTraffic, MaxTrafficOutbounds+7)
-	hits := make([]wire.RuleHit, MaxTrafficRuleHits+3)
-
-	gi, gf, ge, go_, gh := truncateTrafficReport(log, 1, 1, items, fwds, evs, obs, hits)
-	if len(gi) != MaxTrafficItems || len(gf) != MaxTrafficForwards || len(ge) != MaxConnEvents ||
-		len(go_) != MaxTrafficOutbounds || len(gh) != MaxTrafficRuleHits {
-		t.Fatalf("unexpected truncated lengths: items=%d fwds=%d evs=%d obs=%d hits=%d",
-			len(gi), len(gf), len(ge), len(go_), len(gh))
+func TestQ1_M5_TrafficReportLimitsAndClampReportTime(t *testing.T) {
+	if isOversizedTrafficReport(wire.TrafficReport{
+		Items:     make([]wire.TrafficItem, MaxTrafficItems),
+		Forwards:  make([]wire.ForwardTraffic, MaxTrafficForwards),
+		Outbounds: make([]wire.OutboundTraffic, MaxTrafficOutbounds),
+		RuleHits:  make([]wire.RuleHit, MaxTrafficRuleHits),
+	}) {
+		t.Fatalf("at-limit report should not exceed limits")
+	}
+	if !isOversizedTrafficReport(wire.TrafficReport{
+		Items: make([]wire.TrafficItem, MaxTrafficItems+1),
+	}) {
+		t.Fatalf("over-limit items must trigger exceeds limits")
+	}
+	if !isOversizedTrafficReport(wire.TrafficReport{
+		Forwards: make([]wire.ForwardTraffic, MaxTrafficForwards+1),
+	}) {
+		t.Fatalf("over-limit forwards must trigger exceeds limits")
+	}
+	if !isOversizedTrafficReport(wire.TrafficReport{
+		Outbounds: make([]wire.OutboundTraffic, MaxTrafficOutbounds+1),
+	}) {
+		t.Fatalf("over-limit outbounds must trigger exceeds limits")
+	}
+	if !isOversizedTrafficReport(wire.TrafficReport{
+		RuleHits: make([]wire.RuleHit, MaxTrafficRuleHits+1),
+	}) {
+		t.Fatalf("over-limit rule hits must trigger exceeds limits")
 	}
 
 	now := time.Unix(1_750_000_000, 0).Unix()

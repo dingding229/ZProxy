@@ -53,7 +53,7 @@ func TestR5_13_PreSwitchoverTrafficSealFailureBlocksSwitchover(t *testing.T) {
 				},
 			})
 
-			err := u.SwitchoverWithID(context.Background(), newBinPath, "0.0.20", 77, func() { switched = true })
+			err := u.SwitchoverWithMeta(context.Background(), newBinPath, "0.0.20", SwitchoverMeta{UpgradeID: 77}, func() { switched = true })
 			if !errors.Is(err, sealErr) {
 				t.Fatalf("R5-13(%s): expected pre-switchover seal error to block switchover, got %v", mode, err)
 			}

@@ -44,12 +44,6 @@ func WithOnKillUserOnNode(fn func(nodeID, userID int64)) Option {
 	}
 }
 
-func WithOnPlanStatusChanged(fn func()) Option {
-	return func(s *Service) {
-		s.onPlanStatusChanged = fn
-	}
-}
-
 type Service struct {
 	store               *store.Store
 	log                 *slog.Logger

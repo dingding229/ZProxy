@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import sqlite3
 import statistics
 import subprocess
@@ -135,7 +136,6 @@ def start_master():
         )
     sh(
         f"docker run -d --name {PMST} --network {PNET} "
-        f"-e ZPROXY_INIT_ADMIN_PASSWORD={ADMIN_PASS} "
         f"-v {REMOTE_DIR}/{PBIN}/zproxy-master:/usr/local/bin/zproxy-master:ro "
         f"-v {REMOTE_DIR}/{mdir}/config.yaml:/etc/zproxy/config.yaml:ro "
         f"-v {REMOTE_DIR}/{mdir}:/var/lib/zproxy "
@@ -144,9 +144,36 @@ def start_master():
     for _ in range(30):
         out = sh(f"docker run --rm --network {PNET} {GO_IMAGE} curl -fsS http://{PMST}:8080/healthz", check=False)
         if "ok" in out:
+            setup_admin_from_logs()
             return
         time.sleep(0.5)
     raise RuntimeError("master did not become healthy")
+
+
+def setup_admin_from_logs(cookie_file=None):
+    key = ""
+    for _ in range(30):
+        logs = sh(f"docker logs {PMST} 2>&1", check=False)
+        matches = re.findall(r'"setup_key":"([A-Z2-7-]+)"|setup_key=([A-Z2-7-]+)', logs)
+        for m in matches:
+            cand = m[0] or m[1]
+            if cand:
+                key = cand
+        if key:
+            break
+        status = sh(f"docker run --rm --network {PNET} {GO_IMAGE} curl -sS http://{PMST}:8080/api/auth/setup", check=False)
+        if '"needs_setup":false' in status:
+            return
+        time.sleep(0.5)
+    if not key:
+        tail = sh(f"docker logs --tail 40 {PMST} 2>&1", check=False)
+        raise RuntimeError(f"failed to extract setup_key from {PMST} logs:\n{tail}")
+    api_call(
+        "POST",
+        "/api/auth/setup",
+        {"setup_key": key, "username": "admin", "password": ADMIN_PASS},
+        cookie_file,
+    )
 
 
 def api_call(method, path, body=None, cookie_file=None):

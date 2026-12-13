@@ -104,12 +104,6 @@ func WithACMEHTTPClient(c *http.Client) Option {
 	}
 }
 
-func WithCloudflareBaseURL(u string) Option {
-	return func(s *Service) {
-		s.cfBaseURL = u
-	}
-}
-
 func WithRenewFunc(fn func(ctx context.Context, c store.Certificate) (ACMEIssueResult, error)) Option {
 	return func(s *Service) {
 		s.renewOverride = fn

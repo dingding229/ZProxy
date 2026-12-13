@@ -43,7 +43,7 @@ func TestFAH05_OpenRCFlushTrafficFailureReturnsPostSwitchoverError(t *testing.T)
 		},
 	})
 
-	err := u.SwitchoverWithID(context.Background(), newBinPath, "0.0.20", 42, func() {})
+	err := u.SwitchoverWithMeta(context.Background(), newBinPath, "0.0.20", SwitchoverMeta{UpgradeID: 42}, func() {})
 	var postErr *PostSwitchoverError
 	if !errors.As(err, &postErr) {
 		t.Fatalf("FA-H-05/FA-J-01(openrc): expected *PostSwitchoverError, got %T (%v)", err, err)
@@ -94,7 +94,7 @@ func TestFAH05_SystemdFlushTrafficFailureReturnsPostSwitchoverError(t *testing.T
 		},
 	})
 
-	err := u.SwitchoverWithID(context.Background(), newBinPath, "0.0.20", 99, func() { switched = true })
+	err := u.SwitchoverWithMeta(context.Background(), newBinPath, "0.0.20", SwitchoverMeta{UpgradeID: 99}, func() { switched = true })
 	var postErr *PostSwitchoverError
 	if !errors.As(err, &postErr) {
 		t.Fatalf("FA-H-05/FA-J-01(systemd): expected *PostSwitchoverError, got %T (%v)", err, err)

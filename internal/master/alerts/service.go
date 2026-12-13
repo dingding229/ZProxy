@@ -91,21 +91,6 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-func WithMasterKey(key []byte) Option {
-	return func(s *Service) {
-		if len(key) > 0 {
-			s.masterKey = append([]byte(nil), key...)
-			s.masterKeyPinned = true
-		}
-	}
-}
-
-func WithTelegramBaseURL(u string) Option {
-	return func(s *Service) {
-		s.telegramBaseURL = u
-	}
-}
-
 func WithRetryBaseDelay(d time.Duration) Option {
 	return func(s *Service) {
 		if d >= 0 {

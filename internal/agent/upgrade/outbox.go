@@ -83,10 +83,6 @@ func outboxEntryMatchesExact(e OutboxEntry, upgradeID int64, taskUID, dbInstance
 	return true
 }
 
-func outboxEntryMatches(e OutboxEntry, upgradeID int64, taskUID, phase string) bool {
-	return outboxEntryMatchesExact(e, upgradeID, taskUID, "", phase, "")
-}
-
 func outboxPath(dataDir string) string {
 	return filepath.Join(dataDir, "upgrade", "outbox.json")
 }
@@ -249,16 +245,6 @@ func LoadOutbox(dataDir string) ([]OutboxEntry, error) {
 		return out, fmt.Errorf("load upgrade state for outbox: %w", serr)
 	}
 	return out, nil
-}
-
-// AckOutbox 按任务 ID（及可选 phase）幂等清除已确认入库的待报记录（N26）。
-func AckOutbox(dataDir string, upgradeID int64, phase string) (bool, error) {
-	return AckOutboxExact(dataDir, upgradeID, "", "", phase, "")
-}
-
-// AckOutboxWithTaskUID 按任务 ID + TaskUID（及可选 phase）幂等清除已确认入库的待报记录（N26 / H11 / H12 / M07）。
-func AckOutboxWithTaskUID(dataDir string, upgradeID int64, taskUID, phase string) (bool, error) {
-	return AckOutboxExact(dataDir, upgradeID, taskUID, "", phase, "")
 }
 
 // AckOutboxExact 精确比对任务 ID / TaskUID / DBInstanceID / Phase / Generation 后清除已确认记录（R5-08 / R5-18 / FR9-J）。

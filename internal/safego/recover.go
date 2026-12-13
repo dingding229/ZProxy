@@ -32,11 +32,3 @@ func Run(log *slog.Logger, name string, fn func(), attrs ...any) {
 	defer Recover(log, name, attrs...)
 	fn()
 }
-
-// Go 启动受 panic 保护的 goroutine。
-func Go(log *slog.Logger, name string, fn func(), attrs ...any) {
-	go func() {
-		defer Recover(log, name, attrs...)
-		fn()
-	}()
-}

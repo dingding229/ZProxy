@@ -279,12 +279,6 @@ func atomicReplaceFileEx(src, dst string, removeSrc bool) (replaced bool, err er
 	return true, nil
 }
 
-// atomicReplaceFile 保留旧签名供内部调用方使用；内部委托给 atomicReplaceFileEx。
-func atomicReplaceFile(src, dst string, removeSrc bool) error {
-	_, err := atomicReplaceFileEx(src, dst, removeSrc)
-	return err
-}
-
 func copyFile(src, dst string, perm os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {

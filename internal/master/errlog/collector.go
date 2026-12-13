@@ -94,14 +94,6 @@ func (b *burstRing) add(nowMin int64, delta int32) int32 {
 // Option 配置 Collector。
 type Option func(*Collector)
 
-func WithFlushInterval(d time.Duration) Option {
-	return func(c *Collector) {
-		if d > 0 {
-			c.flushInterval = d
-		}
-	}
-}
-
 func WithMaxBuffer(n int) Option {
 	return func(c *Collector) {
 		if n > 0 {

@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"log/slog"
 	"net/netip"
 	"strings"
 	"sync"
@@ -316,39 +315,6 @@ func isOversizedTrafficReport(rep wire.TrafficReport) bool {
 		len(rep.Forwards) > MaxTrafficForwards ||
 		len(rep.Outbounds) > MaxTrafficOutbounds ||
 		len(rep.RuleHits) > MaxTrafficRuleHits
-}
-
-func truncateTrafficReport(
-	log *slog.Logger,
-	nodeID int64,
-	seq uint64,
-	items []wire.TrafficItem,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	outbounds []wire.OutboundTraffic,
-	ruleHits []wire.RuleHit,
-) ([]wire.TrafficItem, []wire.ForwardTraffic, []wire.ConnEvent, []wire.OutboundTraffic, []wire.RuleHit) {
-	if len(items) > MaxTrafficItems {
-		log.Warn("traffic report items truncated", "node_id", nodeID, "seq", seq, "orig", len(items), "limit", MaxTrafficItems)
-		items = items[:MaxTrafficItems]
-	}
-	if len(forwards) > MaxTrafficForwards {
-		log.Warn("traffic report forwards truncated", "node_id", nodeID, "seq", seq, "orig", len(forwards), "limit", MaxTrafficForwards)
-		forwards = forwards[:MaxTrafficForwards]
-	}
-	if len(connEvents) > MaxConnEvents {
-		log.Warn("traffic report conn_events truncated", "node_id", nodeID, "seq", seq, "orig", len(connEvents), "limit", MaxConnEvents)
-		connEvents = connEvents[:MaxConnEvents]
-	}
-	if len(outbounds) > MaxTrafficOutbounds {
-		log.Warn("traffic report outbounds truncated", "node_id", nodeID, "seq", seq, "orig", len(outbounds), "limit", MaxTrafficOutbounds)
-		outbounds = outbounds[:MaxTrafficOutbounds]
-	}
-	if len(ruleHits) > MaxTrafficRuleHits {
-		log.Warn("traffic report rule_hits truncated", "node_id", nodeID, "seq", seq, "orig", len(ruleHits), "limit", MaxTrafficRuleHits)
-		ruleHits = ruleHits[:MaxTrafficRuleHits]
-	}
-	return items, forwards, connEvents, outbounds, ruleHits
 }
 
 func sanitizeReportedIP(raw string, wantV6 bool) string {

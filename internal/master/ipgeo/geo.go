@@ -352,22 +352,6 @@ func (s *Service) notifyUpdated() {
 
 type Option func(*Service)
 
-func WithCacheCapacity(n int) Option {
-	return func(s *Service) {
-		if n > 0 {
-			s.cacheCapacity = n
-		}
-	}
-}
-
-func WithHTTPClient(hc *http.Client) Option {
-	return func(s *Service) {
-		if hc != nil {
-			s.httpClient = hc
-		}
-	}
-}
-
 func WithNow(fn func() time.Time) Option {
 	return func(s *Service) {
 		if fn != nil {

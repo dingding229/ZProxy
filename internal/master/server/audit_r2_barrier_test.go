@@ -124,7 +124,7 @@ func TestAuditR2_06_RestoreDrainsAndBlocksWritesAndLogins(t *testing.T) {
 	cookie := r2LoginCookie(t, srv, "adminpass")
 
 	// 模拟一个在途写请求占用写屏障
-	releaseInFlight, ok := srv.writeBarrier.Acquire()
+	releaseInFlight, ok := srv.writeBarrier.AcquireCategory("write")
 	if !ok {
 		t.Fatalf("expected writeBarrier.Acquire to succeed")
 	}

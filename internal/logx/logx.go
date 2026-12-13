@@ -66,12 +66,6 @@ func NewWithWriter(c Config, w io.Writer) *slog.Logger {
 	return slog.New(newHandler(w, c.Format, opts))
 }
 
-// New 创建 logger。返回的 io.Closer 在退出时关闭日志文件。
-func New(c Config) (*slog.Logger, io.Closer) {
-	logger, _, _, closer := NewControlled(c)
-	return logger, closer
-}
-
 // NewControlled 创建带动态级别与动态扇出控制器的 logger。
 func NewControlled(c Config) (*slog.Logger, *slog.LevelVar, *DynamicFanout, io.Closer) {
 	level := new(slog.LevelVar)

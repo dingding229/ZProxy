@@ -12,7 +12,6 @@ import (
 	"html"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -68,10 +67,6 @@ func MaskSecret(hasSecret bool) string {
 var (
 	urlInErrorRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 )
-
-func isBlockedAlertIP(a netip.Addr) bool {
-	return safehttp.IsBlockedIP(a, true, false)
-}
 
 // newSafeAlertHTTPClient 创建带 SSRF 防护与禁止重定向的告警专用 HTTP 客户端（SEC-09：Proxy=nil，拒回环/链路本地/云元数据/IPv6 过渡前缀）。
 func newSafeAlertHTTPClient(timeout time.Duration) *http.Client {

@@ -54,11 +54,3 @@ export const userSubscriptionSchema = z.object({
   content: z.string().optional(),
 })
 export type UserSubscription = z.infer<typeof userSubscriptionSchema>
-
-export const subscriptionTargetsResponseSchema = z.object({
-  targets: z
-    .array(subTargetInfoSchema)
-    .nullish()
-    .transform((v) => v ?? []),
-})
-export type SubscriptionTargetsResponse = z.infer<typeof subscriptionTargetsResponseSchema>
