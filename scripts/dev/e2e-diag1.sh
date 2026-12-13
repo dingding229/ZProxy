@@ -70,10 +70,10 @@ EOF"
 
 for i in $(seq 1 30); do
   NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
-  if printf '%s' "$NJ" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("online") and "diag.v1" in (d.get("capabilities") or []) else 1)'; then
+  if printf '%s' "$NJ" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("online") else 1)'; then
     break
   fi
-  [ "$i" -eq 30 ] && fail "agent did not come online with diag.v1 capability: $NJ"
+  [ "$i" -eq 30 ] && fail "agent did not come online: $NJ"
   sleep 1
 done
 
@@ -107,7 +107,7 @@ assert items["env.agent_version"]["status"] == "ok", "expected env.agent_version
 assert d["summary"]["fail"] == 0, f"unexpected failures in healthy container: {d}"
 ' || fail "POST diag check failed: $DIAG_JSON"
 
-echo "[5/5] Verifying GET cache, audit log, and unsupported-agent error..."
+echo "[5/5] Verifying GET cache and audit log..."
 POST_CACHE="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID/diag")"
 printf '%s' "$POST_CACHE" | python3 -c '
 import json, sys
@@ -121,15 +121,6 @@ import json, sys
 logs = json.load(sys.stdin).get("logs", [])
 assert any(l.get("action") == "node.diag" for l in logs), f"missing node.diag audit log: {logs}"
 ' || fail "audit log check failed: $AUDIT_JSON"
-
-# Second node without diag.v1 -> 409 agent_upgrade_required
-NODE2_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"name\":\"e2e-diag1-old\",\"address\":\"127.0.0.1\"}' $BASE_URL/api/nodes")"
-NODE2_ID="$(printf '%s' "$NODE2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
-OLD_RESP="$(remote "curl -sS -w '\n%{http_code}' -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -d '{}' $BASE_URL/api/nodes/$NODE2_ID/diag")"
-OLD_CODE="$(printf '%s' "$OLD_RESP" | tail -n 1)"
-OLD_BODY="$(printf '%s' "$OLD_RESP" | sed '$d')"
-[ "$OLD_CODE" = "409" ] && printf '%s' "$OLD_BODY" | grep -q "agent_upgrade_required" || fail "expected 409 agent_upgrade_required for old node, got $OLD_CODE $OLD_BODY"
 
 "$(dirname "$0")/down.sh"
 echo "PASS: e2e-diag1"

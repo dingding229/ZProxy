@@ -355,14 +355,22 @@ req('POST', f'/api/nodes/{nid}/inbounds', {
     'user_ids': [uid]
 })
 
-# 7. Forward TCP + Forward UDP
-req('POST', '/api/forwards', {
-    'node_id': nid, 'name': 'fwd-tcp-f2', 'listen': '0.0.0.0', 'port': 18280,
-    'network': 'tcp', 'targets': [{'addr': 'zproxy-f2-target:8080', 'weight': 1}], 'balance': 'roundrobin'
+# 7. Forward TCP + Forward UDP（通过中转转发指向 zproxy-f2-target 落地节点入站）
+landing_node = req('POST', '/api/nodes', {'name': 'f2-target-landing', 'address': 'zproxy-f2-target'})['node']
+landing_nid = landing_node['id']
+inb_tcp = req('POST', f'/api/nodes/{landing_nid}/inbounds', {
+    'tag': 'f2-target-tcp', 'protocol': 'socks5', 'listen': '0.0.0.0', 'port': 8080, 'settings': {'udp': False}
+})
+inb_udp = req('POST', f'/api/nodes/{landing_nid}/inbounds', {
+    'tag': 'f2-target-udp', 'protocol': 'socks5', 'listen': '0.0.0.0', 'port': 8081, 'settings': {'udp': True}
 })
 req('POST', '/api/forwards', {
-    'node_id': nid, 'name': 'fwd-udp-f2', 'listen': '0.0.0.0', 'port': 18281,
-    'network': 'udp', 'targets': [{'addr': 'zproxy-f2-target:8081', 'weight': 1}], 'balance': 'roundrobin'
+    'node_id': nid, 'relay_inbound_id': inb_tcp['id'], 'name': 'fwd-tcp-f2', 'listen': '0.0.0.0', 'port': 18280,
+    'network': 'tcp'
+})
+req('POST', '/api/forwards', {
+    'node_id': nid, 'relay_inbound_id': inb_udp['id'], 'name': 'fwd-udp-f2', 'listen': '0.0.0.0', 'port': 18281,
+    'network': 'tcp_udp'
 })
 
 print(json.dumps({

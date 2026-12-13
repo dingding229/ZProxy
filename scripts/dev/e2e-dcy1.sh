@@ -105,13 +105,13 @@ ZPROXY_TRAFFIC_INTERVAL_SEC=5 "$(dirname "$0")/up.sh" "$DEV_AGENT"
 
 for i in $(seq 1 30); do
   NJ="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
-  if printf '%s' "$NJ" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("online") and "decoy.v2" in (d.get("capabilities") or []) else 1)'; then
+  if printf '%s' "$NJ" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("online") else 1)'; then
     break
   fi
-  [ "$i" -eq 30 ] && fail "agent did not come online with decoy.v2 capability: $NJ"
+  [ "$i" -eq 30 ] && fail "agent did not come online: $NJ"
   sleep 1
 done
-echo "  agent online with decoy.v2 capability!"
+echo "  agent online!"
 
 AGENT_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT")"
 [ -n "$AGENT_IP" ] || fail "failed to get $DEV_AGENT container IP"

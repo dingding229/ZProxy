@@ -85,7 +85,7 @@ wait_node_list_ok() {
 import json, sys
 items = json.load(sys.stdin).get('items', [])
 for it in items:
-    if it.get('node_id') == $node_id and it.get('supported') and it.get('state') in ('ok', 'userspace_only'):
+    if it.get('node_id') == $node_id and it.get('state') in ('ok', 'userspace_only'):
         if it.get('target_revision', 0) == 0 or it.get('revision', 0) >= it.get('target_revision', 0):
             sys.exit(0)
 sys.exit(1)
@@ -168,9 +168,17 @@ U1_JSON="$(remote "curl -fsS -b $IPL_DATA/admin.cookie -H 'Content-Type: applica
   -d '{\"name\":\"ipl-user-1\"}' $IPL_URL/api/users")"
 U1_ID="$(printf '%s' "$U1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
-# 创建端口转发作为真实流量探测入口
+# 创建中转转发作为真实流量探测入口（指向 upstream:9000 落地入站）
+UPSTREAM_NODE_JSON="$(remote "curl -fsS -b $IPL_DATA/admin.cookie -H 'Content-Type: application/json' \
+  -d '{\"name\":\"ipl-upstream\",\"address\":\"$UPSTREAM_IP\"}' $IPL_URL/api/nodes")"
+UPSTREAM_NODE_ID="$(printf '%s' "$UPSTREAM_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+UPSTREAM_INB_JSON="$(remote "curl -fsS -b $IPL_DATA/admin.cookie -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"ipl-upstream-inb\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":9000,\"settings\":{\"udp\":false}}' \
+  $IPL_URL/api/nodes/$UPSTREAM_NODE_ID/inbounds")"
+UPSTREAM_INB_ID="$(printf '%s' "$UPSTREAM_INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
 remote "curl -fsS -b $IPL_DATA/admin.cookie -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$N1_ID,\"name\":\"ipl-fwd\",\"listen\":\"0.0.0.0\",\"port\":$PORT_FWD,\"network\":\"tcp\",\"targets\":[{\"addr\":\"$UPSTREAM_IP:9000\",\"weight\":1}],\"balance\":\"roundrobin\"}' \
+  -d '{\"node_id\":$N1_ID,\"relay_inbound_id\":$UPSTREAM_INB_ID,\"name\":\"ipl-fwd\",\"listen\":\"0.0.0.0\",\"port\":$PORT_FWD,\"network\":\"tcp\"}' \
   $IPL_URL/api/forwards >/dev/null"
 
 # 将 CLI_ALLOW_IP 加入白名单（验证白名单优先于 block 名单）

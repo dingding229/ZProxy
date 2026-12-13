@@ -298,20 +298,20 @@ remote "docker run -d --name $IPL_CLI_BLK --network $IPL_NET --ip $CLI_BLK_IP py
 remote "docker run -d --name $IPL_CLI_ALLOW --network $IPL_NET --ip $CLI_ALLOW_IP python:3.12-slim sleep 600 >/dev/null"
 remote "docker run -d --name $IPL_CLI_OBS --network $IPL_NET --ip $CLI_OBS_IP python:3.12-slim sleep 600 >/dev/null"
 
-# 等待 Agent 连上并声明 ip.list.v1
+# 等待 Agent 连上 mock 主控
 READY=0
 for i in $(seq 1 20); do
   if remote "docker exec $IPL_CLI_ALLOW python3 -c '
 import json, urllib.request, sys
 d = json.loads(urllib.request.urlopen(\"http://$MOCK_IP:8080/ctrl/state\", timeout=2).read())
-sys.exit(0 if d.get(\"connected\") and \"ip.list.v1\" in d.get(\"caps\", []) else 1)
+sys.exit(0 if d.get(\"connected\") else 1)
 '"; then
     READY=1
     break
   fi
   sleep 1
 done
-[ "$READY" = "1" ] || fail "agent did not connect with ip.list.v1 capability"
+[ "$READY" = "1" ] || fail "agent did not connect to mock master"
 sleep 1
 
 echo "[3/7] Establishing long connection from block-target IP, then pushing block + observe lists..."

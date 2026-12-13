@@ -212,9 +212,17 @@ USER_JSON="$(remote "curl -fsS -b $IB_DATA/cookies.txt -H 'Content-Type: applica
   -d '{\"name\":\"ib1user\"}' $IB_URL/api/users")"
 USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 
-# 端口转发（TCP -> upstream:9000）
+# 端口转发（中转转发 TCP -> upstream:9000）
+UPSTREAM_NODE_JSON="$(remote "curl -fsS -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"ib1-upstream\",\"address\":\"$UPSTREAM_IP\"}' $IB_URL/api/nodes")"
+UPSTREAM_NODE_ID="$(printf '%s' "$UPSTREAM_NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+UPSTREAM_INB_JSON="$(remote "curl -fsS -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"ib1-upstream-inb\",\"protocol\":\"socks5\",\"listen\":\"0.0.0.0\",\"port\":9000,\"settings\":{\"udp\":false}}' \
+  $IB_URL/api/nodes/$UPSTREAM_NODE_ID/inbounds")"
+UPSTREAM_INB_ID="$(printf '%s' "$UPSTREAM_INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
 FWD_CODE="$(remote "curl -sS -o $IB_DATA/fwd.out -w '%{http_code}' -b $IB_DATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"ib1-fwd\",\"listen\":\"0.0.0.0\",\"port\":$PORT_FWD,\"network\":\"tcp\",\"targets\":[{\"addr\":\"$UPSTREAM_IP:9000\",\"weight\":1}],\"balance\":\"roundrobin\"}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$UPSTREAM_INB_ID,\"name\":\"ib1-fwd\",\"listen\":\"0.0.0.0\",\"port\":$PORT_FWD,\"network\":\"tcp\"}' \
   $IB_URL/api/forwards")"
 [ "$FWD_CODE" = "201" ] || [ "$FWD_CODE" = "200" ] || fail "create forward failed: HTTP $FWD_CODE ($(remote "cat $IB_DATA/fwd.out"))"
 

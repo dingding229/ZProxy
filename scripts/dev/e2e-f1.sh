@@ -100,7 +100,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-echo "[2/9] Starting target containers zproxy-f1-target-a${SLOT_SUFFIX} and zproxy-f1-target-b${SLOT_SUFFIX}..."
+echo "[2/7] Starting target containers zproxy-f1-target-a${SLOT_SUFFIX} and zproxy-f1-target-b${SLOT_SUFFIX}..."
 remote "cat > $DEVDATA/f1/target.js <<'EOF'
 const http = require('node:http');
 const net = require('node:net');
@@ -170,11 +170,34 @@ remote "docker run -d --name zproxy-f1-target-b${SLOT_SUFFIX} --network $DEV_NET
   -v $REMOTE_DIR/$DEVDATA/f1/target.js:/app/target.js:ro $NODE_IMAGE node /app/target.js >/dev/null"
 sleep 1
 
-echo "[3/9] Testing TCP 5,000,000B upload & download + traffic stats ratio [1.0, 1.05]..."
+# 创建两个落地节点与落地入站（对应 target-a / target-b 的 8080/8081/8082），供中转转发引用
+LANDING_A_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"f1-landing-a\",\"address\":\"zproxy-f1-target-a${SLOT_SUFFIX}\"}' $BASE_URL/api/nodes" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+LANDING_B_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"f1-landing-b\",\"address\":\"zproxy-f1-target-b${SLOT_SUFFIX}\"}' $BASE_URL/api/nodes" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+
+INB_A_HTTP_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"f1-a-8080\",\"protocol\":\"socks5\",\"port\":8080,\"settings\":{\"udp\":false}}' \
+  $BASE_URL/api/nodes/$LANDING_A_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+INB_A_ECHO_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"f1-a-8081\",\"protocol\":\"socks5\",\"port\":8081,\"settings\":{\"udp\":false}}' \
+  $BASE_URL/api/nodes/$LANDING_A_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+INB_B_ECHO_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"f1-b-8081\",\"protocol\":\"socks5\",\"port\":8081,\"settings\":{\"udp\":false}}' \
+  $BASE_URL/api/nodes/$LANDING_B_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+INB_B_UDP_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"tag\":\"f1-b-8082\",\"protocol\":\"socks5\",\"port\":8082,\"settings\":{\"udp\":true}}' \
+  $BASE_URL/api/nodes/$LANDING_B_ID/inbounds" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
+echo "[3/7] Testing TCP 5,000,000B upload & download + traffic stats ratio [1.0, 1.05]..."
 FWD_TCP_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-tcp-5m\",\"listen\":\"::\",\"port\":$FWD_TCP_PORT,\"network\":\"tcp\",\"targets\":[{\"addr\":\"zproxy-f1-target-a${SLOT_SUFFIX}:8080\",\"weight\":1}],\"balance\":\"roundrobin\",\"conn_log\":true}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$INB_A_HTTP_ID,\"name\":\"f1-tcp-5m\",\"listen\":\"::\",\"port\":$FWD_TCP_PORT,\"network\":\"tcp\"}' \
   $BASE_URL/api/forwards")"
 FWD_TCP_ID="$(printf '%s' "$FWD_TCP_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"conn_log\":true}' $BASE_URL/api/forwards/$FWD_TCP_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "tcp forward not applied"
 
 remote "docker run --rm --name zproxy-f1-tester${SLOT_SUFFIX} --network $DEV_NET $NODE_IMAGE node -e '
@@ -233,11 +256,13 @@ echo "  TCP 5MB forward stats: up=$UP_STAT down=$DOWN_STAT"
 [ "$UP_STAT" -ge 5000000 ] && [ "$UP_STAT" -le 5250000 ] || fail "TCP up stat $UP_STAT out of [5000000, 5250000]"
 [ "$DOWN_STAT" -ge 5000000 ] && [ "$DOWN_STAT" -le 5250000 ] || fail "TCP down stat $DOWN_STAT out of [5000000, 5250000]"
 
-echo "[4/9] Testing UDP echo forward..."
+echo "[4/7] Testing UDP echo forward..."
 FWD_UDP_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-udp-echo\",\"listen\":\"::\",\"port\":$FWD_UDP_PORT,\"network\":\"udp\",\"targets\":[{\"addr\":\"zproxy-f1-target-b${SLOT_SUFFIX}:8082\",\"weight\":1}],\"conn_log\":true,\"udp_idle_sec\":30}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$INB_B_UDP_ID,\"name\":\"f1-udp-echo\",\"listen\":\"::\",\"port\":$FWD_UDP_PORT,\"network\":\"tcp_udp\"}' \
   $BASE_URL/api/forwards")"
 FWD_UDP_ID="$(printf '%s' "$FWD_UDP_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"conn_log\":true,\"udp_idle_sec\":30}' $BASE_URL/api/forwards/$FWD_UDP_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "udp forward not applied"
 
 remote "docker run --rm --name zproxy-f1-tester${SLOT_SUFFIX} --network $DEV_NET $NODE_IMAGE node -e '
@@ -257,92 +282,9 @@ sock.send(Buffer.from(\"hello-udp\"), $FWD_UDP_PORT, \"$DEV_AGENT\");
 '" || fail "UDP echo failed"
 echo "  UDP echo OK"
 
-echo "[5/9] Testing roundrobin 3:1 weight distribution across 100 requests..."
-remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-rr-3-1\",\"listen\":\"::\",\"port\":$FWD_RR_PORT,\"network\":\"tcp\",\"targets\":[{\"addr\":\"zproxy-f1-target-a${SLOT_SUFFIX}:8080\",\"weight\":3},{\"addr\":\"zproxy-f1-target-b${SLOT_SUFFIX}:8080\",\"weight\":1}],\"balance\":\"roundrobin\"}' \
-  $BASE_URL/api/forwards >/dev/null"
-wait_applied "$NODE_ID" || fail "roundrobin forward not applied"
-
-RR_OUT="$(remote "docker run --rm --name zproxy-f1-tester${SLOT_SUFFIX} --network $DEV_NET $NODE_IMAGE node -e '
-const http = require(\"node:http\");
-async function one() {
-  return new Promise((resolve, reject) => {
-    http.get(\"http://$DEV_AGENT:$FWD_RR_PORT/id\", { agent: false }, (res) => {
-      let s = \"\";
-      res.on(\"data\", (d) => s += d);
-      res.on(\"end\", () => resolve(s.trim()));
-      res.on(\"error\", reject);
-    }).on(\"error\", reject);
-  });
-}
-(async () => {
-  const counts = {};
-  for (let i = 0; i < 100; i++) {
-    const id = await one();
-    counts[id] = (counts[id] || 0) + 1;
-  }
-  console.log(JSON.stringify(counts));
-  const a = counts[\"target-a\"] || 0;
-  const b = counts[\"target-b\"] || 0;
-  if (a < 70 || a > 80 || b < 20 || b > 30) {
-    console.error(\"weight distribution out of range:\", counts);
-    process.exit(1);
-  }
-})().catch((e) => { console.error(e); process.exit(1); });
-'")" || fail "roundrobin 3:1 distribution failed"
-echo "  roundrobin 3:1 counts: $RR_OUT"
-
-echo "[6/9] Testing failover switch (<30s) and switchback (<30s)..."
-remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-failover\",\"listen\":\"::\",\"port\":$FWD_FO_PORT,\"network\":\"tcp\",\"targets\":[{\"addr\":\"zproxy-f1-target-a${SLOT_SUFFIX}:8080\",\"weight\":1},{\"addr\":\"zproxy-f1-target-b${SLOT_SUFFIX}:8080\",\"weight\":1}],\"balance\":\"failover\",\"health_check\":true}' \
-  $BASE_URL/api/forwards >/dev/null"
-wait_applied "$NODE_ID" || fail "failover forward not applied"
-
-probe_id() {
-  remote "docker run --rm --name zproxy-f1-tester${SLOT_SUFFIX} --network $DEV_NET $NODE_IMAGE node -e '
-const http = require(\"node:http\");
-http.get(\"http://$DEV_AGENT:$FWD_FO_PORT/id\", { agent: false, timeout: 4000 }, (res) => {
-  let s = \"\";
-  res.on(\"data\", (d) => s += d);
-  res.on(\"end\", () => console.log(s.trim()));
-}).on(\"error\", () => process.exit(1));
-'"
-}
-
-INIT_ID="$(probe_id)" || fail "failover initial probe failed"
-[ "$INIT_ID" = "target-a" ] || fail "expected initial failover target-a, got $INIT_ID"
-
-echo "  stopping zproxy-f1-target-a${SLOT_SUFFIX}..."
-remote "docker stop zproxy-f1-target-a${SLOT_SUFFIX} >/dev/null"
-SWITCHED=0
-for i in $(seq 1 30); do
-  GOT="$(probe_id 2>/dev/null || true)"
-  if [ "$GOT" = "target-b" ]; then
-    SWITCHED=1
-    echo "  switched to target-b after ${i}s"
-    break
-  fi
-  sleep 1
-done
-[ "$SWITCHED" = "1" ] || fail "failover did not switch to target-b within 30s"
-
-echo "  starting zproxy-f1-target-a${SLOT_SUFFIX}..."
-remote "docker start zproxy-f1-target-a${SLOT_SUFFIX} >/dev/null"
-SWITCHED_BACK=0
-for i in $(seq 1 30); do
-  GOT="$(probe_id 2>/dev/null || true)"
-  if [ "$GOT" = "target-a" ]; then
-    SWITCHED_BACK=1
-    echo "  switched back to target-a after ${i}s"
-    break
-  fi
-  sleep 1
-done
-[ "$SWITCHED_BACK" = "1" ] || fail "failover did not switch back to target-a within 30s"
-
-echo "[7/9] Testing in-place target update without breaking active TCP connection..."
+echo "[5/7] Testing in-place relay target update without breaking active TCP connection..."
 FWD_HOT_RESP="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-hot\",\"listen\":\"::\",\"port\":$FWD_HOT_PORT,\"network\":\"tcp\",\"targets\":[{\"addr\":\"zproxy-f1-target-a${SLOT_SUFFIX}:8081\",\"weight\":1}]}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$INB_A_ECHO_ID,\"name\":\"f1-hot\",\"listen\":\"::\",\"port\":$FWD_HOT_PORT,\"network\":\"tcp\"}' \
   $BASE_URL/api/forwards")"
 FWD_HOT_ID="$(printf '%s' "$FWD_HOT_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 wait_applied "$NODE_ID" || fail "hot forward not applied"
@@ -375,9 +317,9 @@ sock.on(\"error\", (e) => { console.error(\"HOT_ERR:\", e.message); process.exit
 ' >/dev/null"
 sleep 1
 
-# Update target from target-a:8081 to target-b:8081 while connection is streaming
+# Update relay target from target-a:8081 to target-b:8081 while connection is streaming
 remote "curl -fsS -X PUT -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"targets\":[{\"addr\":\"zproxy-f1-target-b${SLOT_SUFFIX}:8081\",\"weight\":1}]}' \
+  -d '{\"relay_inbound_id\":$INB_B_ECHO_ID}' \
   $BASE_URL/api/forwards/$FWD_HOT_ID >/dev/null"
 wait_applied "$NODE_ID" || fail "hot forward update not applied"
 
@@ -397,7 +339,7 @@ sock.on(\"error\", () => process.exit(1));
 '")" || fail "new connection after hot update failed"
 [ "$NEW_ECHO" = "target-b:hello" ] || fail "expected target-b:hello after hot update, got $NEW_ECHO"
 
-echo "[8/9] Verifying connection logs API & disabling rule stops listening..."
+echo "[6/7] Verifying connection logs API & disabling rule stops listening..."
 CONN_LOGS_OK=0
 for i in $(seq 1 35); do
   CL="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/forwards/$FWD_TCP_ID/conn-logs")"
@@ -426,13 +368,13 @@ sock.on(\"error\", () => process.exit(1));
 fi
 echo "  conn-logs OK, disabled port closed OK"
 
-echo "[9/9] Verifying port conflict with inbound returns 409 port_conflict..."
+echo "[7/7] Verifying port conflict with inbound returns 409 port_conflict..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"tag\":\"f1-socks\",\"protocol\":\"socks5\",\"port\":$CONFLICT_PORT,\"settings\":{\"udp\":false}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 CONFLICT_CODE="$(remote "curl -sS -o $DEVDATA/f1/conflict.json -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"node_id\":$NODE_ID,\"name\":\"f1-conflict\",\"listen\":\"::\",\"port\":$CONFLICT_PORT,\"network\":\"tcp\",\"targets\":[{\"addr\":\"zproxy-f1-target-a${SLOT_SUFFIX}:8080\",\"weight\":1}]}' \
+  -d '{\"node_id\":$NODE_ID,\"relay_inbound_id\":$INB_A_HTTP_ID,\"name\":\"f1-conflict\",\"listen\":\"::\",\"port\":$CONFLICT_PORT,\"network\":\"tcp\"}' \
   $BASE_URL/api/forwards")"
 CONFLICT_BODY="$(remote "cat $DEVDATA/f1/conflict.json")"
 echo "  conflict response: HTTP $CONFLICT_CODE $CONFLICT_BODY"

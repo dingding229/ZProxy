@@ -4,7 +4,7 @@
 #   - 创建 2 个用户与开启 access_log 的 Socks5 入站，通过 Socks5 产生真实访问日志
 #   - 验证节点心跳上报 access_log_bytes > 0 与 access_log_days >= 1
 #   - 验证 GET /api/settings 返回全局 access_log_total_bytes > 0
-#   - 验证 GET /api/access-stats（全用户与单用户）返回按天趋势、Top 域名（按次数/按流量）、按节点分布及旧版节点 unsupported_nodes
+#   - 验证 GET /api/access-stats（全用户与单用户）返回按天趋势、Top 域名（按次数/按流量）、按节点分布
 ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
@@ -83,11 +83,6 @@ NODE_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applica
 NODE_ID="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 NODE_TOKEN="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 
-# 额外创建一个未连接过的旧节点，验证 unsupported_nodes 标注
-LEGACY_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"name\":\"ALS1-Legacy\",\"address\":\"198.51.100.99\"}' $BASE_URL/api/nodes")"
-LEGACY_ID="$(printf '%s' "$LEGACY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
-
 remote "cat > $DEVDATA/agent/config.yaml <<EOF
 master_url: http://$DEV_MASTER:8080
 token: $NODE_TOKEN
@@ -161,7 +156,6 @@ d = json.load(sys.stdin)
 sm = d['summary']
 daily = d['daily']
 nodes = d['nodes']
-unsup = d['unsupported_nodes']
 assert sm['count'] == 4, f'expected total count=4, got {sm}'
 assert sm['domains'] >= 2, f'expected >=2 domains, got {sm}'
 assert len(daily) >= 1 and daily[0]['count'] == 4, f'unexpected daily: {daily}'
@@ -170,8 +164,6 @@ assert len(by_cnt) >= 2 and by_cnt[0]['domain'] == 'alpha.example' and by_cnt[0]
 by_tr = d['top_domains_by_traffic']
 assert len(by_tr) >= 2 and by_tr[0]['domain'] == 'beta.example', f'unexpected top_domains_by_traffic: {by_tr}'
 assert len(nodes) == 1 and nodes[0]['node_id'] == $NODE_ID and nodes[0]['count'] == 4, f'unexpected nodes: {nodes}'
-unsup_ids = [x['node_id'] for x in unsup]
-assert $LEGACY_ID in unsup_ids, f'expected legacy node in unsupported_nodes: {unsup}'
 print('Verified global access-stats:', sm, 'top_count[0]=', by_cnt[0]['domain'], 'top_traffic[0]=', by_tr[0]['domain'])
 " || fail "global access-stats check failed: $ALL_STATS"
 
