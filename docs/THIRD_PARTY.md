@@ -4,7 +4,7 @@
 
 ## 1. GNU C Library（glibc）与 GCC 运行库（Debian 12 bookworm）
 
-为使官方 `snell-server`（依赖 glibc）能够在基于 musl libc 的 OpenWrt 节点上运行，Agent 仅嵌入了 7 个最小共享库（`ld-linux-x86-64.so.2` / `ld-linux-aarch64.so.1`、`libc.so.6`、`libm.so.6`、`libdl.so.2`、`libpthread.so.0`、`libgcc_s.so.1`、`libstdc++.so.6`，压缩后约 1.6 MiB），且仅在 OpenWrt 节点上按需释放至 `/usr/local/lib/zproxy-agent/glibc/` 并通过 `ld-linux --library-path` 隔离加载，不修改系统 `/lib`。
+为使官方 `snell-server`（依赖 glibc）能够在基于 musl libc 的 OpenWrt 节点上运行，Agent 仅嵌入了 7 个最小共享库（`ld-linux-x86-64.so.2` / `ld-linux-aarch64.so.1`、`libc.so.6`、`libm.so.6`、`libdl.so.2`、`libpthread.so.0`、`libgcc_s.so.1`、`libstdc++.so.6`，压缩后约 2 MiB），且仅在 OpenWrt 节点上按需释放至 `/usr/local/lib/zproxy-agent/glibc/` 并通过 `ld-linux --library-path` 隔离加载，不修改系统 `/lib`。
 
 | 包名 | Debian 版本 | 架构 | 许可证 | 对应源码获取 |
 |---|---|---|---|---|

@@ -6,8 +6,14 @@
 
 ## [Unreleased]
 
+---
+
+## [1.0.2] - 2026-12-14
+
+Master `1.0.2` / Agent `1.0.1`（主控镜像内置 Agent `1.0.1`）。
+
 ### 新增（Agent）
-- **OpenWrt 原生安装、procd 服务托管与 Snell v5/v6 支持**：新增 `deploy/agent/zproxy-agent.procd`（`USE_PROCD=1`，支持开机自启、崩溃 `respawn`、日志接入 `logd` 与启动前严格 `-check-rollback` 检查）；`install-agent.sh` 自动识别 OpenWrt（`/etc/openwrt_release` 或 `/sbin/procd` + `/etc/rc.common`）、兼容 BusyBox `ash` 与 `uclient-fetch`、按需通过 `opkg` 补齐 `ca-bundle` 并支持 `procd` 卸载清理；Agent 在线升级与失败自动回滚完整支持 `procd` 模式（与 OpenRC 对等，含 `PostSwitchoverError` 语义）；随 `snell_bundled` 构建嵌入最小 Debian 12 glibc 运行时（压缩约 1.6 MiB），在 OpenWrt 上通过 `ld-linux --library-path` 隔离启动 `snell-server` v5/v6 并正常上报 `snell.v1` 能力（运行库不可用时自动降级不上报并记告警；许可证与源码说明见 `docs/THIRD_PARTY.md`）。
+- **OpenWrt 原生安装、procd 服务托管与 Snell v5/v6 支持**：新增 `deploy/agent/zproxy-agent.procd`（`USE_PROCD=1`，支持开机自启、崩溃 `respawn`、日志接入 `logd` 与启动前严格 `-check-rollback` 检查）；`install-agent.sh` 自动识别 OpenWrt（`/etc/openwrt_release` 或 `/sbin/procd` + `/etc/rc.common`）、兼容 BusyBox `ash` 与 `uclient-fetch`、按需通过 `opkg` 补齐 `ca-bundle` 并支持 `procd` 卸载清理；Agent 在线升级与失败自动回滚完整支持 `procd` 模式（与 OpenRC 对等，含 `PostSwitchoverError` 语义）；随 `snell_bundled` 构建嵌入最小 Debian 12 glibc 运行时（压缩约 2 MiB），在 OpenWrt 上通过 `ld-linux --library-path` 隔离启动 `snell-server` v5/v6 并正常上报 `snell.v1` 能力（运行库不可用时自动降级不上报并记告警；许可证与源码说明见 `docs/THIRD_PARTY.md`）。
 
 ---
 
