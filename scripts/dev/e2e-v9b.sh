@@ -116,6 +116,7 @@ remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H
   -d '{\"tag\":\"ss-v9b\",\"name\":\"V9B | SS\",\"protocol\":\"shadowsocks\",\"port\":20001,\"settings\":{\"method\":\"aes-128-gcm\"}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-v9b-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE_ID" 1 || fail "inbound config did not apply"
 
 echo "[3/5] Starting two sing-box clients with distinct source IPs..."

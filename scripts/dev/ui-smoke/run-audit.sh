@@ -141,7 +141,9 @@ rset = api('POST', '/api/route-sets', {
 rset_id = rset['route_set']['id'] if 'route_set' in rset else rset['id']
 
 try:
-    api('POST', '/api/plans', {'name': '标准套餐', 'quota_bytes': 100 * 1024**3, 'default_duration_days': 30, 'inbound_ids': [inb_vless_id]})
+    sn_ids = [s['id'] for s in (api('GET', '/api/sub-nodes').get('sub_nodes') or [])]
+    p = api('POST', '/api/plans', {'name': '标准套餐', 'quota_bytes': 100 * 1024**3, 'default_duration_days': 30, 'sub_node_ids': sn_ids})
+    api('POST', f'/api/users/{uid1}/plans', {'plan_id': p['id']})
 except Exception:
     pass
 try:

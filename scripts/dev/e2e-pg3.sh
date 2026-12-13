@@ -176,7 +176,7 @@ u = api('POST', '/api/users', {'name':'pg3-user'})
 uid = u['id']
 linb = api('POST', f'/api/nodes/{lnid}/inbounds', {
     'tag': 'pg3-landing-up', 'protocol': 'socks5', 'listen': '::', 'port': 9000,
-    'settings': {'udp': False}, 'user_ids': [uid],
+    'settings': {'udp': False},
 })
 api('POST', '/api/forwards', {
     'node_id': nid, 'relay_inbound_id': linb['id'], 'name': 'pg3-fwd', 'listen': '::', 'port': $PORT_FWD,
@@ -184,8 +184,11 @@ api('POST', '/api/forwards', {
 })
 api('POST', f'/api/nodes/{nid}/inbounds', {
     'tag': 'pg3-socks5', 'protocol': 'socks5', 'listen': '::', 'port': $PORT_INB,
-    'settings': {'udp': True}, 'user_ids': [uid],
+    'settings': {'udp': True},
 })
+sn_ids = [s['id'] for s in (api('GET', '/api/sub-nodes').get('sub_nodes') or [])]
+plan = api('POST', '/api/plans', {'name': 'e2e-pg3-plan', 'sub_node_ids': sn_ids})
+api('POST', f'/api/users/{uid}/plans', {'plan_id': plan['id']})
 print(json.dumps({'node_id': nid, 'token': tok, 'user_id': uid}))
 PYEOF")"
 N_ID="$(printf '%s' "$SEED" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node_id"])')"
@@ -437,7 +440,7 @@ raise SystemExit('drops did not report unauthorized port')
 DYN_INB_ID="$(api_py "
 _, r = api('POST', '/api/nodes/$N_ID/inbounds', {
     'tag': 'pg3-dyn-socks5', 'protocol': 'socks5', 'listen': '::', 'port': $PORT_INB_DYN,
-    'settings': {'udp': True}, 'user_ids': [$U_ID],
+    'settings': {'udp': True},
 })
 print(r['inbound']['id'] if 'inbound' in r else r['id'])
 ")"

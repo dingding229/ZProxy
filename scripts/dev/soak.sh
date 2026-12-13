@@ -163,6 +163,9 @@ U1_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: applicati
 U2_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"soak-u2\"}' $BASE_URL/api/users")"
 U3_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -d '{\"name\":\"soak-u3\"}' $BASE_URL/api/users")"
 
+U1_ID="$(printf '%s' "$U1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+U2_ID="$(printf '%s' "$U2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+U3_ID="$(printf '%s' "$U3_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 U1_UUID="$(printf '%s' "$U1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 U1_SOCKS_USER="$(printf '%s' "$U1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_user"])')"
 U1_SOCKS_PASS="$(printf '%s' "$U1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["socks_pass"])')"
@@ -183,41 +186,43 @@ REALITY_SID="a1b2c3d4"
 
 # 1) Socks5 :18100
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-socks5\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-socks5\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18100,\"settings\":{\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 # 2) SS2022 :18101
 SS_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-ss2022\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-ss2022\",\"protocol\":\"ss2022\",\"listen\":\"::\",\"port\":18101,\"settings\":{\"method\":\"2022-blake3-aes-128-gcm\",\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SS_SRV_KEY="$(printf '%s' "$SS_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["settings"]["server_key"])')"
 
 # 3) VLESS+REALITY (Xray) :18102
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-vless\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18102,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"www.microsoft.com:443\",\"server_names\":[\"www.microsoft.com\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"$REALITY_SID\"]}}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-vless\",\"protocol\":\"vless\",\"listen\":\"::\",\"port\":18102,\"settings\":{\"flow\":\"xtls-rprx-vision\",\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"reality\",\"reality\":{\"dest\":\"www.microsoft.com:443\",\"server_names\":[\"www.microsoft.com\"],\"private_key\":\"$REALITY_PRIV\",\"short_ids\":[\"$REALITY_SID\"]}}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 # 4) AnyTLS :18103
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-anytls\",\"protocol\":\"anytls\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"cert_id\":$CERT_ID},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-anytls\",\"protocol\":\"anytls\",\"listen\":\"::\",\"port\":18103,\"settings\":{\"cert_id\":$CERT_ID},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 # 5) Hysteria2 :18104
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-hy2\",\"protocol\":\"hysteria2\",\"listen\":\"::\",\"port\":18104,\"settings\":{\"cert_id\":$CERT_ID,\"udp\":true},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-hy2\",\"protocol\":\"hysteria2\",\"listen\":\"::\",\"port\":18104,\"settings\":{\"cert_id\":$CERT_ID,\"udp\":true},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 # 6) Trojan+TLS :18105
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-trojan\",\"protocol\":\"trojan\",\"listen\":\"::\",\"port\":18105,\"settings\":{\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_ID}},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-trojan\",\"protocol\":\"trojan\",\"listen\":\"::\",\"port\":18105,\"settings\":{\"transport\":{\"type\":\"tcp\"},\"security\":{\"type\":\"tls\",\"cert_id\":$CERT_ID}},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 # Dedicated churn inbound (port toggles 18108 <-> 18109 every 10 minutes)
 CHURN_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
-  -d '{\"tag\":\"soak-churn\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18108,\"settings\":{\"udp\":false},\"all_users\":true,\"enabled\":true}' \
+  -d '{\"tag\":\"soak-churn\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":18108,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 CHURN_INB_ID="$(printf '%s' "$CHURN_INB" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 CHURN_PORT=18108
+
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "soak-plan" "$U1_ID" "$U2_ID" "$U3_ID" >/dev/null
 
 # 7) TCP Forward :18106 -> $C_TARGET:8080
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \

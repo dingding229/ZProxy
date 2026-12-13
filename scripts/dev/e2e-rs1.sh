@@ -128,6 +128,7 @@ echo "  uploaded cert_id=$CERT_ID"
 echo "[3/6] Creating user & self-steal VLESS + Reality + Vision inbound (auto tag)..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"rs1-user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_UUID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uuid"])')"
 
 KP_JSON="$(remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
@@ -164,6 +165,7 @@ assert "self_key_pem" not in json.dumps(d), "self_key_pem leaked"
 print(d["id"])
 ')" || fail "create self-steal inbound check failed: $INB_JSON"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-rs1-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE_ID" 1 || fail "agent did not apply self-steal inbound"
 echo "  applied self-steal inbound id=$INB_ID (auto tag=rs1node0-reality-18443)"
 

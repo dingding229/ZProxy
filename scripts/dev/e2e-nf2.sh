@@ -160,6 +160,7 @@ wait_online "$NODEA_ID" || fail "hop A agent3 did not come online"
 
 echo "[2/6] Creating user, landing Shadowsocks inbound (:20001), hop B (:31001), hop A (:32001)..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"nf2-user\"}' $BASE_URL/api/users")"
+USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 USER_TOKEN="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sub_token"])')"
 USER_SS_KEY="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ss_key"])')"
 
@@ -186,6 +187,7 @@ assert ch['hops'][0]['node_name'] == 'HK' and ch['hops'][1]['node_name'] == 'JP-
 print(d['id'])
 ")" || fail "hop A creation / chain assertion failed: $HOPA_JSON"
 
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-nf2-plan" "$USER_ID" >/dev/null
 wait_applied "$LAND_ID" 1 || fail "landing agent did not apply config"
 wait_applied "$NODEB_ID" 1 || fail "hop B agent2 did not apply config"
 wait_applied "$NODEA_ID" 1 || fail "hop A agent3 did not apply config"

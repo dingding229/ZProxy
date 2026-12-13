@@ -121,6 +121,14 @@ USER_SS_KEY="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(jso
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"tag\":\"snell-v9c\",\"name\":\"V9C | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":35100,\"port_range_end\":35105}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+SNELL_ID="$(printf '%s' "$SNELL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"tag\":\"ss-v9c\",\"name\":\"V9C | SS\",\"protocol\":\"shadowsocks\",\"port\":20001,\"access_log\":true,\"settings\":{\"method\":\"aes-128-gcm\"}}' \
+  $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-v9c-plan" "$USER_ID" >/dev/null
+SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$SNELL_ID")"
 SNELL_PORT="$(printf '%s' "$SNELL_JSON" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -130,10 +138,6 @@ for up in d.get('user_ports') or []:
         sys.exit(0)
 sys.exit(1)
 ")" || fail "failed to get snell user port: $SNELL_JSON"
-
-remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"ss-v9c\",\"name\":\"V9C | SS\",\"protocol\":\"shadowsocks\",\"port\":20001,\"access_log\":true,\"settings\":{\"method\":\"aes-128-gcm\"}}' \
-  $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
 
 wait_applied "$NODE_ID" 2 || fail "inbounds did not apply"
 

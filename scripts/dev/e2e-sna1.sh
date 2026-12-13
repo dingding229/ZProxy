@@ -127,6 +127,9 @@ USER_PSK="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.l
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"tag\":\"snell-sna1\",\"name\":\"SNA1 | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":35200,\"port_range_end\":35205}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
+SNELL_ID="$(printf '%s' "$SNELL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-sna1-plan" "$USER_ID" >/dev/null
+SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$SNELL_ID")"
 SNELL_PORT="$(printf '%s' "$SNELL_JSON" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
