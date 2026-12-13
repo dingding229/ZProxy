@@ -29,9 +29,6 @@ func TestRenderAgentScript(t *testing.T) {
 		"#!/sbin/openrc-run",
 		"supervise-daemon",
 		"ZPROXY_OPENRC=1",
-		"install_snell_hook",
-		"--with-snell",
-		"snell-server 已内置",
 		"/usr/local/lib/zproxy-agent",
 		"sha256sum",
 		"--insecure",
@@ -114,7 +111,7 @@ func TestInstallScriptCleanupStaleUpgradeState(t *testing.T) {
 		t.Fatalf("RenderAgentScript: %v", err)
 	}
 	startMarker := "json_str_field() {"
-	endMarker := "\ninstall_snell_hook"
+	endMarker := "\n# YAML 单引号安全转义"
 	sIdx := strings.Index(script, startMarker)
 	if sIdx < 0 {
 		t.Fatalf("rendered script missing cleanup_stale_upgrade_state start marker")

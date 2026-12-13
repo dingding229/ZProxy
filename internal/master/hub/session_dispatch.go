@@ -571,22 +571,8 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			state = store.UpgradeStateRolledBack
 		case wire.UpgradePhaseFailed:
 			state = store.UpgradeStateFailed
-		case "":
-			// N09：仅未声明 upgrade.v2 能力的旧 Agent 允许走空 phase 旧协议兼容；新 Agent 一律拒绝空 phase。
-			if s.hasUpgradeV2 {
-				s.hub.log.Warn("ignoring upgrade.result with empty failure phase from upgrade.v2 agent",
-					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "version", res.Version)
-				return
-			}
-			if strings.Contains(strings.ToLower(res.Error), "rollback") ||
-				strings.Contains(strings.ToLower(res.Error), "rolled_back") {
-				state = store.UpgradeStateRolledBack
-			} else {
-				state = store.UpgradeStateFailed
-			}
 		default:
-			// R2-08：拒绝未知非空 phase
-			s.hub.log.Warn("ignoring upgrade.result with unknown failure phase",
+			s.hub.log.Warn("ignoring upgrade.result with invalid failure phase",
 				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
 			return
 		}
@@ -606,19 +592,8 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 			state = store.UpgradeStateSucceeded
 			msg = "upgrade confirmed stable"
 			finished = true
-		case "":
-			// N09：仅未声明 upgrade.v2 能力的旧 Agent 允许空 phase 走旧版成功兼容；新 Agent 空 phase 一律拒绝。
-			if s.hasUpgradeV2 {
-				s.hub.log.Warn("ignoring upgrade.result with empty phase from upgrade.v2 agent",
-					"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "version", res.Version)
-				return
-			}
-			state = store.UpgradeStateSucceeded
-			msg = "upgrade completed"
-			finished = true
 		default:
-			// R2-08：未知非空 phase 拒绝，绝不当成成功
-			s.hub.log.Warn("ignoring upgrade.result with unknown phase",
+			s.hub.log.Warn("ignoring upgrade.result with invalid phase",
 				"node_id", s.nodeID, "upgrade_id", res.UpgradeID, "phase", res.Phase, "version", res.Version)
 			return
 		}
@@ -653,7 +628,6 @@ func (s *session) handleUpgradeResult(env wire.Envelope) {
 		Finished:        finished,
 		BinarySHA256:    res.BinarySHA256,
 		Generation:      res.Generation,
-		AllowLegacyNoID: !s.hasUpgradeV2,
 		CurrentDBInstID: curDBInst,
 	})
 	if err != nil {

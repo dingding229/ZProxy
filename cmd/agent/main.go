@@ -567,7 +567,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1}
+	caps := []string{wire.CapRouting, wire.CapAccessAudit, wire.CapShadowTLS, wire.CapDiag, wire.CapAccessStats, wire.CapDecoyV2, wire.CapIPBlock, wire.CapIPList, wire.CapPortGuard, wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}
@@ -611,14 +611,6 @@ func run(cfgPath string) error {
 		func(st upgrade.State) {
 			c.FlushUpgradeOutbox()
 		},
-		func() {
-			_, _ = upgrade.SelfHealBinary(ctx, upgrade.SelfHealOptions{
-				DataDir:        cfg.DataDir,
-				CurrentVersion: buildinfo.Version,
-				Log:            log,
-				Upgrader:       upgrader,
-			})
-		},
 		log,
 	)
 
@@ -652,7 +644,7 @@ func runMaintenanceMode(cfg config.Config, ms upgrade.MaintenanceState) error {
 	}
 
 	c := client.New(&cfg, log,
-		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag, wire.CapUpgradeV2, wire.CapUpgradeBindV1}),
+		client.WithCapabilities([]string{wire.CapLogReport, wire.CapDiag}),
 		client.WithLogReporter(logRep),
 		client.WithLogPathResolver(func(source string) string {
 			if source == "agent" {
@@ -674,7 +666,6 @@ func runUpgradeConfirmLoop(
 	baseID upgrade.ConfirmIdentity,
 	window time.Duration,
 	onConfirmed func(upgrade.State),
-	onSelfHeal func(),
 	log *slog.Logger,
 ) {
 	if window <= 0 {
@@ -700,17 +691,6 @@ func runUpgradeConfirmLoop(
 					return
 				case <-timer.C:
 					continue
-				}
-			}
-			// 无待确认升级：仅在观察期后执行一次磁盘自愈检查，绝不确认未来由新进程发起的升级。
-			if onSelfHeal != nil {
-				timer := time.NewTimer(window)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-					onSelfHeal()
 				}
 			}
 			return
@@ -763,9 +743,6 @@ func runUpgradeConfirmLoop(
 		log.Debug("upgrade confirmation window elapsed", "confirmed", confirmed, "upgrade_id", confirmedSt.UpgradeID)
 		if confirmed && onConfirmed != nil {
 			onConfirmed(confirmedSt)
-		}
-		if onSelfHeal != nil {
-			onSelfHeal()
 		}
 		return
 	}

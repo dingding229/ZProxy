@@ -367,7 +367,6 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Hub {
 		return h.Send(nodeID, wire.TypeLogsTail, req)
 	})
 	h.startConfigSelfHealLoop()
-	h.startStaleUpgradeReaperLoop()
 	return h
 }
 
@@ -548,8 +547,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if err := h.store.UpdateNodeCapabilities(h.baseCtx, node.ID, hello.Capabilities); err != nil {
 		h.log.Warn("update node capabilities failed", "node_id", node.ID, "err", err)
 	}
-	// M19 / R6-03：新进程发送目标版本 hello 仅推进到 connected；
-	// 非目标版本 hello 时仅在确认 Agent 未执行该任务（新端 ActiveUpgradeID 不匹配，或旧端超 30 分钟无进展）时才收敛 failed 释放槽。
+	// 新进程发送目标版本 hello 仅推进到 connected；
+	// 非目标版本 hello 时仅在确认 Agent 未执行该任务（ActiveUpgradeID 不匹配）时才收敛 failed 释放槽。
 	upgraded := h.reconcileUpgradeOnHello(node, hello, nowTime)
 	if !upgraded && node.AppliedRev > 0 && hello.Revision == 0 {
 		alerts.Emit(h.baseCtx, alerts.Event{
@@ -574,10 +573,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		switch capName {
 		case wire.CapTrafficV2:
 			sess.hasTrafficV2 = true
-		case wire.CapUpgradeV2:
-			sess.hasUpgradeV2 = true
-		case wire.CapUpgradeBindV1:
-			sess.hasUpgradeBindV1 = true
 		}
 	}
 	sess.authEpoch = authEpoch
@@ -589,7 +584,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
+		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("enqueue welcome failed", "node_id", node.ID, "err", err)
@@ -771,106 +766,11 @@ func (h *Hub) recordAudit(action, target string, detail any, ip string) {
 	}
 }
 
-// legacyStaleUpgradeTimeout 是旧版 Agent（未声明 upgrade.bind.v1，无法在 hello 中报告 ActiveUpgradeID）
-// 处于 pending/downloading/switching 且无进展时的兜底收敛超时（R6-03）。
-var legacyStaleUpgradeTimeout = 30 * time.Minute
-
-// staleUpgradeCheckInterval 是主控后台周期复核超时升级任务的扫描间隔（FR7-J）。
-var staleUpgradeCheckInterval = 1 * time.Minute
-
-func (h *Hub) startStaleUpgradeReaperLoop() {
-	interval := staleUpgradeCheckInterval
-	if interval <= 0 {
-		interval = 1 * time.Minute
-	}
-	h.wg.Add(1)
-	go func() {
-		defer h.wg.Done()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-h.baseCtx.Done():
-				return
-			case <-ticker.C:
-				safego.Run(h.log, "hub.stale_upgrade_reaper", func() {
-					h.reapStaleUpgradesOnce(h.now())
-				})
-			}
-		}
-	}()
-}
-
-// reapStaleUpgradesOnce 扫描仍处于 pending/downloading/switching 的活跃升级任务并按原身份条件收敛超时任务（FR7-J / FR8-J）：
-// - 仅处理未绑定旧版兼容任务（task_uid/db_instance_id/expected_sha256 均为空）：超过 legacyStaleUpgradeTimeout（默认 30 分钟）无进展即条件更新为 failed 释放槽；
-// - 强绑定任务绝不通过周期扫描按派发前 hello 回收（由重连时 reconcileUpgradeOnHello 核对与管理端手动释放兜底），避免跨秒重连交错误释放在途下载；
-// - 绝不误释放已推进至 connected/ready/installed 的任务。
-func (h *Hub) reapStaleUpgradesOnce(now time.Time) {
-	if h.store == nil || h.baseCtx.Err() != nil {
-		return
-	}
-	tasks, err := h.store.ListActiveUpgradesInStates(h.baseCtx, []string{
-		store.UpgradeStatePending,
-		store.UpgradeStateDownloading,
-		store.UpgradeStateSwitching,
-	})
-	if err != nil {
-		if h.baseCtx.Err() == nil {
-			h.log.Warn("reap stale upgrades: list active tasks failed", "err", err)
-		}
-		return
-	}
-	if len(tasks) == 0 {
-		return
-	}
-	timeoutSec := int64(legacyStaleUpgradeTimeout.Seconds())
-	if timeoutSec <= 0 {
-		timeoutSec = 1800
-	}
-	curInst := h.store.CurrentDBInstanceID()
-	for _, u := range tasks {
-		if h.baseCtx.Err() != nil {
-			return
-		}
-		isUnboundLegacy := u.TaskUID == "" && u.DBInstanceID == "" && u.ExpectedSHA256 == ""
-		if !isUnboundLegacy {
-			continue
-		}
-		if u.StartedAt <= 0 || now.Unix()-u.StartedAt < timeoutSec {
-			continue
-		}
-		reason := fmt.Sprintf("legacy compatible upgrade timed out after %s in state %s without progress; slot released",
-			legacyStaleUpgradeTimeout, u.State)
-		reaped, rerr := h.store.ReapStaleAgentUpgradeTx(h.baseCtx, curInst, u.ID, u.State, u.TaskUID, reason)
-		if rerr != nil {
-			if h.baseCtx.Err() == nil {
-				h.log.Warn("reap stale upgrade failed",
-					"node_id", u.NodeID, "upgrade_id", u.ID, "task_uid", u.TaskUID, "state", u.State, "err", rerr)
-			}
-			continue
-		}
-		if reaped {
-			h.log.Warn("reaped stale upgrade task; slot released",
-				"node_id", u.NodeID, "upgrade_id", u.ID, "task_uid", u.TaskUID, "prev_state", u.State, "target_version", u.TargetVersion)
-		}
-	}
-}
-
-func helloHasCapability(caps []string, want string) bool {
-	for _, c := range caps {
-		if c == want {
-			return true
-		}
-	}
-	return false
-}
-
-// reconcileUpgradeOnHello 在 Agent 握手阶段核对节点最新升级任务状态（M19 / R6-03）：
+// reconcileUpgradeOnHello 在 Agent 握手阶段核对节点最新升级任务状态：
 // - 目标版本连上：pending/downloading/switching 推进至 connected；
 // - 非目标版本连上且处于 pending/downloading/switching：
-//   * 若 Agent 声明 upgrade.bind.v1 且 hello.ActiveUpgradeID 仍匹配当前任务：保持在途（慢下载短暂断线重连不得误判失败）；
-//   * 若 Agent 声明 upgrade.bind.v1 且未在执行该任务：立即收敛为 failed 释放互斥槽；
-//   * 若旧版 Agent 未声明 upgrade.bind.v1：仅在任务已超过 legacyStaleUpgradeTimeout（默认 30 分钟）无进展时才收敛为 failed。
+//   * 若 hello.ActiveUpgradeID 仍匹配当前任务：保持在途（慢下载短暂断线重连不得误判失败）；
+//   * 否则确认 Agent 未在执行该任务：立即收敛为 failed 释放互斥槽。
 func (h *Hub) reconcileUpgradeOnHello(node store.Node, hello wire.Hello, nowTime time.Time) bool {
 	latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID)
 	if err != nil {
@@ -909,29 +809,14 @@ func (h *Hub) reconcileUpgradeOnHello(node store.Node, hello wire.Hello, nowTime
 	}
 	switch latest.State {
 	case store.UpgradeStatePending, store.UpgradeStateDownloading, store.UpgradeStateSwitching:
-		hasBind := helloHasCapability(hello.Capabilities, wire.CapUpgradeBindV1)
-		if hasBind {
-			// 新版 Agent 会在 hello 中声明正在执行的升级任务；若仍在执行本任务，绝不因短暂断线误判失败。
-			sameActive := hello.ActiveUpgradeID == latest.ID &&
-				(latest.TaskUID == "" || strings.TrimSpace(hello.ActiveUpgradeTaskUID) == latest.TaskUID)
-			if sameActive {
-				h.log.Info("agent reconnected with old version while upgrade is still active; keeping task in progress",
-					"node_id", node.ID, "upgrade_id", latest.ID, "task_uid", latest.TaskUID,
-					"state", latest.State, "agent_version", hello.AgentVersion, "target_version", latest.TargetVersion)
-				return false
-			}
-		} else {
-			// 旧版 Agent 无法上报 ActiveUpgradeID，仅超过 30 分钟无进展时才收敛释放槽。
-			timeoutSec := int64(legacyStaleUpgradeTimeout.Seconds())
-			if timeoutSec <= 0 {
-				timeoutSec = 1800
-			}
-			if latest.StartedAt <= 0 || nowTime.Unix()-latest.StartedAt < timeoutSec {
-				h.log.Info("legacy agent reconnected with old version within stale window; keeping upgrade task",
-					"node_id", node.ID, "upgrade_id", latest.ID, "state", latest.State,
-					"agent_version", hello.AgentVersion, "target_version", latest.TargetVersion)
-				return false
-			}
+		// Agent 会在 hello 中声明正在执行的升级任务；若仍在执行本任务，绝不因短暂断线误判失败。
+		sameActive := hello.ActiveUpgradeID == latest.ID &&
+			(latest.TaskUID == "" || strings.TrimSpace(hello.ActiveUpgradeTaskUID) == latest.TaskUID)
+		if sameActive {
+			h.log.Info("agent reconnected with old version while upgrade is still active; keeping task in progress",
+				"node_id", node.ID, "upgrade_id", latest.ID, "task_uid", latest.TaskUID,
+				"state", latest.State, "agent_version", hello.AgentVersion, "target_version", latest.TargetVersion)
+			return false
 		}
 
 		failMsg := fmt.Sprintf("agent reconnected with non-target version %s (expected %s) and upgrade is not active; slot released",

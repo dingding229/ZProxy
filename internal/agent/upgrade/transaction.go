@@ -46,11 +46,10 @@ type State struct {
 	Mode             string       `json:"mode,omitempty"`               // "systemd" | "openrc"
 	BootObserved     bool         `json:"boot_observed,omitempty"`      // N09: 断电/重启超过观察期后继续由新启动进程完整观察
 	Message          string       `json:"message,omitempty"`
-	BootAttempts     int          `json:"boot_attempts,omitempty"`      // OpenRC 切换后的启动次数（兼容旧 state.json，默认 0）
+	BootAttempts     int          `json:"boot_attempts,omitempty"`      // OpenRC 切换后的启动次数
 	LastBootAt       int64        `json:"last_boot_at,omitempty"`       // OpenRC 最近一次启动时间（Unix 秒）
 	PendingDelivery  *OutboxEntry `json:"pending_delivery,omitempty"`   // H12: 与终态共享同一原子提交点的待报终态
 	AckedDeliveryKey string       `json:"acked_delivery_key,omitempty"` // M07: 已收主控 ACK 的终态投递键，防重连后重复生成
-	LegacyMigrated   bool         `json:"legacy_migrated,omitempty"`    // M07: 旧版 rolled_back 单次迁移水位
 	StateGen         int64        `json:"state_gen,omitempty"`          // R5-08: state.json 持久递增代次
 }
 
@@ -132,7 +131,6 @@ func MarkUnconfirmed(dataDir string, st State) error {
 	st.Phase = PhaseUnconfirmed
 	st.PendingDelivery = nil
 	st.AckedDeliveryKey = ""
-	st.LegacyMigrated = false
 	now := time.Now()
 	if st.SwitchedAt == 0 {
 		st.SwitchedAt = now.Unix()
@@ -214,12 +212,8 @@ func EvaluateConfirm(st State, id ConfirmIdentity) (eligible bool, remaining tim
 		if st.Generation != "" && id.Generation != st.Generation {
 			return false, 0
 		}
-		// 若为缺少 generation/upgrade_id 的旧格式 state.json（例如旧版父进程升级到新版），
-		// 仅允许平滑切换子进程或在切换后启动的新进程确认，排除旧进程。
-		if st.Generation == "" && st.UpgradeID == 0 && !id.IsUpgradeChild {
-			if id.ProcessStartAt.Before(st.SwitchedTime()) {
-				return false, 0
-			}
+		if st.Generation == "" && st.UpgradeID == 0 {
+			return false, 0
 		}
 	}
 
@@ -420,51 +414,4 @@ func CheckOpenRCStartupRollback(dataDir, fallbackBinPath string, now time.Time, 
 		return false, rbSt, err
 	}
 	return true, rbSt, nil
-}
-
-// EnsureLegacyRolledBackInOutbox 兼容旧版未写 PendingDelivery/outbox 就落盘 PhaseRolledBack 的 state.json（N26 / M07）：
-// 仅在尚未迁移且尚未被主控 ACK（AckedDeliveryKey 不匹配）时单次迁入 PendingDelivery，
-// 避免 ACK 后再次重连重复生成回滚回报。
-func EnsureLegacyRolledBackInOutbox(dataDir string) error {
-	if dataDir == "" {
-		return nil
-	}
-	outboxMu.Lock()
-	defer outboxMu.Unlock()
-
-	st, ok, err := LoadState(dataDir)
-	if err != nil || !ok || st.Phase != PhaseRolledBack {
-		return err
-	}
-	if st.LegacyMigrated || st.PendingDelivery != nil {
-		return nil
-	}
-	key := deliveryKey(st.DBInstanceID, st.TaskUID, st.UpgradeID, string(PhaseRolledBack))
-	if st.AckedDeliveryKey == key {
-		st.LegacyMigrated = true
-		return saveState(dataDir, st)
-	}
-	// 若旧版 outbox.json 中已存在记录，不再重复迁入
-	if entries, oerr := loadOutboxLocked(dataDir); oerr == nil {
-		for _, e := range entries {
-			if outboxEntryMatchesExact(e, st.UpgradeID, st.TaskUID, st.DBInstanceID, string(PhaseRolledBack), st.Generation) {
-				st.LegacyMigrated = true
-				return saveState(dataDir, st)
-			}
-		}
-	}
-	st.LegacyMigrated = true
-	st.PendingDelivery = &OutboxEntry{
-		UpgradeID:    st.UpgradeID,
-		TaskUID:      st.TaskUID,
-		DBInstanceID: st.DBInstanceID,
-		OK:           false,
-		Version:      st.TargetVersion,
-		Phase:        string(PhaseRolledBack),
-		Error:        st.Message,
-		BinarySHA256: st.TargetSHA256,
-		Generation:   st.Generation,
-		CreatedAt:    time.Now().Unix(),
-	}
-	return saveState(dataDir, st)
 }

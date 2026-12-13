@@ -51,27 +51,6 @@ func sanitizeUpgradeRecordForAPI(rec store.AgentUpgrade) store.AgentUpgrade {
 	return rec
 }
 
-func (s *Server) nodeSupportsUpgradeBind(node store.Node) bool {
-	if s.hub != nil {
-		if ok, online := s.hub.SupportsUpgradeBindV1(node.ID); online {
-			return ok
-		}
-	}
-	if strings.TrimSpace(node.CapabilitiesJSON) == "" {
-		return false
-	}
-	var caps []string
-	if json.Unmarshal([]byte(node.CapabilitiesJSON), &caps) != nil {
-		return false
-	}
-	for _, c := range caps {
-		if c == wire.CapUpgradeBindV1 {
-			return true
-		}
-	}
-	return false
-}
-
 type agentReleaseDTO struct {
 	Version          string                          `json:"version"`
 	CreatedAt        int64                           `json:"created_at"`
@@ -474,45 +453,27 @@ func (s *Server) dispatchNodeUpgradeForInstance(
 	if s.hub != nil && !s.hub.Online(nodeID) {
 		return store.AgentUpgrade{}, hub.ErrNodeOffline
 	}
-	node, err := s.store.GetNode(ctx, nodeID)
-	if err != nil {
+	if _, err := s.store.GetNode(ctx, nodeID); err != nil {
 		return store.AgentUpgrade{}, err
 	}
-	legacyMode := !s.nodeSupportsUpgradeBind(node)
 
-	var (
-		taskUID     string
-		dbInstID    string
-		expectedSHA string
-		initMsg     = "upgrade dispatched"
-	)
-	if legacyMode {
-		// FR5-J 1：未声明 upgrade.bind.v1 的旧版 Agent 走「旧版兼容模式」，不签发 task_uid/db_instance_id，
-		// 允许按数字 ID 或旧协议 AllowLegacyNoID 正常完成在线升级，并在消息与日志中明确标注。
-		initMsg = "[legacy] 旧版兼容模式：upgrade dispatched"
-	} else {
-		dbInstID = expectedDBInstanceID
-		if dbInstID == "" {
-			dbInstID = s.store.CurrentDBInstanceID()
-		}
-		taskUID = newUpgradeTaskUID()
-		expectedSHA = s.resolveExpectedBinarySHA256(ctx, nodeID, version)
-		// R5-07：强绑定任务必须明确预期目标制品摘要，多架构清单无法确定节点架构时拒绝派发。
-		if expectedSHA == "" {
-			return store.AgentUpgrade{}, fmt.Errorf("%w (node_id=%d, version=%s)", errExpectedSHA256Unknown, nodeID, version)
-		}
+	dbInstID := expectedDBInstanceID
+	if dbInstID == "" {
+		dbInstID = s.store.CurrentDBInstanceID()
+	}
+	taskUID := newUpgradeTaskUID()
+	expectedSHA := s.resolveExpectedBinarySHA256(ctx, nodeID, version)
+	// 强绑定任务必须明确预期目标制品摘要，多架构清单无法确定节点架构时拒绝派发。
+	if expectedSHA == "" {
+		return store.AgentUpgrade{}, fmt.Errorf("%w (node_id=%d, version=%s)", errExpectedSHA256Unknown, nodeID, version)
 	}
 
 	rec, err := s.store.CreateAgentUpgradeWithBindingForInstance(
-		ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, initMsg,
+		ctx, expectedDBInstanceID, nodeID, version, store.UpgradeStateDownloading, "upgrade dispatched",
 		taskUID, dbInstID, expectedSHA,
 	)
 	if err != nil {
 		return store.AgentUpgrade{}, err
-	}
-	if legacyMode && s.log != nil {
-		s.log.Info("dispatching agent upgrade in legacy compatible mode",
-			"node_id", nodeID, "upgrade_id", rec.ID, "target_version", version, "agent_version", node.AgentVersion)
 	}
 	if checkGen && (s.store.RestoreGeneration() != expectedRestoreGen || (expectedDBInstanceID != "" && s.store.CurrentDBInstanceID() != expectedDBInstanceID)) {
 		return store.AgentUpgrade{}, store.ErrDBInstanceMismatch

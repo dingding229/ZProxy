@@ -173,6 +173,8 @@ func TestCheckRollbackDecisions(t *testing.T) {
 		_ = os.WriteFile(binPath, []byte("v2"), 0o755)
 		switched := now.Add(-10 * time.Minute)
 		_ = MarkUnconfirmed(dir, State{
+			UpgradeID:      1,
+			Generation:     "gen-confirmed-1",
 			TargetVersion:  "v2.0.0",
 			PrevVersion:    "v1.0.0",
 			SwitchedAt:     switched.Unix(),
@@ -183,6 +185,8 @@ func TestCheckRollbackDecisions(t *testing.T) {
 		})
 		if _, ok, err := ConfirmWithIdentity(dir, ConfirmIdentity{
 			IsUpgradeChild: true,
+			UpgradeID:      1,
+			Generation:     "gen-confirmed-1",
 			Version:        "v2.0.0",
 			ProcessStartAt: switched,
 			Now:            now,

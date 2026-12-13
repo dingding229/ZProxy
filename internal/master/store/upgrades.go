@@ -256,7 +256,6 @@ type UpgradeTransitionInput struct {
 	Finished        bool
 	BinarySHA256    string
 	Generation      string
-	AllowLegacyNoID bool   // 仅限未声明 upgrade.v2 能力的旧 Agent 允许 UpgradeID==0
 	CurrentDBInstID string // 当前主控数据库实例标识
 }
 
@@ -338,224 +337,30 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 		}
 	}
 
-	var rec AgentUpgrade
-	if in.UpgradeID > 0 {
-		rec, err = scanAgentUpgrade(tx.QueryRowContext(ctx,
-			`SELECT `+agentUpgradeColumns+`
-			   FROM agent_upgrades a
-			  WHERE a.id = ?`,
-			in.UpgradeID,
-		).Scan)
-		if errors.Is(err, sql.ErrNoRows) {
-			reason := "unknown_task_not_found"
-			if in.DBInstanceID != "" && in.CurrentDBInstID != "" && in.DBInstanceID != in.CurrentDBInstID {
-				reason = "db_instance_mismatch_not_found"
-			}
-			return UpgradeTransitionResult{
-				Status:       UpgradeTransitionNotFound,
-				RejectReason: reason,
-			}, nil
+	if in.UpgradeID <= 0 {
+		return UpgradeTransitionResult{
+			Status:       UpgradeTransitionRejected,
+			RejectReason: "upgrade_id is required",
+		}, nil
+	}
+	rec, err := scanAgentUpgrade(tx.QueryRowContext(ctx,
+		`SELECT `+agentUpgradeColumns+`
+		   FROM agent_upgrades a
+		  WHERE a.id = ?`,
+		in.UpgradeID,
+	).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		reason := "unknown_task_not_found"
+		if in.DBInstanceID != "" && in.CurrentDBInstID != "" && in.DBInstanceID != in.CurrentDBInstID {
+			reason = "db_instance_mismatch_not_found"
 		}
-		if err != nil {
-			return UpgradeTransitionResult{}, fmt.Errorf("store: select agent upgrade %d: %w", in.UpgradeID, err)
-		}
-	} else {
-		// R6-01：允许零 ID 的依据改为「该节点是否存在唯一未绑定（旧版兼容）活跃任务」，
-		// 而非回报会话是否声明 upgrade.v2（支持旧父 0.0.15 未传 ID → 新子声明 v2+bind 换会话上报）；
-		// 强绑定任务绝不放宽，有歧义一律拒绝。
-		rows, qerr := tx.QueryContext(ctx,
-			`SELECT `+agentUpgradeColumns+`
-			   FROM agent_upgrades a
-			  WHERE a.node_id = ?
-			    AND a.state IN (?, ?, ?, ?, ?, ?)
-			  ORDER BY a.id DESC
-			  LIMIT 2`,
-			in.NodeID,
-			UpgradeStatePending, UpgradeStateDownloading, UpgradeStateSwitching,
-			UpgradeStateConnected, UpgradeStateReady, UpgradeStateInstalled,
-		)
-		if qerr != nil {
-			return UpgradeTransitionResult{}, fmt.Errorf("store: select active agent upgrades for node %d: %w", in.NodeID, qerr)
-		}
-		var actives []AgentUpgrade
-		for rows.Next() {
-			u, serr := scanAgentUpgrade(rows.Scan)
-			if serr != nil {
-				_ = rows.Close()
-				return UpgradeTransitionResult{}, fmt.Errorf("store: scan active agent upgrade for node %d: %w", in.NodeID, serr)
-			}
-			actives = append(actives, u)
-		}
-		if rerr := rows.Err(); rerr != nil {
-			_ = rows.Close()
-			return UpgradeTransitionResult{}, fmt.Errorf("store: iterate active agent upgrades for node %d: %w", in.NodeID, rerr)
-		}
-		_ = rows.Close()
-
-		isUnboundLegacy := func(u AgentUpgrade) bool {
-			return u.TaskUID == "" && u.DBInstanceID == "" && u.ExpectedSHA256 == ""
-		}
-
-		// R6-03 / FR7-J #2：对零 ID 终态单独核对「可唯一识别的、已被管理员手动释放的历史兼容任务」，
-		// 仅当其目标版本与当前冲突的强绑定任务 B 不同且节点下仅存在唯一一条匹配记录时归属该任务并留痕 ACK，
-		// 绝不更新 B、不放宽强绑定，歧义时绝不猜测归属。
-		findUniqueManualCanceledLegacy := func(excludeTargetVersion string) (AgentUpgrade, bool, string, error) {
-			if !in.Finished {
-				return AgentUpgrade{}, false, "", nil
-			}
-			gotVer := normalizeUpgradeVersionStore(in.Version)
-			if gotVer == "" {
-				return AgentUpgrade{}, false, "zero upgrade_id late terminal result missing version", nil
-			}
-			if excludeTargetVersion != "" && normalizeUpgradeVersionStore(excludeTargetVersion) == gotVer {
-				return AgentUpgrade{}, false, "ambiguous zero upgrade_id matches bound task target version", nil
-			}
-			crows, cerr := tx.QueryContext(ctx,
-				`SELECT `+agentUpgradeColumns+`
-				   FROM agent_upgrades a
-				  WHERE a.node_id = ?
-				    AND a.task_uid = ''
-				    AND a.db_instance_id = ''
-				    AND a.expected_sha256 = ''
-				    AND a.state = ?
-				    AND a.message LIKE ?
-				  ORDER BY a.id DESC`,
-				in.NodeID, UpgradeStateFailed, ManualCancelMessagePrefix+"%",
-			)
-			if cerr != nil {
-				return AgentUpgrade{}, false, "", fmt.Errorf("store: select manual-canceled legacy upgrades for node %d: %w", in.NodeID, cerr)
-			}
-			defer crows.Close()
-			var matched []AgentUpgrade
-			for crows.Next() {
-				u, serr := scanAgentUpgrade(crows.Scan)
-				if serr != nil {
-					return AgentUpgrade{}, false, "", fmt.Errorf("store: scan manual-canceled legacy upgrade: %w", serr)
-				}
-				if normalizeUpgradeVersionStore(u.TargetVersion) == gotVer {
-					matched = append(matched, u)
-				}
-			}
-			if rerr := crows.Err(); rerr != nil {
-				return AgentUpgrade{}, false, "", fmt.Errorf("store: iterate manual-canceled legacy upgrades: %w", rerr)
-			}
-			if len(matched) == 1 {
-				return matched[0], true, "", nil
-			}
-			if len(matched) > 1 {
-				return AgentUpgrade{}, false, "ambiguous manually-canceled legacy upgrade tasks for zero upgrade_id", nil
-			}
-			return AgentUpgrade{}, false, "", nil
-		}
-
-		if len(actives) > 1 {
-			return UpgradeTransitionResult{
-				Status:       UpgradeTransitionRejected,
-				RejectReason: "ambiguous active upgrade tasks for zero upgrade_id",
-			}, nil
-		}
-		if len(actives) == 1 {
-			if !isUnboundLegacy(actives[0]) {
-				// 当前存在强绑定活跃任务 B：仅在能唯一识别出另一版本的已手动释放旧兼容任务 A 时归属 A（留痕并 ACK），
-				// 绝不更新 B 或放宽强绑定。
-				if canceledLegacy, ok, reason, ferr := findUniqueManualCanceledLegacy(actives[0].TargetVersion); ferr != nil {
-					return UpgradeTransitionResult{}, ferr
-				} else if ok {
-					rec = canceledLegacy
-				} else {
-					rejectReason := "upgrade_id is required for bound upgrade task"
-					if reason != "" {
-						rejectReason = reason
-					}
-					return UpgradeTransitionResult{
-						Status:       UpgradeTransitionRejected,
-						RejectReason: rejectReason,
-					}, nil
-				}
-			} else {
-				if actives[0].TargetVersion != "" && strings.TrimSpace(in.Version) == "" {
-					return UpgradeTransitionResult{
-						Status:       UpgradeTransitionRejected,
-						Record:       actives[0],
-						RejectReason: "zero upgrade_id legacy result missing version",
-					}, nil
-				}
-				rec = actives[0]
-			}
-		} else {
-			latest, lerr := scanAgentUpgrade(tx.QueryRowContext(ctx,
-				`SELECT `+agentUpgradeColumns+`
-				   FROM agent_upgrades a
-				  WHERE a.node_id = ?
-				  ORDER BY a.id DESC
-				  LIMIT 1`,
-				in.NodeID,
-			).Scan)
-			if lerr == nil {
-				if isUnboundLegacy(latest) &&
-					(latest.TargetVersion == "" || (strings.TrimSpace(in.Version) != "" &&
-						normalizeUpgradeVersionStore(latest.TargetVersion) == normalizeUpgradeVersionStore(in.Version))) {
-					rec = latest
-				} else if canceledLegacy, ok, reason, ferr := findUniqueManualCanceledLegacy(latest.TargetVersion); ferr != nil {
-					return UpgradeTransitionResult{}, ferr
-				} else if ok {
-					rec = canceledLegacy
-				} else {
-					rejectReason := "upgrade_id is required when no matching legacy upgrade task exists"
-					if reason != "" {
-						rejectReason = reason
-					}
-					return UpgradeTransitionResult{
-						Status:       UpgradeTransitionRejected,
-						Record:       latest,
-						RejectReason: rejectReason,
-					}, nil
-				}
-			} else if errors.Is(lerr, sql.ErrNoRows) {
-				if !in.AllowLegacyNoID {
-					return UpgradeTransitionResult{
-						Status:       UpgradeTransitionRejected,
-						RejectReason: "upgrade_id is required when no active legacy upgrade task exists",
-					}, nil
-				}
-				now := Now()
-				var finishedAt int64
-				if in.Finished {
-					finishedAt = now
-				}
-				res, ierr := tx.ExecContext(ctx,
-					`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at, db_instance_id, generation)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-					in.NodeID, in.Version, in.TargetState, in.Message, now, finishedAt, in.CurrentDBInstID, in.Generation,
-				)
-				if ierr != nil {
-					return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade: %w", ierr)
-				}
-				id, ierr := res.LastInsertId()
-				if ierr != nil {
-					return UpgradeTransitionResult{}, fmt.Errorf("store: insert legacy agent upgrade id: %w", ierr)
-				}
-				if cerr := tx.Commit(); cerr != nil {
-					return UpgradeTransitionResult{}, fmt.Errorf("store: commit legacy agent upgrade: %w", cerr)
-				}
-				return UpgradeTransitionResult{
-					Status: UpgradeTransitionApplied,
-					Record: AgentUpgrade{
-						ID:            id,
-						NodeID:        in.NodeID,
-						TargetVersion: in.Version,
-						State:         in.TargetState,
-						Message:       in.Message,
-						StartedAt:     now,
-						FinishedAt:    finishedAt,
-						DBInstanceID:  in.CurrentDBInstID,
-						Generation:    in.Generation,
-					},
-				}, nil
-			} else {
-				return UpgradeTransitionResult{}, fmt.Errorf("store: select latest agent upgrade for node %d: %w", in.NodeID, lerr)
-			}
-		}
+		return UpgradeTransitionResult{
+			Status:       UpgradeTransitionNotFound,
+			RejectReason: reason,
+		}, nil
+	}
+	if err != nil {
+		return UpgradeTransitionResult{}, fmt.Errorf("store: select agent upgrade %d: %w", in.UpgradeID, err)
 	}
 
 	if rec.NodeID != in.NodeID {
@@ -885,86 +690,4 @@ func (s *Store) CancelAgentUpgrade(ctx context.Context, expectedDBInstanceID str
 	rec.Message = cleanReason
 	rec.FinishedAt = now
 	return rec, prevState, true, nil
-}
-
-// ListActiveUpgradesInStates 列出所有处于指定中间态的升级任务，供主控周期到期复核扫描（FR7-J）。
-func (s *Store) ListActiveUpgradesInStates(ctx context.Context, states []string) ([]AgentUpgrade, error) {
-	if len(states) == 0 {
-		return nil, nil
-	}
-	placeholders := make([]string, len(states))
-	args := make([]any, 0, len(states))
-	for i, st := range states {
-		placeholders[i] = "?"
-		args = append(args, st)
-	}
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT `+agentUpgradeColumns+`
-		   FROM agent_upgrades a
-		  WHERE a.state IN (`+strings.Join(placeholders, ",")+`)
-		  ORDER BY a.id ASC`,
-		args...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list active agent upgrades: %w", err)
-	}
-	defer rows.Close()
-	var out []AgentUpgrade
-	for rows.Next() {
-		u, err := scanAgentUpgrade(rows.Scan)
-		if err != nil {
-			return nil, fmt.Errorf("store: scan active agent upgrade: %w", err)
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
-}
-
-// ReapStaleAgentUpgradeTx 在单事务内按原任务 ID、任务 UID 与原中间态（仅限 pending/downloading/switching）
-// 条件收敛超时/失联任务为 failed 并释放节点级互斥槽，绝不误释放已推进到 connected/ready/installed 的任务（FR7-J）。
-func (s *Store) ReapStaleAgentUpgradeTx(
-	ctx context.Context,
-	expectedDBInstanceID string,
-	id int64,
-	expectedState string,
-	expectedTaskUID string,
-	message string,
-) (bool, error) {
-	switch expectedState {
-	case UpgradeStatePending, UpgradeStateDownloading, UpgradeStateSwitching:
-	default:
-		return false, nil
-	}
-	cleanMsg := logx.SanitizeError("", message, 512)
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return false, fmt.Errorf("store: begin reap stale agent upgrade %d: %w", id, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if expectedDBInstanceID != "" {
-		if err := verifyDBInstanceTx(ctx, tx, expectedDBInstanceID); err != nil {
-			return false, err
-		}
-	}
-	now := Now()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE agent_upgrades
-		    SET state = ?, message = ?, finished_at = ?
-		  WHERE id = ? AND state = ? AND task_uid = ?`,
-		UpgradeStateFailed, cleanMsg, now, id, expectedState, expectedTaskUID,
-	)
-	if err != nil {
-		return false, fmt.Errorf("store: reap stale agent upgrade %d: %w", id, err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("store: reap stale agent upgrade %d rows affected: %w", id, err)
-	}
-	if affected == 0 {
-		return false, nil
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("store: commit reap stale agent upgrade %d: %w", id, err)
-	}
-	return true, nil
 }

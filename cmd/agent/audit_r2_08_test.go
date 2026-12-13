@@ -47,7 +47,6 @@ func TestR208ConfirmLoopOldProcessCannotConfirmNewUpgrade(t *testing.T) {
 		},
 		20*time.Millisecond,
 		func(upgrade.State) { confirmedCalls.Add(1) },
-		nil,
 		slog.Default(),
 	)
 
@@ -100,7 +99,6 @@ func TestR208ConfirmLoopNewProcessWaitsFromReadyTimeAndConfirms(t *testing.T) {
 			confirmedID.Store(st.UpgradeID)
 			confirmedAt.Store(time.Now().UnixNano())
 		},
-		nil,
 		slog.Default(),
 	)
 

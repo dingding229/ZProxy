@@ -33,13 +33,12 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 	}
 
 	h := New(st, slog.Default())
+	defer h.Close()
 	sess := &session{
-		hub:              h,
-		nodeID:           node.ID,
-		hasUpgradeV2:     true,
-		hasUpgradeBindV1: true,
-		ctx:              ctx,
-		sendCh:           make(chan []byte, 8),
+		hub:    h,
+		nodeID: node.ID,
+		ctx:    ctx,
+		sendCh: make(chan []byte, 8),
 	}
 	send := func(res wire.UpgradeResult) {
 		raw, _ := json.Marshal(res)
@@ -140,79 +139,6 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 		}
 	default:
 		t.Fatalf("expected upgrade.result.ack for valid confirmed")
-	}
-}
-
-func TestFR5J1LegacyCompatibleUpgradeModeCompletesForOldAndV2Agents(t *testing.T) {
-	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "fr5-legacy.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	defer st.Close()
-
-	node, err := st.CreateNode(ctx, "node-legacy-015", "127.0.0.1", "hash-legacy-015")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := New(st, slog.Default())
-
-	// 1. 模拟旧版兼容派发（无 task_uid/db_instance_id/expected_sha256）+ 旧协议 Agent（!hasUpgradeV2，空 phase OK=true，UpgradeID=0）
-	rec1, err := st.CreateAgentUpgradeWithBindingForInstance(
-		ctx, "", node.ID, "0.0.16", store.UpgradeStateDownloading, "[legacy] 旧版兼容模式：upgrade dispatched",
-		"", "", "",
-	)
-	if err != nil {
-		t.Fatalf("create legacy upgrade 1: %v", err)
-	}
-	legacySess := &session{
-		hub:              h,
-		nodeID:           node.ID,
-		hasUpgradeV2:     false,
-		hasUpgradeBindV1: false,
-		ctx:              ctx,
-		sendCh:           make(chan []byte, 4),
-	}
-	raw1, _ := json.Marshal(wire.UpgradeResult{
-		UpgradeID: 0,
-		OK:        true,
-		Version:   "0.0.16",
-		Phase:     "",
-	})
-	legacySess.handleUpgradeResult(wire.Envelope{Type: wire.TypeUpgradeResult, Data: raw1})
-	got1, _ := st.GetAgentUpgradeByID(ctx, rec1.ID)
-	if got1.State != store.UpgradeStateSucceeded || got1.FinishedAt == 0 {
-		t.Fatalf("FR5-J 1: legacy empty-phase OK=true must reach succeeded, got %+v", got1)
-	}
-
-	// 2. 模拟旧版兼容派发 + 早期 upgrade.v2 Agent（无 upgrade.bind.v1，带数字 UpgradeID 和 v2 phase，无 TaskUID/DBInstanceID）
-	rec2, err := st.CreateAgentUpgradeWithBindingForInstance(
-		ctx, "", node.ID, "0.0.17", store.UpgradeStateDownloading, "[legacy] 旧版兼容模式：upgrade dispatched",
-		"", "", "",
-	)
-	if err != nil {
-		t.Fatalf("create legacy upgrade 2: %v", err)
-	}
-	v2OldSess := &session{
-		hub:              h,
-		nodeID:           node.ID,
-		hasUpgradeV2:     true,
-		hasUpgradeBindV1: false,
-		ctx:              ctx,
-		sendCh:           make(chan []byte, 4),
-	}
-	for _, phase := range []string{wire.UpgradePhaseInstalled, wire.UpgradePhaseConfirmed} {
-		raw, _ := json.Marshal(wire.UpgradeResult{
-			UpgradeID: rec2.ID,
-			OK:        true,
-			Version:   "0.0.17",
-			Phase:     phase,
-		})
-		v2OldSess.handleUpgradeResult(wire.Envelope{Type: wire.TypeUpgradeResult, Data: raw})
-	}
-	got2, _ := st.GetAgentUpgradeByID(ctx, rec2.ID)
-	if got2.State != store.UpgradeStateSucceeded || got2.FinishedAt == 0 {
-		t.Fatalf("FR5-J 1: old upgrade.v2 agent numeric-ID confirmed must reach succeeded, got %+v", got2)
 	}
 }
 

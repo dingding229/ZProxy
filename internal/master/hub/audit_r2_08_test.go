@@ -107,20 +107,4 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 	if got.State != store.UpgradeStateSucceeded || got.FinishedAt == 0 {
 		t.Fatalf("expected valid confirmed to succeed, got %+v", got)
 	}
-
-	// 6. 只有空 phase 走旧协议兼容
-	task2, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.3.0", store.UpgradeStateDownloading, "dispatched")
-	if err != nil {
-		t.Fatalf("create task2: %v", err)
-	}
-	sendRes(wire.UpgradeResult{
-		UpgradeID: 0,
-		OK:        true,
-		Version:   "v1.3.0",
-		Phase:     "",
-	})
-	got2, _ := st.GetAgentUpgradeByID(ctx, task2.ID)
-	if got2.State != store.UpgradeStateSucceeded {
-		t.Fatalf("expected empty phase legacy protocol to succeed, got state=%q", got2.State)
-	}
 }

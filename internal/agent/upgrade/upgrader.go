@@ -81,18 +81,7 @@ type Config struct {
 
 type Upgrader struct {
 	cfg  Config
-	opMu sync.Mutex // 互斥保护 Switchover 与 SelfHealBinary，避免并发替换磁盘二进制（R-07）
-}
-
-// TryLockForSelfHeal 尝试获取自愈互斥锁；若当前正在执行 Switchover 则返回 (nil, false)。
-func (u *Upgrader) TryLockForSelfHeal() (func(), bool) {
-	if u == nil {
-		return func() {}, true
-	}
-	if !u.opMu.TryLock() {
-		return nil, false
-	}
-	return u.opMu.Unlock, true
+	opMu sync.Mutex // 互斥保护并发 Switchover
 }
 
 func NewUpgrader(cfg Config) *Upgrader {
