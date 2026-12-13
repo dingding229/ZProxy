@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,10 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/pressly/goose/v3"
-
 	"zproxy/internal/wire"
-	"zproxy/migrations"
 )
 
 // TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds 验证 FA-D H1（旧代码必败）与 L6：
@@ -191,30 +186,17 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	}
 }
 
-// TestFXD_H3_And_M1_Migration00055And00056 验证：
-// TestFXD_M1_UsageBucketsNodeIDIndex 验证 M1：索引 idx_user_plan_usage_buckets_node_id 存在且 DELETE BY node_id 命中该索引。
+// TestFXD_M1_UsageBucketsNodeIDIndex 验证：
+// 索引 idx_user_plan_usage_buckets_node_id 存在且 DELETE BY node_id 命中该索引。
 func TestFXD_M1_UsageBucketsNodeIDIndex(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "mig_idx.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "fxd_m1.db"))
 	if err != nil {
-		t.Fatalf("open raw sqlite: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
+	defer st.Close()
 
-	sub, err := fs.Sub(migrations.SQLite, "sqlite")
-	if err != nil {
-		t.Fatalf("fs.Sub: %v", err)
-	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, db, sub, goose.WithAllowOutofOrder(true))
-	if err != nil {
-		t.Fatalf("goose provider: %v", err)
-	}
-	if _, err := p.Up(ctx); err != nil {
-		t.Fatalf("Up latest: %v", err)
-	}
-	rows, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN DELETE FROM user_plan_usage_buckets WHERE node_id = 1`)
+	rows, err := st.DB.QueryContext(ctx, `EXPLAIN QUERY PLAN DELETE FROM user_plan_usage_buckets WHERE node_id = 1`)
 	if err != nil {
 		t.Fatalf("explain delete buckets: %v", err)
 	}

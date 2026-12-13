@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -98,28 +97,10 @@ type spoolFile struct {
 	TransferID         string         `json:"transfer_id,omitempty"`          // 不可变交接 ID，接收方 checkpoint 原子保存以防重复接管（R2-02）
 	SupersedesGen      string         `json:"supersedes_gen,omitempty"`       // drain-handoff 取代的同世代 active-<gen>，防删 active 前崩溃导致重复接管
 	AdoptedTransferIDs []string       `json:"adopted_transfer_ids,omitempty"` // 已原子接管落盘的 handoff transfer ID 集合（R2-02）
-	AdoptedHashes      []string       `json:"adopted_hashes,omitempty"`       // 已接管落盘的源文件内容摘要（兼容无 transfer_id 的旧文件，R2-02）
+	AdoptedHashes      []string       `json:"adopted_hashes,omitempty"`       // 已接管落盘的源文件内容摘要（防止重复接管无 transfer_id 的死父 active 文件）
 	Batches            []trafficBatch `json:"batches,omitempty"`              // 队头内存窗口（<= maxQueued）
 	SpillFiles         []string       `json:"spill_files,omitempty"`          // N23：超出 maxQueued 时落盘的有序分段文件名列表（位于 spoolDir）
 	TailBatches        []trafficBatch `json:"tail_batches,omitempty"`         // N23：存在 spill_files 时的尾部缓冲窗口（严格晚于 spill_files）
-}
-
-// legacyPendingState 兼容旧版 0.0.15/0.0.16 的 traffic-pending.json 格式。
-type legacyPendingState struct {
-	Seq               uint64                 `json:"seq"`
-	Time              int64                  `json:"time"`
-	Items             []wire.TrafficItem     `json:"items"`
-	Forwards          []wire.ForwardTraffic  `json:"forwards,omitempty"`
-	ConnEvents        []wire.ConnEvent       `json:"conn_events,omitempty"`
-	ConnEventsDropped uint64                 `json:"conn_events_dropped,omitempty"`
-	Outbounds         []wire.OutboundTraffic `json:"outbounds,omitempty"`
-	RuleHits          []wire.RuleHit         `json:"rule_hits,omitempty"`
-	Buffered          *legacyPendingState    `json:"buffered,omitempty"`
-}
-
-func (p *legacyPendingState) hasData() bool {
-	return p != nil && (len(p.Items) > 0 || len(p.Forwards) > 0 || len(p.ConnEvents) > 0 ||
-		p.ConnEventsDropped > 0 || len(p.Outbounds) > 0 || len(p.RuleHits) > 0)
 }
 
 func hashBytesHex(b []byte) string {
@@ -164,42 +145,6 @@ func writeSpoolFileAtomic(path string, sf spoolFile) error {
 		return err
 	}
 	return nil
-}
-
-func readLegacyPendingFile(path string) (*legacyPendingState, error) {
-	st, _, err := readLegacyPendingFileWithHash(path)
-	return st, err
-}
-
-func readLegacyPendingFileWithHash(path string) (*legacyPendingState, string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, "", fmt.Errorf("traffic: read legacy pending: %w", err)
-	}
-	var st legacyPendingState
-	if err := json.Unmarshal(b, &st); err != nil {
-		return nil, "", &CorruptSpoolError{Path: path, Err: err}
-	}
-	return &st, hashBytesHex(b), nil
-}
-
-func readLegacyLastSeq(path string) (uint64, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("traffic: read legacy last_seq: %w", err)
-	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
-		return 0, nil
-	}
-	v, err := strconv.ParseUint(s, 10, 64)
-	if err != nil {
-		return 0, &CorruptSpoolError{Path: path, Err: err}
-	}
-	return v, nil
 }
 
 func lockFilePathForActive(activePath string) string {
@@ -421,38 +366,6 @@ func syncDir(dir string) error {
 		return fmt.Errorf("traffic: close dir %s: %w", filepath.Base(dir), cerr)
 	}
 	return nil
-}
-
-func writeLegacyLastSeq(path string, lastSeq uint64) error {
-	if path == "" || lastSeq == 0 {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("traffic: mkdir legacy last_seq dir: %w", err)
-	}
-	if err := safego.WriteFileAtomicSync(path, []byte(strconv.FormatUint(lastSeq, 10)+"\n"), 0o600); err != nil {
-		return err
-	}
-	return syncDir(dir)
-}
-
-func writeLegacyPending(path string, st legacyPendingState) error {
-	if path == "" {
-		return nil
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("traffic: mkdir legacy pending dir: %w", err)
-	}
-	b, err := json.Marshal(&st)
-	if err != nil {
-		return fmt.Errorf("traffic: marshal legacy pending: %w", err)
-	}
-	if err := safego.WriteFileAtomicSync(path, b, 0o600); err != nil {
-		return err
-	}
-	return syncDir(dir)
 }
 
 // acquireSpoolLock 以非阻塞独占 flock(LOCK_EX|LOCK_NB) 检测并接管 spool 世代锁。

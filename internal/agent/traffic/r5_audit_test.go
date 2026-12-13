@@ -163,10 +163,6 @@ func TestR5_01_AckWALReplayPreservesLastAckedSeqAcrossRestart(t *testing.T) {
 				releaseSpoolLock(r1.lockFile, "")
 				r1.lockFile = nil
 			}
-			if r1.dirOpLock != nil {
-				releaseSpoolLock(r1.dirOpLock, "")
-				r1.dirOpLock = nil
-			}
 			r1.mu.Unlock()
 			break
 		}
@@ -354,10 +350,6 @@ func TestR5_03_ExpiredSpillPruneCommitsCheckpointBeforeUnlinkAndGCsOrphans(t *te
 	if r1.lockFile != nil {
 		releaseSpoolLock(r1.lockFile, "")
 		r1.lockFile = nil
-	}
-	if r1.dirOpLock != nil {
-		releaseSpoolLock(r1.dirOpLock, "")
-		r1.dirOpLock = nil
 	}
 	r1.mu.Unlock()
 

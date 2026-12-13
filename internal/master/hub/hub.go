@@ -558,8 +558,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	sess := newSession(h, node.ID, node.Name, clientIP, node.ReportedIPv4, node.ReportedIPv6, conn, nowTime)
 	for _, capName := range hello.Capabilities {
 		switch capName {
-		case wire.CapTrafficV2:
-			sess.hasTrafficV2 = true
 		case wire.CapUpgradeV2:
 			sess.hasUpgradeV2 = true
 		case wire.CapUpgradeBindV1:
@@ -575,7 +573,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
+		Capabilities:         []string{wire.CapLogReport, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("enqueue welcome failed", "node_id", node.ID, "err", err)

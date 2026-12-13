@@ -291,11 +291,6 @@ func TestFAH03_CorruptOrMissingSpillSegmentHaltsWithoutSkippingAndResumesAfterRe
 		t.Fatalf("remove spill: %v", err)
 	}
 
-	// 缺段时降级导出必须失败（R4-H03）
-	if err := r.ExportLegacyForDowngrade(); err == nil {
-		t.Fatalf("R4-H03: ExportLegacyForDowngrade must fail when a spill segment is missing")
-	}
-
 	// 排空内存队头 2 批后遇到缺段：必须停止且不得越过缺段，清单保留，并输出 ERROR 诊断日志
 	var m simMaster
 	for i := 0; i < 10; i++ {
@@ -414,47 +409,6 @@ func TestR4_H10_SealDrainHandoffFailurePreservesNewSnapshot(t *testing.T) {
 	m.drain(t, r)
 	if m.up != 1500 || m.down != 2600 {
 		t.Fatalf("R4-H10 SealDrainHandoff lost new snapshot on error: got up=%d down=%d, want up=1500 down=2600", m.up, m.down)
-	}
-}
-
-// TestR4_M02_ExportLegacyRefusesLossyNetSnapshotsAndCrossHour 复现 R4-M02：
-// 存在网卡快照或跨 UTC 小时尾批时，ExportLegacyForDowngrade 必须拒绝有损导出并保留全部源文件。
-func TestR4_M02_ExportLegacyRefusesLossyNetSnapshotsAndCrossHour(t *testing.T) {
-	dir := t.TempDir()
-	pendingPath := filepath.Join(dir, "traffic-pending.json")
-	baseHour := time.Unix(1_760_000_000/3600*3600, 0)
-	now := baseHour
-
-	r, err := NewReporter(pendingPath, WithNow(func() time.Time { return now }))
-	if err != nil {
-		t.Fatalf("new reporter: %v", err)
-	}
-	defer r.Close()
-
-	// 1. 含 NetSnapshots → 必须拒绝导出
-	if _, err := r.CollectAndSaveAllWithNet(
-		[]stats.Item{{UserID: 1, InboundTag: "vless", Up: 100, Down: 200}},
-		nil, nil, 0, nil, nil,
-		[]wire.NetCounterSnapshot{{Time: now.Unix(), RxTotal: 1000, TxTotal: 2000}},
-		nil,
-	); err != nil {
-		t.Fatalf("collect net: %v", err)
-	}
-	if err := r.ExportLegacyForDowngrade(); err == nil {
-		t.Fatalf("R4-M02: ExportLegacyForDowngrade must refuse batches containing NetSnapshots")
-	}
-
-	// 2. 清空后写入跨 3 个 UTC 小时的批次 → 尾批跨小时必须拒绝导出
-	rep, _ := r.Pending(nil)
-	_ = r.Ack(rep.Seq)
-	for h := 0; h < 3; h++ {
-		now = baseHour.Add(time.Duration(h) * time.Hour)
-		if _, err := r.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "vless", Up: 10, Down: 20}}, nil); err != nil {
-			t.Fatalf("collect hour %d: %v", h, err)
-		}
-	}
-	if err := r.ExportLegacyForDowngrade(); err == nil {
-		t.Fatalf("R4-M02: ExportLegacyForDowngrade must refuse cross-hour buffered tail")
 	}
 }
 

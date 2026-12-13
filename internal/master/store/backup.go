@@ -817,8 +817,6 @@ func VerifyRestoredSchema(ctx context.Context, db *sql.DB) error {
 		{"user_sessions", `SELECT COUNT(*) FROM user_sessions`},
 		{"node_traffic_daily", `SELECT COUNT(*) FROM (SELECT node_id, day, rx, tx, unapportioned FROM node_traffic_daily LIMIT 1)`},
 		{"user_batch_requests", `SELECT COUNT(*) FROM (SELECT request_id, fingerprint, status, response_json, created_at, updated_at, expires_at FROM user_batch_requests LIMIT 1)`},
-		{"node_issued_user_scopes", `SELECT COUNT(*) FROM (SELECT node_id, inbound_tag, user_id, last_issued_at FROM node_issued_user_scopes LIMIT 1)`},
-		{"node_issued_rule_scopes", `SELECT COUNT(*) FROM (SELECT node_id, rule_id, last_issued_at FROM node_issued_rule_scopes LIMIT 1)`},
 		{"user_plan_usage_buckets", `SELECT COUNT(*) FROM (SELECT * FROM user_plan_usage_buckets LIMIT 1)`},
 	}
 	for _, chk := range readChecks {

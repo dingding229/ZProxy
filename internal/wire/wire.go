@@ -76,7 +76,6 @@ const (
 	CapIPList              = "ip.list.v1"               // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
 	CapPortGuard           = "port.guard.v1"            // 支持节点端口防护（PORTGUARD1）
 	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
-	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
 	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
 	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
 	CapUpgradeBindV1       = "upgrade.bind.v1"          // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
@@ -521,10 +520,10 @@ type TrafficReport struct {
 	// 以下为出站与分流（E2）。
 	Outbounds []OutboundTraffic `json:"outbounds,omitempty"`
 	RuleHits  []RuleHit         `json:"rule_hits,omitempty"`
-	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16，旧主控忽略）。
+	// NetSnapshots 是离线/周期内采集的网卡累计计数器分时快照（M16）。
 	NetSnapshots []NetCounterSnapshot `json:"net_snapshots,omitempty"`
-	// OnlineSnapshot 标识本报文是否携带显式在线用户快照（N13）。
-	// 新 Agent（CapTrafficV2）在可靠计费帧不置此位，仅在独立在线快照帧置 true；旧 Agent 省略此字段并维持旧行为。
+	// OnlineSnapshot 标识本报文是否携带显式在线用户快照（N13）：
+	// 可靠计费帧不置此位，仅独立在线快照帧置 true。
 	OnlineSnapshot bool `json:"online_snapshot,omitempty"`
 }
 
@@ -540,7 +539,7 @@ type TrafficItem struct {
 	InboundTag string `json:"inbound_tag"`
 	Up         uint64 `json:"up"`   // 客户端→服务端 byte
 	Down       uint64 `json:"down"` // 服务端→客户端 byte
-	// 本报告区间内按 1 秒采样得到的最大速率（TD 流量明细「网速峰值」），byte/s；旧 Agent 为 0。
+	// 本报告区间内按 1 秒采样得到的最大速率（TD 流量明细「网速峰值」），byte/s。
 	PeakUpBps   uint64 `json:"peak_up_bps,omitempty"`
 	PeakDownBps uint64 `json:"peak_down_bps,omitempty"`
 }

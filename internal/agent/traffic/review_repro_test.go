@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -127,43 +125,6 @@ func TestReview_R03_CoalesceBypassedAboveMaxBatchItems(t *testing.T) {
 	}
 }
 
-// 复现 R-04：运行期 adoptHandoffsLocked 接管旧版 traffic-pending.json 时忽略原 st.Seq，
-// 若主控已入账 st.Seq 但旧父未收到 ACK，子进程分配新 Seq 会导致双倍计费。
-func TestReview_R04_AdoptLegacyPendingInRuntimeDoubleBills(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "traffic-pending.json")
-	now := time.Unix(1_700_000_100, 0)
-
-	rep, err := traffic.NewReporter(legacyPath, traffic.WithNow(func() time.Time { return now }))
-	if err != nil {
-		t.Fatalf("new reporter: %v", err)
-	}
-	defer rep.Close()
-
-	// 模拟旧版 0.0.16 父进程在子进程启动后落盘了一个带原 Seq=1700000000000 的未确认 pending
-	const oldSeq uint64 = 1_700_000_000_000
-	legacy := map[string]any{
-		"seq":   oldSeq,
-		"time":  1_700_000_000,
-		"items": []wire.TrafficItem{{UserID: 7, InboundTag: "inb-1", Up: 500, Down: 1000}},
-	}
-	raw, _ := json.Marshal(legacy)
-	if err := os.WriteFile(legacyPath, raw, 0o600); err != nil {
-		t.Fatalf("write legacy pending: %v", err)
-	}
-
-	if _, err := rep.AdoptHandoffs(); err != nil {
-		t.Fatalf("adopt handoffs: %v", err)
-	}
-	b, ok := rep.Pending(nil)
-	if !ok {
-		t.Fatalf("expected adopted batch")
-	}
-	if b.Seq != oldSeq {
-		t.Fatalf("adopted legacy pending changed seq from %d to %d -> master will double-bill!", oldSeq, b.Seq)
-	}
-}
-
 // 复现 R-05：死父遗留的 active-*.json（较老 Seq）被子进程运行期接管后不得破坏 Seq 单调性，
 // 且当队头已在途（Pending 已调用）时绝不得插到 batches[0] 之前破坏 ACK 匹配。
 func TestReview_R05_AdoptOutOfOrderSeqGetsDroppedByMaster(t *testing.T) {
@@ -255,57 +216,6 @@ func TestReview_R05_AdoptOutOfOrderSeqGetsDroppedByMaster(t *testing.T) {
 	}
 	if seenUsers != 3 {
 		t.Fatalf("expected all 3 users delivered in monotonic seq order, got %d", seenUsers)
-	}
-}
-
-// 复现 R-06：降级回旧版 Agent 时，traffic-last-seq 与旧版 traffic-pending.json 均同步导出。
-func TestReview_R06_DowngradeSyncsLastSeqAndExportsLegacyPending(t *testing.T) {
-	dir := t.TempDir()
-	legacyPath := filepath.Join(dir, "traffic-pending.json")
-	lastSeqPath := filepath.Join(dir, "traffic-last-seq")
-	now := time.Unix(1_700_000_000, 0)
-
-	rep, err := traffic.NewReporter(legacyPath, traffic.WithNow(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rep.Close()
-
-	r1, err := rep.CollectAndSave([]stats.Item{{UserID: 1, InboundTag: "s1", Up: 100, Down: 200}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(30 * time.Second)
-	if _, err := rep.CollectAndSave([]stats.Item{{UserID: 2, InboundTag: "s1", Up: 300, Down: 400}}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := rep.ExportLegacyForDowngrade(); err != nil {
-		t.Fatalf("export legacy for downgrade: %v", err)
-	}
-
-	bSeq, err := os.ReadFile(lastSeqPath)
-	if err != nil {
-		t.Fatalf("traffic-last-seq missing after downgrade export: %v", err)
-	}
-	gotSeq, err := strconv.ParseUint(strings.TrimSpace(string(bSeq)), 10, 64)
-	if err != nil || gotSeq <= r1.Seq {
-		t.Fatalf("unexpected traffic-last-seq: got=%d err=%v (r1=%d)", gotSeq, err, r1.Seq)
-	}
-
-	bPend, err := os.ReadFile(legacyPath)
-	if err != nil {
-		t.Fatalf("traffic-pending.json missing after downgrade export: %v", err)
-	}
-	var exported map[string]any
-	if err := json.Unmarshal(bPend, &exported); err != nil {
-		t.Fatalf("parse exported legacy pending: %v", err)
-	}
-	if uint64(exported["seq"].(float64)) != r1.Seq {
-		t.Fatalf("exported head seq mismatch: got=%v want=%d", exported["seq"], r1.Seq)
-	}
-	if exported["buffered"] == nil {
-		t.Fatalf("expected buffered field populated with second batch")
 	}
 }
 

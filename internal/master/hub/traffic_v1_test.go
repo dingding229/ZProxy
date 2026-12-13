@@ -55,13 +55,12 @@ func TestH05_OversizedTrafficReportRejectedWithoutAck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 新 Agent（CapTrafficV2）：拒收并返回 traffic.nack，绝不发 traffic.ack，绝不入账前缀
-	sessV2 := newSession(h, node.ID, node.Name, "127.0.0.1", "", "", nil, time.Now())
-	sessV2.hasTrafficV2 = true
-	sessV2.handleTrafficReport(env)
+	// 拒收超限批次并返回 traffic.nack，绝不发 traffic.ack，绝不入账前缀
+	sess := newSession(h, node.ID, node.Name, "127.0.0.1", "", "", nil, time.Now())
+	sess.handleTrafficReport(env)
 
 	select {
-	case msg := <-sessV2.sendCh:
+	case msg := <-sess.sendCh:
 		outEnv, err := wire.Decode(msg)
 		if err != nil {
 			t.Fatalf("decode reply: %v", err)
@@ -86,31 +85,6 @@ func TestH05_OversizedTrafficReportRejectedWithoutAck(t *testing.T) {
 	}
 	if lastSeq != 0 {
 		t.Fatalf("oversized report must not advance last_traffic_seq, got %d", lastSeq)
-	}
-
-	// 2. 旧 Agent（无 CapTrafficV2）：拒收并返回 error(traffic_batch_too_large)，绝不发 traffic.ack
-	sessOld := newSession(h, node.ID, node.Name, "127.0.0.1", "", "", nil, time.Now())
-	sessOld.hasTrafficV2 = false
-	sessOld.handleTrafficReport(env)
-
-	select {
-	case msg := <-sessOld.sendCh:
-		outEnv, err := wire.Decode(msg)
-		if err != nil {
-			t.Fatalf("decode reply: %v", err)
-		}
-		if outEnv.Type != wire.TypeError {
-			t.Fatalf("expected error for legacy oversized report, got %s", outEnv.Type)
-		}
-		werr, err := wire.DecodeData[wire.Error](outEnv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if werr.Code != "traffic_batch_too_large" {
-			t.Fatalf("unexpected error code: %+v", werr)
-		}
-	case <-time.After(time.Second):
-		t.Fatalf("expected error reply for legacy agent")
 	}
 }
 

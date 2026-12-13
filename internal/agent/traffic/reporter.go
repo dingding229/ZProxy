@@ -124,8 +124,7 @@ func WithLogger(log *slog.Logger) Option {
 const maxAdoptedHashHistory = 64
 
 type Reporter struct {
-	legacyPath      string // 兼容旧版 traffic-pending.json 路径（空表示纯内存模式）
-	spoolDir        string // 每代独立 spool 目录：<dataDir>/traffic-spool
+	spoolDir        string // 每代独立 spool 目录：<dataDir>/traffic-spool（空表示纯内存模式）
 	genID           string
 	pid             int // 仅用于日志与诊断，不用于进程存活判定
 	now             func() time.Time
@@ -140,8 +139,6 @@ type Reporter struct {
 
 	mu                 sync.Mutex
 	lockFile           *os.File       // 当前世代独占 flock(LOCK_EX|LOCK_NB) 句柄，持有至 Close/退出
-	dirOpLock          *os.File       // R4-M03：spool 目录共享锁（LOCK_SH），与离线 --export-legacy-pending（LOCK_EX）互斥
-	skipDirOpLock      bool           // 调用方已持目录排他锁（如离线导出）时跳过共享锁申请
 	batches            []trafficBatch // FIFO 队头内存窗口：严格按 Seq 递增；batches[0] 在途期间（headSent=true）不可变且不被前置插入
 	spillFiles         []string       // N23：超出 maxQueued 时落盘的有序分段文件名列表（位于 spoolDir）
 	tailBatches        []trafficBatch // N23：存在 spillFiles 时的尾部内存缓冲窗口（严格晚于 spillFiles）
@@ -177,17 +174,6 @@ func NewReporter(pendingPath string, opts ...Option) (*Reporter, error) {
 	return r, nil
 }
 
-// NewReporterForOfflineExport 仅供已持有 AcquireSpoolDirOpLock 排他锁的离线导出命令使用（R4-M03）。
-func NewReporterForOfflineExport(pendingPath string, opts ...Option) (*Reporter, error) {
-	r := newReporterSkeleton(pendingPath, opts...)
-	r.skipDirOpLock = true
-	if err := r.loadInitialLocked(); err != nil {
-		_ = r.Close()
-		return nil, err
-	}
-	return r, nil
-}
-
 // HasPending 返回当前是否存在尚未被主控 ACK 的在途或排队流量批次（含磁盘溢出分段）。
 func (r *Reporter) HasPending() bool {
 	if r == nil {
@@ -215,7 +201,6 @@ func NewDegradedReporter(pendingPath string, initErr error, opts ...Option) *Rep
 
 func newReporterSkeleton(pendingPath string, opts ...Option) *Reporter {
 	r := &Reporter{
-		legacyPath:      pendingPath,
 		now:             time.Now,
 		pid:             os.Getpid(),
 		limits:          DefaultBatchLimits(),
@@ -258,102 +243,20 @@ func (r *Reporter) ActiveLockPath() string {
 	return lockFilePathForActive(r.ActiveFilePath())
 }
 
-func (r *Reporter) legacyLastSeqPath() string {
-	if r.legacyPath == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(r.legacyPath), "traffic-last-seq")
-}
-
-// Close 同步水位到旧版 traffic-last-seq 并释放当前世代持有的 flock 锁句柄（不删除 active 文件，FA-H-08 返回写盘错误）。
+// Close 释放当前世代持有的 flock 锁句柄（不删除 active 文件）。
 func (r *Reporter) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var writeErr error
-	if r.lastSeq > 0 && r.legacyLastSeqPath() != "" {
-		if err := writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq); err != nil {
-			writeErr = err
-			if r.log != nil {
-				r.log.Warn("sync legacy traffic-last-seq failed on close",
-					"path", r.legacyLastSeqPath(), "last_seq", r.lastSeq, "err", err)
-			}
-		}
-	}
 	if r.lockFile != nil {
 		releaseSpoolLock(r.lockFile, "")
 		r.lockFile = nil
 	}
-	if r.dirOpLock != nil {
-		releaseSpoolLock(r.dirOpLock, "")
-		r.dirOpLock = nil
-	}
-	return writeErr
-}
-
-func spoolDirOpLockPath(spoolDir string) string {
-	if spoolDir == "" {
-		return ""
-	}
-	return filepath.Join(spoolDir, ".spool-op.lock")
-}
-
-// AcquireSpoolDirOpLock 获取 spool 目录级排他锁（LOCK_EX|LOCK_NB），供离线 --export-legacy-pending
-// 覆盖检查→导出→验读→清理全过程，防止并发启动 Agent（R4-M03）。
-func AcquireSpoolDirOpLock(pendingPath string) (*os.File, error) {
-	if pendingPath == "" {
-		return nil, nil
-	}
-	spoolDir := filepath.Join(filepath.Dir(pendingPath), "traffic-spool")
-	lockPath := spoolDirOpLockPath(spoolDir)
-	f, acquired, err := acquireSpoolLock(lockPath)
-	if err != nil {
-		return nil, err
-	}
-	if !acquired {
-		return nil, fmt.Errorf("traffic: spool directory is currently locked by a running zproxy-agent or another offline operation")
-	}
-	return f, nil
-}
-
-// ReleaseSpoolDirOpLock 释放目录级排他锁（不删除锁文件以避免 inode 竞争）。
-func ReleaseSpoolDirOpLock(f *os.File) {
-	releaseSpoolLock(f, "")
-}
-
-func acquireSharedSpoolOpLock(lockPath string) (*os.File, bool, error) {
-	if lockPath == "" {
-		return nil, false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, false, fmt.Errorf("traffic: mkdir spool op lock dir: %w", err)
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, false, fmt.Errorf("traffic: open spool op lock: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("traffic: shared flock spool op lock: %w", err)
-	}
-	return f, true, nil
+	return nil
 }
 
 func (r *Reporter) ensureOwnLockLocked() error {
 	if r.spoolDir == "" {
 		return nil
-	}
-	if r.dirOpLock == nil && !r.skipDirOpLock {
-		df, acquired, err := acquireSharedSpoolOpLock(spoolDirOpLockPath(r.spoolDir))
-		if err != nil {
-			return err
-		}
-		if !acquired {
-			return fmt.Errorf("traffic: spool directory is locked by an exclusive offline export/maintenance operation")
-		}
-		r.dirOpLock = df
 	}
 	if r.lockFile != nil {
 		return nil
@@ -404,21 +307,20 @@ func (r *Reporter) LastSeq() uint64 {
 	return r.lastSeq
 }
 
-// SpoolInspection 描述 --inspect-spool 纯只读巡检结果（R4-M03：绝不写盘、不改名、不删除任何文件）。
+// SpoolInspection 描述 --inspect-spool 纯只读巡检结果（绝不写盘、不改名、不删除任何文件）。
 type SpoolInspection struct {
-	SpoolDir            string
-	ActiveFiles         int
-	HandoffFiles        int
-	SpillSegments       int
-	LegacyPendingExists bool
-	InMemoryBatches     int
-	SpillBatches        int
-	TotalBatches        int
-	LastSeq             uint64
-	LiveLockHolder      string
+	SpoolDir        string
+	ActiveFiles     int
+	HandoffFiles    int
+	SpillSegments   int
+	InMemoryBatches int
+	SpillBatches    int
+	TotalBatches    int
+	LastSeq         uint64
+	LiveLockHolder  string
 }
 
-// InspectSpoolReadOnly 纯只读汇总 traffic-spool 与旧版 traffic-pending.json 状态（R4-M03）。
+// InspectSpoolReadOnly 纯只读汇总 traffic-spool 状态。
 // 不调用 NewReporter、不创建锁文件、不写 checkpoint、不删除或接管任何文件。
 func InspectSpoolReadOnly(pendingPath string) (SpoolInspection, error) {
 	if pendingPath == "" {
@@ -426,24 +328,6 @@ func InspectSpoolReadOnly(pendingPath string) (SpoolInspection, error) {
 	}
 	spoolDir := filepath.Join(filepath.Dir(pendingPath), "traffic-spool")
 	out := SpoolInspection{SpoolDir: spoolDir}
-
-	if seq, err := readLegacyLastSeq(filepath.Join(filepath.Dir(pendingPath), "traffic-last-seq")); err == nil && seq > out.LastSeq {
-		out.LastSeq = seq
-	}
-	if st, err := readLegacyPendingFile(pendingPath); err == nil {
-		out.LegacyPendingExists = true
-		if st.Seq > out.LastSeq {
-			out.LastSeq = st.Seq
-		}
-		if st.hasData() {
-			out.InMemoryBatches++
-		}
-		if st.Buffered != nil && st.Buffered.hasData() {
-			out.InMemoryBatches++
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return out, err
-	}
 
 	entries, err := os.ReadDir(spoolDir)
 	if err != nil {
@@ -526,39 +410,6 @@ func InspectSpoolReadOnly(pendingPath string) (SpoolInspection, error) {
 	}
 	out.TotalBatches = out.InMemoryBatches + out.SpillBatches
 	return out, nil
-}
-
-// CheckLiveSpoolLock 检查 spoolDir 中是否存在被存活 Agent 进程持有的 active-*.lock（N15 离线导出前防并发破坏）。
-func CheckLiveSpoolLock(pendingPath string) (string, error) {
-	if pendingPath == "" {
-		return "", nil
-	}
-	spoolDir := filepath.Join(filepath.Dir(pendingPath), "traffic-spool")
-	entries, err := os.ReadDir(spoolDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		return "", fmt.Errorf("traffic: scan spool dir: %w", err)
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if strings.HasPrefix(name, "active-") && strings.HasSuffix(name, ".lock") {
-			full := filepath.Join(spoolDir, name)
-			lk, acquired, err := acquireSpoolLock(full)
-			if err != nil {
-				return "", err
-			}
-			if !acquired {
-				return name, nil
-			}
-			releaseSpoolLock(lk, "")
-		}
-	}
-	return "", nil
 }
 
 // WALStats 返回当前 WAL 增量日志的写入次数、字节数与累计 checkpoint 压缩次数（R-09 可观测性）。
@@ -804,15 +655,7 @@ func (r *Reporter) loadInitialLocked() error {
 	var toRemove []string
 	var adopted bool
 
-	// 1. 读取旧版 traffic-last-seq（若存在；不再删除它，持续同步维护以兼容降级 R-06）
-	if seq, err := readLegacyLastSeq(r.legacyLastSeqPath()); err != nil {
-		return err
-	} else if seq > r.lastSeq {
-		r.lastSeq = seq
-		adopted = true
-	}
-
-	// 2. 扫描 spoolDir 中已退出的旧世代 active-*.json/.wal 以及所有 handoff-*.json
+	// 扫描 spoolDir 中已退出的旧世代 active-*.json/.wal 以及所有 handoff-*.json
 	entries, err := os.ReadDir(r.spoolDir)
 	if err != nil {
 		return fmt.Errorf("traffic: read spool dir: %w", err)
@@ -935,20 +778,6 @@ func (r *Reporter) loadInitialLocked() error {
 		}
 		toRemove = append(toRemove, d.path)
 		adopted = true
-	}
-
-	// 3. 兼容旧版 traffic-pending.json（若存在）
-	if r.legacyPath != "" {
-		if st, hash, err := readLegacyPendingFileWithHash(r.legacyPath); err == nil {
-			if !r.hasAdoptedHashLocked(hash) {
-				r.adoptLegacyPendingLocked(st)
-				r.recordAdoptedHashLocked(hash)
-			}
-			toRemove = append(toRemove, r.legacyPath)
-			adopted = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 	}
 
 	if adopted {
@@ -1164,47 +993,7 @@ func (r *Reporter) adoptSpoolFileLocked(sf spoolFile, prependPre bool) {
 	}
 }
 
-// adoptLegacyPendingLocked 兼容旧版 0.0.15/0.0.16 的 traffic-pending.json：
-// 保留主批次原 st.Seq（防止旧父已入账未收 ACK 时重复计费，R-04），仅对未发送的 st.Buffered 分配新 Seq。
-func (r *Reporter) adoptLegacyPendingLocked(st *legacyPendingState) {
-	if st == nil {
-		return
-	}
-	if st.hasData() {
-		r.adoptSpoolFileLocked(spoolFile{
-			Version: spoolSchemaVersion,
-			LastSeq: st.Seq,
-			Unsent:  false,
-			Batches: []trafficBatch{{
-				Seq:               st.Seq,
-				Time:              st.Time,
-				Items:             st.Items,
-				Forwards:          st.Forwards,
-				ConnEvents:        st.ConnEvents,
-				ConnEventsDropped: st.ConnEventsDropped,
-				Outbounds:         st.Outbounds,
-				RuleHits:          st.RuleHits,
-			}},
-		}, false)
-	}
-	if st.Buffered != nil && st.Buffered.hasData() {
-		r.adoptSpoolFileLocked(spoolFile{
-			Version: spoolSchemaVersion,
-			Unsent:  true,
-			Batches: []trafficBatch{{
-				Time:              st.Buffered.Time,
-				Items:             st.Buffered.Items,
-				Forwards:          st.Buffered.Forwards,
-				ConnEvents:        st.Buffered.ConnEvents,
-				ConnEventsDropped: st.Buffered.ConnEventsDropped,
-				Outbounds:         st.Buffered.Outbounds,
-				RuleHits:          st.Buffered.RuleHits,
-			}},
-		}, false)
-	}
-}
-
-// AdoptHandoffs 扫描并接管其他世代写入的 handoff-*.json、遗留 active-*.json/.wal 以及旧版 traffic-pending.json（H07/R-04/R-05）。
+// AdoptHandoffs 扫描并接管其他世代写入的 handoff-*.json 以及遗留 active-*.json/.wal（H07/R-05）。
 func (r *Reporter) AdoptHandoffs() (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1293,14 +1082,8 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 			}
 		}
 	}
-	hasLegacy := false
-	if r.legacyPath != "" {
-		if _, err := os.Stat(r.legacyPath); err == nil {
-			hasLegacy = true
-		}
-	}
 	// N23 快路径：确认不存在任何可接管源时立即返回，绝不在热路径深拷贝整条内存队列。
-	if len(candidateHandoffs) == 0 && len(otherActiveSet) == 0 && !hasLegacy {
+	if len(candidateHandoffs) == 0 && len(otherActiveSet) == 0 {
 		return 0, nil
 	}
 
@@ -1403,19 +1186,6 @@ func (r *Reporter) adoptHandoffsLocked() (int, error) {
 		}
 		toRemove = append(toRemove, full, walFilePathForActive(full))
 		adoptedFiles++
-	}
-
-	// R-04：兼容旧版 0.0.15/0.0.16 父进程排空后写入的 traffic-pending.json，复用 adoptLegacyPendingLocked 保留原 st.Seq。
-	if r.legacyPath != "" {
-		if st, hash, err := readLegacyPendingFileWithHash(r.legacyPath); err == nil {
-			ensureSnap()
-			if !r.hasAdoptedHashLocked(hash) {
-				r.adoptLegacyPendingLocked(st)
-				r.recordAdoptedHashLocked(hash)
-			}
-			toRemove = append(toRemove, r.legacyPath)
-			adoptedFiles++
-		}
 	}
 
 	if adoptedFiles > 0 {
@@ -1594,180 +1364,6 @@ func (r *Reporter) FlushToDiskAllWithNet(
 	return r.enqueueAndSaveLocked(r.now(), snap, forwards, connEvents, dropped, outbounds, ruleHits, netSnaps)
 }
 
-// ExportLegacyForDowngrade 在降级回旧版 Agent（0.0.15/0.0.16/0.0.18）前将未确认流量（含溢出分段）与水位无损写回旧版格式（R-06 / N15 / R4-H03 / R4-M02）：
-// - 缺段或读段失败立即返回错误、保留全部原件（R4-H03）；
-// - 导出前做无损与尺寸检查：含网卡快照（旧格式无该字段）、尾批跨 UTC 小时或任一部分超出旧版 4096 条/1 MiB 帧限时拒绝导出并保留全部原件（R4-M02）。
-func (r *Reporter) ExportLegacyForDowngrade() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.legacyPath == "" {
-		return nil
-	}
-	all := make([]trafficBatch, 0, len(r.batches)+len(r.tailBatches))
-	all = append(all, r.batches...)
-	for _, fn := range r.spillFiles {
-		sf, err := readSpoolFile(filepath.Join(r.spoolDir, fn))
-		if err != nil {
-			return fmt.Errorf("traffic: export legacy failed reading spill segment %s (gen=%s, last_seq=%d): %w", fn, r.genID, r.lastSeq, err)
-		}
-		all = append(all, sf.Batches...)
-	}
-	all = append(all, r.tailBatches...)
-
-	if len(all) == 0 {
-		if r.legacyLastSeqPath() != "" && r.lastSeq > 0 {
-			return writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq)
-		}
-		return nil
-	}
-
-	// R4-M02 无损性校验：旧版 traffic-pending.json 不支持 net_snapshots，且 Buffered 仅支持单一时间戳（不可跨 UTC 小时合并）
-	for i, b := range all {
-		if len(b.NetSnapshots) > 0 {
-			return fmt.Errorf("traffic: refusing lossy legacy export: batch %d (seq=%d) contains %d net_snapshots unsupported by legacy format", i, b.Seq, len(b.NetSnapshots))
-		}
-	}
-	if len(all) > 2 {
-		tailHour := all[1].Time / 3600
-		for _, b := range all[2:] {
-			if b.Time/3600 != tailHour {
-				return fmt.Errorf("traffic: refusing lossy legacy export: buffered tail spans multiple UTC hours (%d vs %d)", tailHour, b.Time/3600)
-			}
-		}
-	}
-
-	head := all[0]
-	st := legacyPendingState{
-		Seq:               head.Seq,
-		Time:              head.Time,
-		Items:             append([]wire.TrafficItem(nil), head.Items...),
-		Forwards:          append([]wire.ForwardTraffic(nil), head.Forwards...),
-		ConnEvents:        append([]wire.ConnEvent(nil), head.ConnEvents...),
-		ConnEventsDropped: head.ConnEventsDropped,
-		Outbounds:         append([]wire.OutboundTraffic(nil), head.Outbounds...),
-		RuleHits:          append([]wire.RuleHit(nil), head.RuleHits...),
-	}
-	if len(all) > 1 {
-		var (
-			bufTime    int64
-			bufItems   []wire.TrafficItem
-			bufFwds    []wire.ForwardTraffic
-			bufEvs     []wire.ConnEvent
-			bufDropped uint64
-			bufOuts    []wire.OutboundTraffic
-			bufHits    []wire.RuleHit
-		)
-		for _, b := range all[1:] {
-			if b.Time > bufTime {
-				bufTime = b.Time
-			}
-			bufItems = mergeWireItemsNoDrop(bufItems, b.Items)
-			bufFwds = aggregateForwardsNoDrop(bufFwds, b.Forwards)
-			bufEvs, bufDropped = mergeConnEventsBounded(bufEvs, b.ConnEvents, bufDropped+b.ConnEventsDropped, r.limits.MaxConnEvents)
-			bufOuts = aggregateOutboundsNoDrop(bufOuts, b.Outbounds)
-			bufHits = aggregateRuleHitsNoDrop(bufHits, b.RuleHits)
-		}
-		st.Buffered = &legacyPendingState{
-			Time:              bufTime,
-			Items:             bufItems,
-			Forwards:          bufFwds,
-			ConnEvents:        bufEvs,
-			ConnEventsDropped: bufDropped,
-			Outbounds:         bufOuts,
-			RuleHits:          bufHits,
-		}
-	}
-
-	// R4-M02 尺寸校验：确保导出的 head 与 Buffered 均不超过主控 4096 条及 WS 1 MiB Envelope 硬上限
-	const legacyMaxArrayItems = 4096
-	checkLegacyPart := func(name string, p *legacyPendingState) error {
-		if p == nil {
-			return nil
-		}
-		if len(p.Items) > legacyMaxArrayItems || len(p.Forwards) > legacyMaxArrayItems ||
-			len(p.Outbounds) > legacyMaxArrayItems || len(p.RuleHits) > legacyMaxArrayItems {
-			return fmt.Errorf("traffic: refusing legacy export: %s exceeds 4096-entry limit (items=%d forwards=%d outbounds=%d rule_hits=%d)",
-				name, len(p.Items), len(p.Forwards), len(p.Outbounds), len(p.RuleHits))
-		}
-		b := trafficBatch{
-			Seq:               p.Seq,
-			Time:              p.Time,
-			Items:             p.Items,
-			Forwards:          p.Forwards,
-			ConnEvents:        p.ConnEvents,
-			ConnEventsDropped: p.ConnEventsDropped,
-			Outbounds:         p.Outbounds,
-			RuleHits:          p.RuleHits,
-		}
-		if sz := encodedBatchSize(&b); sz > MaxEnvelopeBudgetBytes {
-			return fmt.Errorf("traffic: refusing legacy export: %s encoded envelope %d bytes exceeds budget %d", name, sz, MaxEnvelopeBudgetBytes)
-		}
-		return nil
-	}
-	if err := checkLegacyPart("head", &st); err != nil {
-		return err
-	}
-	if err := checkLegacyPart("buffered", st.Buffered); err != nil {
-		return err
-	}
-
-	if r.legacyLastSeqPath() != "" && r.lastSeq > 0 {
-		if err := writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq); err != nil {
-			return err
-		}
-	}
-	if err := writeLegacyPending(r.legacyPath, st); err != nil {
-		return err
-	}
-	// R4-M03：回读校验导出文件合法，验证通过前绝不清理源文件
-	if _, err := readLegacyPendingFile(r.legacyPath); err != nil {
-		return fmt.Errorf("traffic: verify exported legacy pending failed: %w", err)
-	}
-	return nil
-}
-
-// CleanSpoolAfterLegacyExport 在离线 --export-legacy-pending 成功导出并验证旧版文件后，
-// 逐项删除本代 active/wal/spill 文件并核对删除错误与目录同步（N15 / R4-M03）。
-func (r *Reporter) CleanSpoolAfterLegacyExport() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.spoolDir == "" {
-		return nil
-	}
-	removeChecked := func(p string) error {
-		if p == "" {
-			return nil
-		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("traffic: remove %s after legacy export: %w", filepath.Base(p), err)
-		}
-		return nil
-	}
-	for _, fn := range r.spillFiles {
-		if err := removeChecked(filepath.Join(r.spoolDir, fn)); err != nil {
-			return err
-		}
-	}
-	if err := removeChecked(r.ActiveFilePath()); err != nil {
-		return err
-	}
-	if err := removeChecked(r.ActiveWALPath()); err != nil {
-		return err
-	}
-	r.batches = nil
-	r.spillFiles = nil
-	r.tailBatches = nil
-	r.headSent = false
-	r.headNackCount = 0
-	releaseSpoolLock(r.lockFile, r.ActiveLockPath())
-	r.lockFile = nil
-	if r.dirOpLock != nil {
-		releaseSpoolLock(r.dirOpLock, "")
-		r.dirOpLock = nil
-	}
-	return syncDir(r.spoolDir)
-}
-
 // SealPreSwitchover 在平滑升级启动子进程前封账当前未确认队列为 handoff-<gen>-pre.json（H07 / N04）。
 // 保留队头在途批次的原始 Seq，保证子进程先发旧在途批次且不重复计费。
 func (r *Reporter) SealPreSwitchover() (string, error) {
@@ -1877,12 +1473,6 @@ func (r *Reporter) SealDrainHandoff(
 		}
 	}
 
-	if r.lastSeq > 0 && r.legacyLastSeqPath() != "" {
-		if err := writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq); err != nil {
-			preserveDrainOnErr()
-			return "", err
-		}
-	}
 	if r.spoolDir == "" {
 		return "", nil
 	}
@@ -1958,10 +1548,6 @@ func (r *Reporter) SealDrainHandoff(
 	_ = os.Remove(r.ActiveWALPath())
 	releaseSpoolLock(r.lockFile, r.ActiveLockPath())
 	r.lockFile = nil
-	if r.dirOpLock != nil {
-		releaseSpoolLock(r.dirOpLock, "")
-		r.dirOpLock = nil
-	}
 	if err := syncDir(r.spoolDir); err != nil {
 		return handoffPath, err
 	}
@@ -2506,13 +2092,6 @@ func (r *Reporter) persistCheckpointLocked() error {
 	r.walOps = 0
 	r.walBytes = 0
 	r.walCompactions++
-	// R-06 / FA-H-08：压缩时同步更新旧版 traffic-last-seq，写失败时记录 Warn 日志不静默吞掉。
-	if r.lastSeq > 0 && r.legacyLastSeqPath() != "" {
-		if err := writeLegacyLastSeq(r.legacyLastSeqPath(), r.lastSeq); err != nil && r.log != nil {
-			r.log.Warn("sync legacy traffic-last-seq failed during checkpoint",
-				"path", r.legacyLastSeqPath(), "last_seq", r.lastSeq, "err", err)
-		}
-	}
 	r.degraded = false
 	r.lastPersistErr = nil
 	return nil
