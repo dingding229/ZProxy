@@ -138,7 +138,7 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 	res, err := tx.ExecContext(ctx,
 		`UPDATE inbounds
 		    SET tag = ?, name = ?, protocol = ?, listen = ?, port = ?, public_port = ?, settings_json = ?, cert_id = ?,
-		        access_log = ? = ?, enabled = ?, sort = ?, updated_at = ?
+		        access_log = ?, enabled = ?, sort = ?, updated_at = ?
 		  WHERE id = ?`,
 		inb.Tag, inb.Name, inb.Protocol, inb.Listen, inb.Port, inb.PublicPort, inb.SettingsJSON, nullableID(certID),
 		boolToInt(inb.AccessLog), boolToInt(inb.Enabled), inb.Sort, now, inb.ID,

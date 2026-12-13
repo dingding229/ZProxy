@@ -37,7 +37,6 @@ func TestIPLCPublicPortInSubscription(t *testing.T) {
 				Port:         10080,
 				PublicPort:   20080,
 				SettingsJSON: `{"udp":false}`,
-				AllUsers:     true,
 				Enabled:      true,
 			},
 			{
@@ -50,7 +49,6 @@ func TestIPLCPublicPortInSubscription(t *testing.T) {
 				Port:         10081,
 				PublicPort:   0,
 				SettingsJSON: `{"udp":false}`,
-				AllUsers:     true,
 				Enabled:      true,
 			},
 			{
@@ -63,7 +61,6 @@ func TestIPLCPublicPortInSubscription(t *testing.T) {
 				Port:         0,
 				PublicPort:   40000,
 				SettingsJSON: `{"version":5,"port_range_start":30000,"port_range_end":30010}`,
-				AllUsers:     true,
 				Enabled:      true,
 			},
 		},

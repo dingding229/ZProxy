@@ -61,9 +61,8 @@ func TestIPLCMigrationColumnsAndDefaults(t *testing.T) {
 		Listen:       "::",
 		Port:         1080,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -121,9 +120,8 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 		Port:         15000,
 		PublicPort:   25000,
 		SettingsJSON: `{"udp":false}`,
-		AllUsers:     true,
 		Enabled:      true,
-	}, nil)
+	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -164,7 +162,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 
 	// 4. 修改落地入站 public_port -> 中转目标自动同步到新对外端口
 	inb.PublicPort = 25001
-	inb, aff, err = st.UpdateInboundWithRelays(ctx, inb, nil)
+	inb, aff, err = st.UpdateInboundWithRelays(ctx, inb)
 	if err != nil || len(aff) != 1 {
 		t.Fatalf("UpdateInboundWithRelays public_port: aff=%v err=%v", aff, err)
 	}
