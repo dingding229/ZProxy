@@ -91,14 +91,11 @@ export function IPListsSubTab() {
   const nodeStatuses = useMemo(() => nodeStatusQ.data ?? [], [nodeStatusQ.data])
 
   const problemNodes = useMemo(
-    () =>
-      nodeStatuses.filter(
-        (n) => !n.supported || n.state === 'unsupported' || n.state === 'error' || n.state === 'pending',
-      ),
+    () => nodeStatuses.filter((n) => n.state === 'error' || n.state === 'pending'),
     [nodeStatuses],
   )
   const userspaceOnlyNodes = useMemo(
-    () => nodeStatuses.filter((n) => n.supported && n.state === 'userspace_only'),
+    () => nodeStatuses.filter((n) => n.state === 'userspace_only'),
     [nodeStatuses],
   )
 
@@ -144,13 +141,11 @@ export function IPListsSubTab() {
             <ul className="m-0 list-disc space-y-0.5 pl-4">
               {problemNodes.map((n) => {
                 const reason =
-                  !n.supported || n.state === 'unsupported'
-                    ? 'Agent 版本过旧，需升级后生效'
-                    : n.state === 'error'
-                      ? `加载出错：${n.error || '未知原因'}`
-                      : n.online
-                        ? '正在下发同步中'
-                        : '节点离线，上线后自动同步'
+                  n.state === 'error'
+                    ? `加载出错：${n.error || '未知原因'}`
+                    : n.online
+                      ? '正在下发同步中'
+                      : '节点离线，上线后自动同步'
                 return (
                   <li key={n.node_id}>
                     <span className="font-semibold">{n.node_name || `#${n.node_id}`}</span>：{reason}

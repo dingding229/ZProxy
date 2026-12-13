@@ -53,12 +53,11 @@ type portGuardDropDTO struct {
 }
 
 type portGuardGetResponse struct {
-	Supported bool                  `json:"supported"`
-	Online    bool                  `json:"online"`
-	Config    store.PortGuardConfig `json:"config"`
-	Revision  int64                 `json:"revision"`
-	Status    portGuardStatusDTO    `json:"status"`
-	Drops     []portGuardDropDTO    `json:"drops"`
+	Online   bool                  `json:"online"`
+	Config   store.PortGuardConfig `json:"config"`
+	Revision int64                 `json:"revision"`
+	Status   portGuardStatusDTO    `json:"status"`
+	Drops    []portGuardDropDTO    `json:"drops"`
 }
 
 func (s *Server) buildPortGuardResponse(ctx context.Context, node store.Node) (portGuardGetResponse, error) {
@@ -70,7 +69,6 @@ func (s *Server) buildPortGuardResponse(ctx context.Context, node store.Node) (p
 	if st, ok := s.hub.Status(node.ID); ok && st.Online {
 		online = true
 	}
-	supported := nodeHasCapability(node.CapabilitiesJSON, wire.CapPortGuard)
 
 	nowUnix := s.portGuard.now().Unix()
 	var fallbackActiveRev int64
@@ -170,12 +168,11 @@ func (s *Server) buildPortGuardResponse(ctx context.Context, node store.Node) (p
 	}
 
 	return portGuardGetResponse{
-		Supported: supported,
-		Online:    online,
-		Config:    rec.Config,
-		Revision:  rec.Revision,
-		Status:    status,
-		Drops:     drops,
+		Online:   online,
+		Config:   rec.Config,
+		Revision: rec.Revision,
+		Status:   status,
+		Drops:    drops,
 	}, nil
 }
 
@@ -213,9 +210,6 @@ func (s *Server) ensureNodePortGuardReady(ctx context.Context, nodeID int64) (st
 	st, ok := s.hub.Status(nodeID)
 	if !ok || !st.Online {
 		return store.Node{}, http.StatusConflict, "node_offline", "节点当前离线，无法操作端口防护"
-	}
-	if !nodeHasCapability(node.CapabilitiesJSON, wire.CapPortGuard) {
-		return store.Node{}, http.StatusConflict, "unsupported", "节点 Agent 版本不支持端口防护，请先升级 Agent"
 	}
 	return node, 0, "", ""
 }
@@ -419,10 +413,6 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点失败", "handlePutNodePortGuard", nerr)
-			return
-		}
-		if !nodeHasCapability(n.CapabilitiesJSON, wire.CapPortGuard) {
-			writeError(w, http.StatusConflict, "unsupported", "节点 Agent 版本不支持端口防护，请先升级 Agent")
 			return
 		}
 		node = n

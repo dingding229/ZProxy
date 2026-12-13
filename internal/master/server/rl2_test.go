@@ -114,16 +114,15 @@ func TestRL2PortRangeRelayAPIAndTrafficAccumulation(t *testing.T) {
 		t.Fatalf("update range relay start port: %d %s", rr.Code, rr.Body.String())
 	}
 
-	// 4. 在中转节点 33010 放一个障碍，然后扩大落地入站范围到 [30000, 30010] -> 必须返回 409 relay_port_conflict
-	rr = doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id": relayNode.ID,
-		"name":    "block-33010",
-		"port":    33010,
-		"network": "tcp",
-		"targets": []map[string]any{{"addr": "203.0.113.99:443"}},
+	// 4. 在中转节点 33010 放一个障碍入站，然后扩大落地入站范围到 [30000, 30010] -> 必须返回 409 relay_port_conflict
+	rr = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", relayNode.ID), map[string]any{
+		"tag":      "block-33010",
+		"protocol": wire.ProtoSocks5,
+		"port":     33010,
+		"settings": map[string]any{"udp": false},
 	})
 	if rr.Code != http.StatusCreated {
-		t.Fatalf("create blocker forward: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("create blocker inbound: %d %s", rr.Code, rr.Body.String())
 	}
 	rr = doJSON(http.MethodPut, fmt.Sprintf("/api/inbounds/%d", snellInb.ID), map[string]any{
 		"tag":      "snell-rl2",

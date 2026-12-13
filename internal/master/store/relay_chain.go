@@ -67,7 +67,6 @@ type ForwardChain struct {
 type ForwardTargetUpdate struct {
 	RelayInboundID *int64
 	RelayForwardID *int64
-	ResetToGeneric bool // 回滚 ConvertForwardToRelay 时将 relay 恢复为 generic 并清空关联字段
 }
 
 // ValidateNetworkSubset 校验并规范化多层转发的 network，必须为上游转发 network 的子集：

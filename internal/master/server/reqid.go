@@ -42,16 +42,6 @@ func markRequestErrorLogged(r *http.Request) {
 	}
 }
 
-func isRequestErrorLogged(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	if flag, ok := r.Context().Value(ctxErrLogged).(*atomic.Bool); ok && flag != nil {
-		return flag.Load()
-	}
-	return false
-}
-
 func generateRequestID() string {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {

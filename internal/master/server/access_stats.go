@@ -47,21 +47,14 @@ type accessStatsFailedNodeDTO struct {
 	Reason   string `json:"reason"`
 }
 
-type accessStatsUnsupportedNodeDTO struct {
-	NodeID       int64  `json:"node_id"`
-	NodeName     string `json:"node_name"`
-	AgentVersion string `json:"agent_version"`
-}
-
 type accessStatsResponseDTO struct {
-	Summary             accessStatsSummaryDTO           `json:"summary"`
-	Daily               []wire.AccessLogDayAgg          `json:"daily"`
-	TopDomainsByCount   []wire.AccessLogDomainAgg       `json:"top_domains_by_count"`
-	TopDomainsByTraffic []wire.AccessLogDomainAgg       `json:"top_domains_by_traffic"`
-	Nodes               []accessStatsNodeDistDTO        `json:"nodes"`
-	FailedNodes         []accessStatsFailedNodeDTO      `json:"failed_nodes"`
-	UnsupportedNodes    []accessStatsUnsupportedNodeDTO `json:"unsupported_nodes"`
-	Truncated           bool                            `json:"truncated"`
+	Summary             accessStatsSummaryDTO      `json:"summary"`
+	Daily               []wire.AccessLogDayAgg     `json:"daily"`
+	TopDomainsByCount   []wire.AccessLogDomainAgg  `json:"top_domains_by_count"`
+	TopDomainsByTraffic []wire.AccessLogDomainAgg  `json:"top_domains_by_traffic"`
+	Nodes               []accessStatsNodeDistDTO   `json:"nodes"`
+	FailedNodes         []accessStatsFailedNodeDTO `json:"failed_nodes"`
+	Truncated           bool                       `json:"truncated"`
 }
 
 func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
@@ -158,12 +151,11 @@ func (s *Server) handleAccessStats(w http.ResponseWriter, r *http.Request) {
 		target = targetUserName
 	}
 	s.audit(ctx, admin.Username, "access.stats_query", target, map[string]any{
-		"user_id":           userID,
-		"node_id":           nodeID,
-		"from":              fromTs,
-		"to":                toTs,
-		"failed_nodes":      len(resp.FailedNodes),
-		"unsupported_nodes": len(resp.UnsupportedNodes),
+		"user_id":      userID,
+		"node_id":      nodeID,
+		"from":         fromTs,
+		"to":           toTs,
+		"failed_nodes": len(resp.FailedNodes),
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, resp)
@@ -227,32 +219,11 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 		TopDomainsByTraffic: []wire.AccessLogDomainAgg{},
 		Nodes:               []accessStatsNodeDistDTO{},
 		FailedNodes:         []accessStatsFailedNodeDTO{},
-		UnsupportedNodes:    []accessStatsUnsupportedNodeDTO{},
 	}
 	if len(candidateNodes) == 0 {
 		return resp, nil
 	}
-
-	// 区分支持 CapAccessStats 的节点与旧版 Agent 节点
-	var queryNodes []store.Node
-	for _, n := range candidateNodes {
-		if !store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessStats) {
-			resp.UnsupportedNodes = append(resp.UnsupportedNodes, accessStatsUnsupportedNodeDTO{
-				NodeID:       n.ID,
-				NodeName:     n.Name,
-				AgentVersion: n.AgentVersion,
-			})
-			continue
-		}
-		queryNodes = append(queryNodes, n)
-	}
-	sort.Slice(resp.UnsupportedNodes, func(i, j int) bool {
-		return resp.UnsupportedNodes[i].NodeID < resp.UnsupportedNodes[j].NodeID
-	})
-
-	if len(queryNodes) == 0 {
-		return resp, nil
-	}
+	queryNodes := candidateNodes
 
 	dayReq := wire.AccessLogQuery{
 		UserID:   userID,
@@ -493,10 +464,8 @@ func (s *Server) sumAccessLogUsage(ctx context.Context) (totalBytes uint64, repo
 		if !ok || st.Heartbeat == nil {
 			continue
 		}
-		if store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessStats) || st.Heartbeat.AccessLogBytes > 0 || st.Heartbeat.AccessLogDays > 0 {
-			totalBytes += st.Heartbeat.AccessLogBytes
-			reportingNodes++
-		}
+		totalBytes += st.Heartbeat.AccessLogBytes
+		reportingNodes++
 	}
 	return totalBytes, reportingNodes
 }

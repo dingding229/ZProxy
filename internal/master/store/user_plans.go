@@ -88,11 +88,6 @@ func ValidateUserPlanFields(up UserPlan) error {
 	return nil
 }
 
-// SaturatingAddInt64 对两个非负 int64 做饱和加法，避免正溢出回绕为负数。
-func SaturatingAddInt64(a, b int64) int64 {
-	return saturatingAddInt64(a, b)
-}
-
 // SaturatingAddSignedInt64 对非负基值与可正可负的偏移量做饱和加法，结果下限为 0、上限为 math.MaxInt64。
 func SaturatingAddSignedInt64(base, delta int64) int64 {
 	if base < 0 {

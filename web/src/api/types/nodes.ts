@@ -311,11 +311,9 @@ export interface NodeItem {
   route_set_id?: number | null
   capabilities?: string[]
   access_control_desired_mode?: 'strict' | 'remote_dns_compat'
-  access_control_capable?: boolean
-  access_control_applied_mode?: 'strict' | 'remote_dns_compat' | 'degraded' | 'unknown'
+  access_control_applied_mode?: 'strict' | 'remote_dns_compat' | 'unknown'
   access_control_applied_rev?: number
-  access_control_effective_mode?: 'strict' | 'remote_dns_compat' | 'degraded' | 'unknown'
-  access_control_degraded?: boolean
+  access_control_effective_mode?: 'strict' | 'remote_dns_compat' | 'unknown'
   port_guard_state?: string
   warp_statuses?: NodeWarpStatus[]
   install_command?: string

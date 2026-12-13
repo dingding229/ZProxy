@@ -58,7 +58,6 @@ export const portGuardStatusSchema = z.object({
 export type PortGuardStatus = z.output<typeof portGuardStatusSchema>
 
 export const portGuardResponseSchema = z.object({
-  supported: z.boolean().default(false),
   online: z.boolean().default(false),
   config: portGuardConfigSchema.nullish().transform((v) => v ?? { enabled: false, ports: [], ssh_ports: [] }),
   revision: z.number().default(0),

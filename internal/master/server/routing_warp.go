@@ -70,10 +70,6 @@ func (s *Server) handleTestOutbound(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleTestOutbound", err)
 		return
 	}
-	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapRouting) {
-		writeError(w, http.StatusConflict, "agent_upgrade_required", "agent does not support routing.v1")
-		return
-	}
 	if !s.hub.Online(node.ID) {
 		writeError(w, http.StatusConflict, "node_offline", "node is offline")
 		return

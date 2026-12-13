@@ -10,7 +10,6 @@ import (
 	"zproxy/internal/master/configbuild"
 	"zproxy/internal/master/store"
 	"zproxy/internal/release"
-	"zproxy/internal/wire"
 )
 
 func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
@@ -334,14 +333,10 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 校验 route_set_id 绑定：节点必须具备 routing.v1 能力，且不能存在出站环或跨节点绑定冲突。
+	// 校验 route_set_id 绑定：不能存在出站环或跨节点绑定冲突。
 	nextRouteSetID := existing.RouteSetID
 	if req.RouteSetID != nil {
 		if *req.RouteSetID > 0 {
-			if !store.NodeHasCapability(existing.CapabilitiesJSON, wire.CapRouting) {
-				writeError(w, http.StatusConflict, "agent_upgrade_required", "agent does not support routing.v1; please upgrade agent first")
-				return
-			}
 			if _, err := s.store.GetRouteSet(r.Context(), *req.RouteSetID); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					writeError(w, http.StatusNotFound, "not_found", "route set not found")

@@ -1129,23 +1129,6 @@ func planEffectiveAtHour(startsAt, expiresAt, deactivatedAt, updatedAt int64, st
 	return true
 }
 
-// planEffectiveAt 判断套餐实例在指定历史采样时刻 t 是否处于生效窗口内（M15）。
-func planEffectiveAt(startsAt, expiresAt, deactivatedAt, updatedAt int64, status string, t int64) bool {
-	if startsAt > 0 && t < startsAt {
-		return false
-	}
-	if expiresAt > 0 && t >= expiresAt {
-		return false
-	}
-	if deactivatedAt > 0 {
-		return t < deactivatedAt
-	}
-	if status != "active" {
-		return updatedAt > 0 && t <= updatedAt
-	}
-	return true
-}
-
 // isBetterChargeCandidateAt 按采样时刻的生效归属选择扣费套餐（M15）：
 // 1. 在 reportTime 时刻有效的套餐优先（同层按 priority ASC, id ASC）；
 // 2. 均非严格有效时（如轻微时钟偏差），优先在 reportTime 前已开始的套餐，再回退到 isBetterChargeCandidate。

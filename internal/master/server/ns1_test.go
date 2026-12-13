@@ -121,14 +121,11 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	_ = nodeObj
 	_ = inb
 
-	// 3. 模拟老节点（token_enc 为空）连入 WS → 自动回填 token_enc，并通过心跳上报公网 IP 自动填入空 address
+	// 3. 节点连入 WS 并通过心跳上报公网 IP 自动填入空 address
 	legacyToken, _ := auth.RandomToken()
 	legacyNode, err := st.CreateNode(ctx, "legacy-node", "", auth.HashToken(legacyToken))
 	if err != nil {
 		t.Fatalf("create legacy node: %v", err)
-	}
-	if legacyNode.TokenEnc != "" {
-		t.Fatalf("expected empty token_enc for legacy node")
 	}
 
 	ts := httptest.NewServer(srv.Handler())
@@ -147,7 +144,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "0.0.2",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapRouting, wire.CapSnell},
+		Capabilities:    []string{wire.CapSnell},
 	})
 	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)
@@ -171,7 +168,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		n, err := st.GetNode(ctx, legacyNode.ID)
-		if err == nil && n.Address == "203.0.113.55" && n.ReportedIPv4 == "203.0.113.55" && n.ReportedIPv6 == "2001:db8::55" && n.TokenEnc != "" {
+		if err == nil && n.Address == "203.0.113.55" && n.ReportedIPv4 == "203.0.113.55" && n.ReportedIPv6 == "2001:db8::55" {
 			break
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -179,9 +176,6 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	refreshed, err := st.GetNode(ctx, legacyNode.ID)
 	if err != nil {
 		t.Fatalf("get refreshed legacy node: %v", err)
-	}
-	if refreshed.TokenEnc == "" {
-		t.Fatal("expected legacy node token_enc backfilled on connect")
 	}
 	if refreshed.Address != "203.0.113.55" || refreshed.ReportedIPv4 != "203.0.113.55" || refreshed.ReportedIPv6 != "2001:db8::55" {
 		t.Fatalf("expected auto-filled address & reported IPs, got addr=%q v4=%q v6=%q", refreshed.Address, refreshed.ReportedIPv4, refreshed.ReportedIPv6)

@@ -209,20 +209,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	targets := f.Targets
 	network := f.Network
 
-	// 回滚 ConvertForwardToRelay：将 relay 恢复为 generic，需确保无下游转发引用本转发（M16）
-	if existing.Kind == ForwardKindRelay && targetOpt != nil && targetOpt.ResetToGeneric {
-		var downCnt int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM forwards WHERE relay_forward_id = ?`, existing.ID).Scan(&downCnt); err != nil {
-			return Forward{}, nil, fmt.Errorf("store: check downstream forwards for %d: %w", existing.ID, err)
-		}
-		if downCnt > 0 {
-			return Forward{}, nil, fmt.Errorf("%w: forward %d is referenced by %d downstream relay forward(s)", ErrForwardInUse, existing.ID, downCnt)
-		}
-		kind = ForwardKindGeneric
-		portSpan = 1
-		relayInbID = nil
-		relayFwdID = nil
-	} else if existing.Kind == ForwardKindRelay && targetOpt != nil && (targetOpt.RelayInboundID != nil || targetOpt.RelayForwardID != nil) {
+	if existing.Kind == ForwardKindRelay && targetOpt != nil && (targetOpt.RelayInboundID != nil || targetOpt.RelayForwardID != nil) {
 		if targetOpt.RelayInboundID != nil && targetOpt.RelayForwardID != nil {
 			return Forward{}, nil, fmt.Errorf("%w: relay_inbound_id and relay_forward_id are mutually exclusive", ErrRelayUnsupported)
 		}

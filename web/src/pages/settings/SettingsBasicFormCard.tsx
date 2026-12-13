@@ -592,18 +592,6 @@ export function SettingsBasicFormCard({
                     />
                   </div>
                   {!remoteDNSCompatVal &&
-                    settingsQ.data?.access_control_degraded_unknown && (
-                      <div
-                        className="flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-[12px] text-warning"
-                        data-testid="settings-access-control-unknown-alert"
-                      >
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <div className="min-w-0 leading-relaxed">
-                          无法查询节点列表，当前各节点访问控制生效状态未知，请稍后刷新核对。
-                        </div>
-                      </div>
-                    )}
-                  {!remoteDNSCompatVal &&
                     (settingsQ.data?.access_control_unknown_nodes?.length ?? 0) > 0 && (
                       <div
                         className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-[12px] text-muted-foreground"
@@ -613,26 +601,6 @@ export function SettingsBasicFormCard({
                         <div className="min-w-0 leading-relaxed">
                           存在 {settingsQ.data!.access_control_unknown_nodes.length} 个节点的严格模式生效状态未知（离线或尚未确认最新配置）：
                           {settingsQ.data!.access_control_unknown_nodes.join('、')}。
-                        </div>
-                      </div>
-                    )}
-                  {!remoteDNSCompatVal &&
-                    (settingsQ.data?.access_control_degraded_nodes?.length ?? 0) > 0 && (
-                      <div
-                        className="flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-[12px] text-warning"
-                        data-testid="settings-access-control-degraded-alert"
-                      >
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <div className="min-w-0 leading-relaxed">
-                          <span className="font-medium">
-                            存在 {settingsQ.data!.access_control_degraded_nodes.length} 个旧版 Agent 节点处于访问控制「降级」状态：
-                          </span>
-                          <span>
-                            {settingsQ.data!.access_control_degraded_nodes.join('、')}。
-                          </span>
-                          <span>
-                            这些节点不支持严格模式，无法强制执行严格域名嗅探与本地目的地址验证，请尽快升级对应节点 Agent。
-                          </span>
                         </div>
                       </div>
                     )}

@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, ArrowLeftRight, Pencil, Power, Sparkles, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useNodes } from '@/api/nodes'
-import { useAllInbounds } from '@/api/inbounds'
 import { useAllConns, useKillNodeConns } from '@/api/conns'
 import {
-  useConvertForwardToRelay,
   useDeleteForward,
   useForward,
   useForwardConnLogs,
@@ -15,17 +12,12 @@ import {
 } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
-import { getProtocolMeta } from '@/lib/protocols'
 import {
-  formatForwardBalance,
   formatForwardDeleteError,
   formatForwardListen,
   formatForwardNetwork,
   formatForwardTargetChain,
-  formatRelayApiError,
   getForwardLandingInboundId,
-  isDevRelaysEnabled,
-  isPortRangeInbound,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { DetailPageHeader } from '@/components/ui/detail-page-header'
@@ -48,13 +40,11 @@ const LOG_PAGE_SIZE = 20
 
 export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const navigate = useNavigate()
-  const relaysEnabled = isDevRelaysEnabled()
   const [range, setRange] = useState<TrafficRange>('24h')
   const [detailTab, setDetailTab] = useState<'overview' | 'history'>('overview')
   const [cursorStack, setCursorStack] = useState<number[]>([])
   const [editOpen, setEditOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [confirmConvert, setConfirmConvert] = useState(false)
   const [killConnId, setKillConnId] = useState<string | null>(null)
 
   const fwdQ = useForward(forwardId)
@@ -98,32 +88,9 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
     { node_id: fwd?.node_id },
     { enabled: Boolean(fwd && fwd.status !== 'offline') && isOverviewTab, refetchInterval: 5_000 },
   )
-  const nodesQ = useNodes()
-  const inboundsQ = useAllInbounds(
-    {},
-    { enabled: relaysEnabled && Boolean(fwd && fwd.kind !== 'relay' && fwd.targets.length === 1) },
-  )
-
   const setEnabledMut = useSetForwardEnabled()
   const deleteMut = useDeleteForward()
-  const convertMut = useConvertForwardToRelay()
   const killConnMut = useKillNodeConns(fwd?.node_id ?? 0)
-
-  const matchedInbound = useMemo(() => {
-    if (!relaysEnabled || !fwd || fwd.kind === 'relay' || fwd.targets.length !== 1) return null
-    const addr = fwd.targets[0].addr.trim()
-    const nodeMap = new Map((nodesQ.data ?? []).map((n) => [n.id, n]))
-    for (const ib of inboundsQ.data?.inbounds ?? []) {
-      if (ib.node_id === fwd.node_id || isPortRangeInbound(ib) || !ib.port) continue
-      const nd = nodeMap.get(ib.node_id)
-      if (!nd) continue
-      const cands = [nd.address, nd.relay_address].filter(Boolean).map((h) => `${h}:${ib.port}`)
-      if (cands.includes(addr)) {
-        return { ib, node: nd, protoLabel: getProtocolMeta(ib.protocol).label }
-      }
-    }
-    return null
-  }, [relaysEnabled, fwd, nodesQ.data, inboundsQ.data?.inbounds])
 
   const { chartData, chartUnit } = useMemo<{ chartData: SeriesPoint[]; chartUnit: string }>(() => {
     const pts = trafficQ.data?.points ?? []
@@ -189,8 +156,8 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
     )
   }
 
-  const isRelay = fwd.kind === 'relay'
-  const showWeight = !isRelay && fwd.balance !== 'failover'
+  const isRelay = true
+  const showWeight = false
   const hMap = new Map(fwd.health.map((h) => [h.addr, h]))
   const healthyCount = fwd.health.filter((h) => h.ok).length
   const logs = logsQ.data?.logs ?? []
@@ -216,17 +183,6 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
       void navigate({ to: '/forwards' })
     } catch (err) {
       toast.error(formatForwardDeleteError(err))
-    }
-  }
-
-  const handleConvert = async () => {
-    if (!matchedInbound) return
-    try {
-      await convertMut.mutateAsync({ forwardId: fwd.id, inboundId: matchedInbound.ib.id })
-      toast.success('已关联为入站转发')
-      setConfirmConvert(false)
-    } catch (err) {
-      toast.error(formatRelayApiError(err, '关联转发失败'))
     }
   }
 
@@ -280,9 +236,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
                   <span>→ {formatForwardTargetChain(fwd)}</span>
                 )}
               </>
-            ) : (
-              ` · ${formatForwardBalance(fwd.balance, fwd.targets.length)}`
-            )}
+            ) : null}
             {fwd.remark ? ` · ${fwd.remark}` : ''}
           </span>
         }
@@ -344,28 +298,6 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               查看入站
             </Button>
           </Link>
-        </div>
-      )}
-
-      {matchedInbound && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-primary/35 bg-primary-soft px-4 py-3 text-[13px]">
-          <div className="flex items-start gap-2.5">
-            <Sparkles className="mt-0.5 size-4 shrink-0 text-primary-ink" />
-            <div>
-              <div className="font-semibold text-primary-ink">可关联为入站转发</div>
-              <div className="text-[12px] text-primary-ink/85">
-                检测到该转发的唯一目标指向入站{' '}
-                <strong>
-                  {matchedInbound.node.name} · {matchedInbound.protoLabel} :{matchedInbound.ib.port}
-                </strong>
-                （<span className="tabular-mono">{matchedInbound.ib.tag}</span>
-                ）。关联后目标与协议将自动跟随入站变化，并在订阅中生成中转节点。
-              </div>
-            </div>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => setConfirmConvert(true)}>
-            关联为入站转发
-          </Button>
         </div>
       )}
 
@@ -431,11 +363,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               fwd.targets.length
             )
           }
-          meta={
-            isRelay
-              ? '转发（单目标锁定）'
-              : `${formatForwardBalance(fwd.balance, fwd.targets.length)} · UDP 超时 ${fwd.udp_idle_sec || 60}s`
-          }
+          meta="转发（单目标锁定）"
         />
         <KpiCard
           label="在线连接"
@@ -524,20 +452,6 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         destructive
         loading={deleteMut.isPending}
         onConfirm={() => void handleDelete()}
-      />
-
-      <ConfirmDialog
-        open={confirmConvert}
-        onOpenChange={setConfirmConvert}
-        title="关联为入站转发"
-        description={
-          matchedInbound
-            ? `确定将该通用转发关联为入站「${matchedInbound.node.name} · ${matchedInbound.protoLabel} :${matchedInbound.ib.port}」的转发吗？关联后目标将锁定并跟随入站自动同步。`
-            : ''
-        }
-        confirmLabel="确认关联"
-        loading={convertMut.isPending}
-        onConfirm={() => void handleConvert()}
       />
 
       <ConfirmDialog

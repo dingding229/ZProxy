@@ -165,25 +165,6 @@ func WithOnTrafficApplied(fn func(ctx context.Context, nodeID int64, items []wir
 	}
 }
 
-// WithTokenKey 注入节点令牌加密子密钥（用于老节点重连时回填 token_enc）。
-func WithTokenKey(key []byte) Option {
-	return func(h *Hub) {
-		if len(key) > 0 {
-			h.tokenKey = append([]byte(nil), key...)
-		}
-	}
-}
-
-// SetTokenKey 运行时设置节点令牌加密子密钥（便于测试或由 Server 注入）。
-func (h *Hub) SetTokenKey(key []byte) {
-	if len(key) == 0 {
-		return
-	}
-	h.mu.Lock()
-	h.tokenKey = append([]byte(nil), key...)
-	h.mu.Unlock()
-}
-
 // SetOnNodePublicIP 注册节点上报公网 IP 后的回调（如 NF1 补全空名称入站）。
 func (h *Hub) SetOnNodePublicIP(fn func(ctx context.Context, nodeID int64)) {
 	if h == nil {
@@ -200,7 +181,6 @@ type Hub struct {
 	outboundDecryptor      configbuild.OutboundDecryptor
 	onTrafficApplied       func(ctx context.Context, nodeID int64, items []wire.TrafficItem)
 	onNodePublicIP         func(ctx context.Context, nodeID int64)
-	tokenKey               []byte
 	log                    *slog.Logger
 	now                    func() time.Time
 	sendQueueSize          int
@@ -494,20 +474,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		return
 	}
 
-	// 老节点回填：认证成功且 token_enc 为空时，用派生子密钥加密保存，便于详情页直接展示安装命令。
-	if node.TokenEnc == "" {
-		h.mu.RLock()
-		tkey := h.tokenKey
-		h.mu.RUnlock()
-		if len(tkey) > 0 {
-			if enc, eerr := auth.EncryptSecret(tkey, []byte(token)); eerr == nil {
-				if berr := h.store.BackfillNodeTokenEnc(h.baseCtx, node.ID, enc); berr != nil {
-					h.log.Warn("backfill node token_enc failed", "node_id", node.ID, "err", berr)
-				}
-			}
-		}
-	}
-
 	h.mu.RLock()
 	if h.closed {
 		h.mu.RUnlock()
@@ -589,7 +555,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 		ServerTime:           h.now().Unix(),
 		HeartbeatIntervalSec: h.heartbeatSec,
 		TrafficIntervalSec:   h.trafficSec,
-		Capabilities:         []string{wire.CapLogReport, wire.CapTrafficV2, wire.CapAccessControlStrict, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
+		Capabilities:         []string{wire.CapTrafficV2, wire.CapUpgradeV2, wire.CapUpgradeBindV1},
 	}
 	if err := sess.sendMessage(wire.TypeWelcome, "", welcome); err != nil {
 		h.log.Warn("enqueue welcome failed", "node_id", node.ID, "err", err)

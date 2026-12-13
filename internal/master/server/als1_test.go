@@ -54,12 +54,6 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 
 	node1ID, node1Token := createNode("ALS-Node-1", "203.0.113.11")
 	node2ID, _ := createNode("ALS-Node-Offline", "203.0.113.12")
-	node3ID, node3Token := createNode("ALS-Node-Legacy", "203.0.113.13")
-
-	// 标记 node2 拥有 CapAccessStats 但离线
-	if err := st.UpdateNodeCapabilities(ctx, node2ID, []string{wire.CapAccessStats}); err != nil {
-		t.Fatalf("UpdateNodeCapabilities node2: %v", err)
-	}
 	if _, err := st.CreateInbound(ctx, store.Inbound{
 		NodeID: node1ID, Tag: "socks-als1", Name: "ALS1 | Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 20801, SettingsJSON: `{"udp":false}`, AllUsers: true, AccessLog: true, Enabled: true,
@@ -90,9 +84,8 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 	defer conn1.Close(websocket.StatusNormalClosure, "done")
 
 	hello1, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
-		AgentVersion:    "0.0.11",
+		AgentVersion:    "1.0.0",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapAccessAudit, wire.CapAccessStats},
 	})
 	if err := conn1.Write(wsCtx, websocket.MessageText, hello1); err != nil {
 		t.Fatalf("write hello1: %v", err)
@@ -143,47 +136,10 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 		}
 	}()
 
-	// 连接 node3（旧版 Agent，不含 CapAccessStats）
-	conn3, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + node3Token}},
-	})
-	if err != nil {
-		t.Fatalf("ws dial node3: %v", err)
-	}
-	defer conn3.Close(websocket.StatusNormalClosure, "done")
-	hello3, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
-		AgentVersion:    "0.0.10",
-		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapAccessAudit},
-	})
-	if err := conn3.Write(wsCtx, websocket.MessageText, hello3); err != nil {
-		t.Fatalf("write hello3: %v", err)
-	}
-	ready3 := make(chan struct{})
-	go func() {
-		signaled := false
-		for {
-			_, data, rerr := conn3.Read(wsCtx)
-			if rerr != nil {
-				return
-			}
-			env, derr := wire.Decode(data)
-			if derr == nil && env.Type == wire.TypeWelcome && !signaled {
-				signaled = true
-				close(ready3)
-			}
-		}
-	}()
-
 	select {
 	case <-ready1:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("node1 handshake timeout")
-	}
-	select {
-	case <-ready3:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("node3 handshake timeout")
 	}
 	// 轮询等待 node1 心跳（含 AccessLogBytes）写入 hub
 	waitForCond(t, 3*time.Second, "node1 heartbeat recorded in hub", func() bool {
@@ -214,9 +170,6 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 			NodeID int64  `json:"node_id"`
 			Reason string `json:"reason"`
 		} `json:"failed_nodes"`
-		UnsupportedNodes []struct {
-			NodeID int64 `json:"node_id"`
-		} `json:"unsupported_nodes"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &stats); err != nil {
 		t.Fatalf("decode access-stats: %v", err)
@@ -238,9 +191,6 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 	}
 	if len(stats.FailedNodes) != 1 || stats.FailedNodes[0].NodeID != node2ID || stats.FailedNodes[0].Reason != "offline" {
 		t.Fatalf("unexpected failed_nodes: %+v", stats.FailedNodes)
-	}
-	if len(stats.UnsupportedNodes) != 1 || stats.UnsupportedNodes[0].NodeID != node3ID {
-		t.Fatalf("unexpected unsupported_nodes: %+v", stats.UnsupportedNodes)
 	}
 
 	// 2. 验证按 user_id + tz_offset 查询并透传给 Agent

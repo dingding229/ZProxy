@@ -149,8 +149,6 @@ export function getInboundProtocolDisplayName(
   security?: string,
 ): string {
   switch (protocol) {
-    case 'vless_reality':
-      return 'VLESS Reality'
     case 'vless':
       return security === 'reality' ? 'VLESS Reality' : 'VLESS'
     case 'trojan':
@@ -261,12 +259,6 @@ export function getInboundLayerTags(
     return tags
   }
 
-  if (protocol === 'vless_reality') {
-    tags.push('TCP · REALITY')
-    if (s.flow === 'xtls-rprx-vision') tags.push('Vision')
-    return tags
-  }
-
   if (protocol === 'anytls') {
     const sec = s.security === 'reality' ? 'REALITY' : 'TLS'
     tags.push(sec)
@@ -291,10 +283,6 @@ export function summarizeInboundSettings(
   certRef?: CertRef | null,
 ): string {
   const s = settings ?? {}
-  if (protocol === 'vless_reality') {
-    const dest = typeof s.dest === 'string' ? s.dest.replace(/:443$/, '') : ''
-    return dest ? `回落 ${dest}` : 'Reality'
-  }
   if (protocol === 'vless' || protocol === 'trojan' || protocol === 'vmess') {
     const sec = (s.security as Record<string, unknown> | undefined) ?? {}
     const tr = (s.transport as Record<string, unknown> | undefined) ?? {}

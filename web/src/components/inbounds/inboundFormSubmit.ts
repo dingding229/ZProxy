@@ -28,8 +28,7 @@ export interface InboundPayload {
 }
 
 export function buildInboundFormFromDetail(d: Inbound): InboundFormValues {
-  const proto: ProtocolId =
-    d.protocol === 'vless_reality' ? 'vless' : (d.protocol as ProtocolId)
+  const proto = d.protocol as ProtocolId
   const next = createDefaultInboundFormValues(d.node_id, '', proto)
   next.name = d.name ?? ''
   next.tag = d.tag
@@ -176,11 +175,7 @@ export function mapInboundApiError(
 
   const msg = err.message || '提交失败'
   const lower = msg.toLowerCase()
-  if (err.code === 'protocol_deprecated') {
-    setError('protocol', {
-      message: '旧版 VLESS + REALITY 协议已退役，请改用 VLESS（TCP + REALITY）',
-    })
-  } else if (err.code === 'protocol_not_supported') {
+  if (err.code === 'protocol_not_supported') {
     setError('protocol', { message: msg })
   } else if (err.code === 'port_conflict') {
     setError('port', { message: msg || '监听端口与该节点上的其他入站或转发冲突' })

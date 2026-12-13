@@ -31,16 +31,13 @@ type OutboundDecryptor interface {
 }
 
 // BuildRoutingForNode 展开节点关联的路由方案、出站与 geo 数据。
-// 若节点未声明 CapRouting 或未绑定 route_set，返回全 nil。
+// 若节点未绑定 route_set，返回全 nil。
 func BuildRoutingForNode(
 	ctx context.Context,
 	st *store.Store,
 	node store.Node,
 	decryptor OutboundDecryptor,
 ) ([]wire.OutboundItem, *wire.RoutingSpec, *wire.GeoDataSpec, error) {
-	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapRouting) {
-		return nil, nil, nil, nil
-	}
 	if node.RouteSetID == nil || *node.RouteSetID <= 0 {
 		return nil, nil, nil, nil
 	}

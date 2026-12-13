@@ -50,8 +50,8 @@ func TestBuildPureFunction(t *testing.T) {
 			AllUsers:     false, Enabled: true,
 		},
 		{
-			ID: 12, Tag: "vless-1", Protocol: wire.ProtoVLESSReality, Listen: "::", Port: 443,
-			SettingsJSON: `{"dest":"example.com:443"}`, AllUsers: true, Enabled: true,
+			ID: 12, Tag: "vless-1", Protocol: wire.ProtoVLESS, Listen: "::", Port: 443,
+			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"example.com:443"}}}`, AllUsers: true, Enabled: true,
 		},
 		{
 			ID: 13, Tag: "anytls-1", Protocol: wire.ProtoAnyTLS, Listen: "::", Port: 8443,
@@ -75,7 +75,7 @@ func TestBuildPureFunction(t *testing.T) {
 			11: {1: true},
 			13: {2: true},
 		},
-		SnellPorts: map[int64]map[int64]int{
+		UserPorts: map[int64]map[int64]int{
 			14: {1: 30001}, // bob 没有分配 snell 端口，应被跳过
 		},
 	})

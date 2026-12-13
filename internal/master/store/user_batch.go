@@ -39,16 +39,6 @@ func CheckAddTrafficOverflow(cur UserPlan, extraBytes int64) error {
 	return nil
 }
 
-// CalcRenewedExpiresAt 计算续期后的到期时间戳（与 RenewUserPlan 语义一致）。
-// 永久套餐（cur.ExpiresAt == 0）调用方应先跳过。
-func CalcRenewedExpiresAt(cur UserPlan, days int, nowUnix int64) int64 {
-	base := nowUnix
-	if cur.ExpiresAt > base {
-		base = cur.ExpiresAt
-	}
-	return base + int64(days)*86400
-}
-
 // BatchRenewUserPlans 在单个事务内为用户的多份指定套餐续期，并在同一事务内递增受影响节点 revision。
 // 事务内重新读取当前 expires_at 与 status，避免覆盖并发的单人续期。
 func (s *Store) BatchRenewUserPlans(ctx context.Context, targets []UserPlan, days int, nowUnix int64, loc *time.Location) ([]UserPlan, []int64, error) {

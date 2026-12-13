@@ -196,7 +196,7 @@ func TestClientRunOnceHandshakeAndMessages(t *testing.T) {
 		WithManager(mgr),
 		WithTrafficReporter(rep),
 		WithBackoff(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond),
-		WithCapabilities([]string{wire.CapRouting, wire.CapDiag}),
+		WithCapabilities([]string{wire.CapSnell}),
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())

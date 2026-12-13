@@ -177,13 +177,17 @@ func TestV9DConfigHistoryAndRollback(t *testing.T) {
 	}
 
 	// 3. 转发删除 -> 回滚重建
+	relayNode, err := st.CreateNode(ctx, "relay-hist", "203.0.113.88", "tok-relay-hist")
+	if err != nil {
+		t.Fatalf("CreateNode relay-hist: %v", err)
+	}
 	rr = doJSON(http.MethodPost, "/api/forwards", map[string]any{
-		"node_id": nodeID,
-		"name":    "fwd-v9d",
-		"listen":  "::",
-		"port":    13001,
-		"network": "tcp",
-		"targets": []map[string]any{{"addr": "1.1.1.1:443", "weight": 1}},
+		"node_id":          relayNode.ID,
+		"name":             "fwd-v9d",
+		"listen":           "::",
+		"port":             13001,
+		"network":          "tcp",
+		"relay_inbound_id": inbResp.ID,
 	})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create forward: %d %s", rr.Code, rr.Body.String())

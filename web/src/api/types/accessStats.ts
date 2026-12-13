@@ -36,13 +36,6 @@ export const accessStatsFailedNodeSchema = z.object({
 })
 export type AccessStatsFailedNode = z.infer<typeof accessStatsFailedNodeSchema>
 
-export const accessStatsUnsupportedNodeSchema = z.object({
-  node_id: z.number(),
-  node_name: z.string(),
-  agent_version: z.string(),
-})
-export type AccessStatsUnsupportedNode = z.infer<typeof accessStatsUnsupportedNodeSchema>
-
 export const accessStatsResponseSchema = z.object({
   summary: z.object({
     count: z.number(),
@@ -55,7 +48,6 @@ export const accessStatsResponseSchema = z.object({
   top_domains_by_traffic: z.array(accessStatsDomainSchema).nullish().transform((v) => v ?? []),
   nodes: z.array(accessStatsNodeSchema).nullish().transform((v) => v ?? []),
   failed_nodes: z.array(accessStatsFailedNodeSchema).nullish().transform((v) => v ?? []),
-  unsupported_nodes: z.array(accessStatsUnsupportedNodeSchema).nullish().transform((v) => v ?? []),
   truncated: z.boolean().optional().default(false),
 })
 export type AccessStatsResponse = z.infer<typeof accessStatsResponseSchema>

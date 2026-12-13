@@ -54,7 +54,7 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 	status, errMsg, health := s.hub.ForwardRuntime(f.NodeID, f.ID)
 	kind := f.Kind
 	if kind == "" {
-		kind = store.ForwardKindGeneric
+		kind = store.ForwardKindRelay
 	}
 	var relayInb *relayInboundSummaryDTO
 	var chainDTO *forwardChainDTO
@@ -167,8 +167,8 @@ func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
 	}
 
 	kind := r.URL.Query().Get("kind")
-	if kind != "" && kind != store.ForwardKindGeneric && kind != store.ForwardKindRelay {
-		writeError(w, http.StatusBadRequest, "bad_request", "kind must be generic or relay")
+	if kind != "" && kind != store.ForwardKindRelay {
+		writeError(w, http.StatusBadRequest, "bad_request", "kind must be relay")
 		return
 	}
 
@@ -277,83 +277,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, dtos[0])
 		return
 	}
-	if req.Kind != "" && req.Kind != store.ForwardKindGeneric {
-		writeError(w, http.StatusBadRequest, "bad_request", "POST /api/forwards requires relay_inbound_id or relay_forward_id for relay entries")
-		return
-	}
-	if req.NodeID <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "node_id is required")
-		return
-	}
-	node, err := s.store.GetNode(ctx, req.NodeID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "node not found")
-			return
-		}
-		s.serverError(w, r, "handleCreateForward", err)
-		return
-	}
-
-	v, errCode, errMsg := validateForward(forwardInput{
-		Name:        req.Name,
-		Listen:      req.Listen,
-		Port:        req.Port,
-		Network:     req.Network,
-		Targets:     req.Targets,
-		Balance:     req.Balance,
-		HealthCheck: req.HealthCheck,
-		ConnLog:     req.ConnLog,
-		UDPIdleSec:  req.UDPIdleSec,
-		Remark:      req.Remark,
-	}, node.Address)
-	if errCode != "" {
-		writeError(w, http.StatusBadRequest, errCode, errMsg)
-		return
-	}
-
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-
-	created, err := s.store.CreateForward(ctx, store.Forward{
-		NodeID:      req.NodeID,
-		Name:        v.Name,
-		Listen:      v.Listen,
-		Port:        v.Port,
-		Network:     v.Network,
-		Targets:     v.Targets,
-		Balance:     v.Balance,
-		HealthCheck: v.HealthCheck,
-		ConnLog:     v.ConnLog,
-		UDPIdleSec:  v.UDPIdleSec,
-		Enabled:     enabled,
-		Remark:      v.Remark,
-	})
-	if err != nil {
-		var pce *store.PortConflictError
-		if errors.As(err, &pce) {
-			writeError(w, http.StatusConflict, "port_conflict", pce.Error())
-			return
-		}
-		if errors.Is(err, store.ErrPortConflict) {
-			writeError(w, http.StatusConflict, "port_conflict", err.Error())
-			return
-		}
-		s.serverError(w, r, "handleCreateForward", err)
-		return
-	}
-
-	s.applyChange(ctx, created.NodeID)
-	s.audit(ctx, admin.Username, "forward.create", fmt.Sprintf("%s/%s", node.Name, created.Name), map[string]any{
-		"node_id":    created.NodeID,
-		"forward_id": created.ID,
-		"port":       created.Port,
-		"network":    created.Network,
-	}, clientIPString(r))
-
-	writeJSON(w, http.StatusCreated, s.toForwardDTO(created, store.TrafficPair{}, store.TrafficPair{}))
+	writeError(w, http.StatusBadRequest, "bad_request", "POST /api/forwards requires relay_inbound_id or relay_forward_id")
 }
 
 func (s *Server) handleGetForward(w http.ResponseWriter, r *http.Request) {

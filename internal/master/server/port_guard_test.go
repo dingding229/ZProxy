@@ -251,7 +251,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 	}
 
 	// 2. 连上 mock Agent（支持 port.guard.v1），上报初始 off -> 主控不主动下发
-	agent := dialPGMockAgent(t, wsURL, tok1, []string{wire.CapPortGuard})
+	agent := dialPGMockAgent(t, wsURL, tok1, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent.SendReport(wire.PortGuardReport{
 		Time:     time.Now().Unix(),
@@ -403,7 +403,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 	// 11. 断开重连（有 confirmed 配置）-> 主控重发 confirmed=true
 	agent.Close()
 	time.Sleep(80 * time.Millisecond)
-	agent2 := dialPGMockAgent(t, wsURL, tok1, []string{wire.CapPortGuard})
+	agent2 := dialPGMockAgent(t, wsURL, tok1, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent2.SendReport(wire.PortGuardReport{
 		Time:     time.Now().Unix(),
@@ -423,7 +423,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 	agent2.Close()
 	time.Sleep(80 * time.Millisecond)
 	srv.portGuard.OnDatabaseRestored(ctx)
-	agent3 := dialPGMockAgent(t, wsURL, tok1, []string{wire.CapPortGuard})
+	agent3 := dialPGMockAgent(t, wsURL, tok1, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent3.SendReport(wire.PortGuardReport{
 		Time:     time.Now().Unix(),
@@ -454,7 +454,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 	}
 	agent3.Close()
 	time.Sleep(80 * time.Millisecond)
-	agent4 := dialPGMockAgent(t, wsURL, tok1, []string{wire.CapPortGuard})
+	agent4 := dialPGMockAgent(t, wsURL, tok1, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent4.SendReport(wire.PortGuardReport{
 		Time:     time.Now().Unix(),
@@ -545,7 +545,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	}
 	idStr := strconv.FormatInt(n.ID, 10)
 
-	agent := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent.SendReport(wire.PortGuardReport{Time: time.Now().Unix(), Revision: 0, State: store.PortGuardStateOff})
 	time.Sleep(60 * time.Millisecond)
@@ -625,7 +625,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	// #2: 重连后的首次上报若版本仍低 (rev=1 < 2) -> 说明 rev=2 apply 未送达，草稿作废恢复已确认配置 (port 443)
 	agent.Close()
 	time.Sleep(80 * time.Millisecond)
-	agent2 := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent2 := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent2.SendReport(wire.PortGuardReport{
 		Time:           time.Now().Unix(),
@@ -675,7 +675,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	// 模拟关闭指令未送达：Agent 断线重连后仍报 active rev=1
 	agent2.Close()
 	time.Sleep(80 * time.Millisecond)
-	agent3 := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent3 := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent3.SendReport(wire.PortGuardReport{
 		Time:           time.Now().Unix(),
@@ -706,7 +706,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	time.Sleep(60 * time.Millisecond)
 	agent3.Close()
 	time.Sleep(80 * time.Millisecond)
-	agent4 := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent4 := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent4.SendReport(wire.PortGuardReport{Time: time.Now().Unix(), Revision: 0, State: store.PortGuardStateOff})
 	select {
@@ -780,7 +780,7 @@ func TestPortGuardPutSendFailureRestoresState(t *testing.T) {
 	hbHello, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
 		AgentVersion:    "0.0.18",
 		ProtocolVersion: wire.ProtocolVersion,
-		Capabilities:    []string{wire.CapPortGuard},
+		Capabilities:    nil,
 	})
 	_ = conn.Write(cctx, websocket.MessageText, hbHello)
 	// 读取 welcome
@@ -831,7 +831,7 @@ func TestPortGuardOfflineDisableAndPureRelaxImmediate(t *testing.T) {
 	}
 	idStr := strconv.FormatInt(n.ID, 10)
 
-	agent := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent.SendReport(wire.PortGuardReport{Time: time.Now().Unix(), Revision: 0, State: store.PortGuardStateOff})
 	time.Sleep(50 * time.Millisecond)
@@ -885,7 +885,7 @@ func TestPortGuardOfflineDisableAndPureRelaxImmediate(t *testing.T) {
 		t.Fatalf("expected 200 for offline disable, got %d: %s", recOff.Code, recOff.Body.String())
 	}
 
-	agent2 := dialPGMockAgent(t, wsURL, tok, []string{wire.CapPortGuard})
+	agent2 := dialPGMockAgent(t, wsURL, tok, nil)
 	time.Sleep(80 * time.Millisecond)
 	agent2.SendReport(wire.PortGuardReport{
 		Time:           time.Now().Unix(),

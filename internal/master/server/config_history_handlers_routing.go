@@ -253,26 +253,6 @@ func (s *Server) restoreRouteSetFromHistory(ctx context.Context, objectID string
 	}, nil
 }
 
-func (s *Server) validateOutboundTagRef(ctx context.Context, tag string) error {
-	if tag == wire.OutboundTagDirect || tag == wire.OutboundTagBlock {
-		return nil
-	}
-	if strings.HasPrefix(tag, "out-") {
-		oid, err := strconv.ParseInt(strings.TrimPrefix(tag, "out-"), 10, 64)
-		if err != nil || oid <= 0 {
-			return fmt.Errorf("invalid outbound tag %q", tag)
-		}
-		if _, err := s.store.GetOutbound(ctx, oid); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf("referenced outbound %q no longer exists", tag)
-			}
-			return err
-		}
-		return nil
-	}
-	return fmt.Errorf("invalid outbound tag %q", tag)
-}
-
 // ---------- 5. Plan ----------
 
 func (s *Server) restorePlanFromHistory(ctx context.Context, objectID string, snapshot json.RawMessage) (HistoryRestoreResult, error) {

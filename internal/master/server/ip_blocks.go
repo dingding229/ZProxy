@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
-	"zproxy/internal/wire"
 )
 
 const maxIPBlockBatchCreate = 500
@@ -53,37 +51,6 @@ type ipBlockErrorItem struct {
 	Prefix  string `json:"prefix"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
-}
-
-type unsupportedNodeDTO struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-}
-
-type ipBlockSettingsResp struct {
-	store.IPBlockSettings
-	UnsupportedNodes []unsupportedNodeDTO `json:"unsupported_nodes"`
-}
-
-func (s *Server) listUnsupportedIPBlockNodes(ctx context.Context) []unsupportedNodeDTO {
-	out := make([]unsupportedNodeDTO, 0)
-	if s.store == nil {
-		return out
-	}
-	nodes, err := s.store.ListNodes(ctx)
-	if err != nil {
-		return out
-	}
-	for _, n := range nodes {
-		if !n.Enabled {
-			continue
-		}
-		if !nodeHasCapability(n.CapabilitiesJSON, wire.CapIPBlock) {
-			out = append(out, unsupportedNodeDTO{ID: n.ID, Name: n.Name})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
 }
 
 func (s *Server) notifyIPBlockAffected(blocks ...store.IPBlock) {
@@ -515,10 +482,7 @@ func (s *Server) handleBatchDeleteIPBlocks(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleGetIPBlockSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg := s.store.LoadIPBlockSettings(ctx)
-	writeJSON(w, http.StatusOK, ipBlockSettingsResp{
-		IPBlockSettings:  cfg,
-		UnsupportedNodes: s.listUnsupportedIPBlockNodes(ctx),
-	})
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request) {
@@ -555,10 +519,7 @@ func (s *Server) handlePutIPBlockSettings(w http.ResponseWriter, r *http.Request
 		"whitelist_cnt":  len(saved.Whitelist),
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, ipBlockSettingsResp{
-		IPBlockSettings:  saved,
-		UnsupportedNodes: s.listUnsupportedIPBlockNodes(ctx),
-	})
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Request) {

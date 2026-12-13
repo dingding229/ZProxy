@@ -157,10 +157,6 @@ func (s *Server) handleRunNodeDiag(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleRunNodeDiag", err)
 		return
 	}
-	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapDiag) {
-		writeError(w, http.StatusConflict, "agent_upgrade_required", "agent does not support diag.v1; please upgrade agent first")
-		return
-	}
 	if !s.hub.Online(id) {
 		writeError(w, http.StatusConflict, "node_offline", "node is offline")
 		return

@@ -70,34 +70,6 @@ func (s *Server) registerDefaultHistoryTypes() {
 
 // ---------- 1. Inbound ----------
 
-// recoverLegacyVLESSDecryption 处理旧历史快照中把 VLESS decryption="none" 误脱敏成占位符的情况（H4）：
-// 仅当占位符精确匹配 RedactString("none") 时恢复为 "none"，真正的 VLESS Encryption 密钥仍不可恢复。
-func recoverLegacyVLESSDecryption(protocol string, raw json.RawMessage) json.RawMessage {
-	if protocol != wire.ProtoVLESS || len(raw) == 0 {
-		return raw
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return raw
-	}
-	nonePlaceholder := store.RedactString("none")
-	changed := false
-	for _, k := range []string{"decryption", "encryption"} {
-		if s, ok := m[k].(string); ok && s == nonePlaceholder {
-			m[k] = "none"
-			changed = true
-		}
-	}
-	if !changed {
-		return raw
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return raw
-	}
-	return b
-}
-
 // filterExistingUserIDs 过滤快照中已被删除的用户 ID，避免回滚入站时触发外键失败（M14）。
 func (s *Server) filterExistingUserIDs(ctx context.Context, userIDs []int64) ([]int64, int, error) {
 	if len(userIDs) == 0 {
@@ -146,8 +118,7 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 
 	// 已存在对象的回滚 = 更新
 	if exists {
-		snapSettings := recoverLegacyVLESSDecryption(snap.Protocol, snap.Settings)
-		mergedSettings, merr := restoreRedactedFields(snapSettings, json.RawMessage(existing.SettingsJSON))
+		mergedSettings, merr := restoreRedactedFields(snap.Settings, json.RawMessage(existing.SettingsJSON))
 		if merr != nil {
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "invalid_snapshot", Message: "invalid inbound settings in snapshot"}
 		}
@@ -219,15 +190,14 @@ func (s *Server) restoreInboundFromHistory(ctx context.Context, objectID string,
 		}
 		return HistoryRestoreResult{}, nerr
 	}
-	snapSettings := recoverLegacyVLESSDecryption(snap.Protocol, snap.Settings)
-	if redactedPath := findRedactedFieldPath(snapSettings); redactedPath != "" {
+	if redactedPath := findRedactedFieldPath(snap.Settings); redactedPath != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{
 			Status:  http.StatusBadRequest,
 			Code:    "secret_unrecoverable",
 			Message: fmt.Sprintf("cannot recreate deleted inbound because sensitive field settings.%s was redacted", redactedPath),
 		}
 	}
-	validTag, validListen, validPort, errCode, errMsgOrSettings := validateInbound(snap.Tag, snap.Protocol, snap.Listen, snap.Port, snapSettings, nil)
+	validTag, validListen, validPort, errCode, errMsgOrSettings := validateInbound(snap.Tag, snap.Protocol, snap.Listen, snap.Port, snap.Settings, nil)
 	if errCode != "" {
 		return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: errCode, Message: errMsgOrSettings}
 	}
@@ -364,15 +334,7 @@ func (s *Server) restoreForwardFromHistory(ctx context.Context, objectID string,
 		}
 
 		var targetOpt *store.ForwardTargetUpdate
-		if existing.Kind == store.ForwardKindRelay && snap.Kind == store.ForwardKindGeneric {
-			targetOpt = &store.ForwardTargetUpdate{ResetToGeneric: true}
-		} else if existing.Kind == store.ForwardKindGeneric && snap.Kind == store.ForwardKindRelay {
-			return HistoryRestoreResult{}, &HistoryRestoreError{
-				Status:  http.StatusBadRequest,
-				Code:    "bad_request",
-				Message: "cannot convert generic forward to relay via history rollback",
-			}
-		} else if existing.Kind == store.ForwardKindRelay && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
+		if existing.Kind == store.ForwardKindRelay && (snap.RelayInboundID != nil || snap.RelayForwardID != nil) {
 			if snap.RelayForwardID != nil {
 				targetOpt = &store.ForwardTargetUpdate{RelayForwardID: snap.RelayForwardID}
 			} else if snap.RelayInboundID != nil {

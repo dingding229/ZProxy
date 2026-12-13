@@ -326,9 +326,6 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			log.Warn("load secret key for node token encryption failed", "err", err)
 		}
 	}
-	if h != nil && len(s.nodeTokenKey) > 0 {
-		h.SetTokenKey(s.nodeTokenKey)
-	}
 	if s.ipBlock == nil {
 		s.ipBlock = newIPBlockManager(cfg, st, h, log, s.ipBlockNow)
 		if s.ipBlockDebounce > 0 {
@@ -533,7 +530,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/forwards/{id}", s.handleDeleteForward)
 	mux.HandleFunc("POST /api/forwards/{id}/enable", s.handleSetForwardEnabled(true))
 	mux.HandleFunc("POST /api/forwards/{id}/disable", s.handleSetForwardEnabled(false))
-	mux.HandleFunc("POST /api/forwards/{id}/convert-to-relay", s.handleConvertForwardToRelay)
 	mux.HandleFunc("GET /api/forwards/{id}/traffic", s.handleForwardTraffic)
 	mux.HandleFunc("GET /api/forwards/{id}/conn-logs", s.handleForwardConnLogs)
 	mux.HandleFunc("GET /api/forward-conn-logs", s.handleAllForwardConnLogs)
@@ -732,11 +728,6 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.log.Info("http listening", "addr", ln.Addr().String(), "base_path", s.cfg.BasePath, "admin_path", s.AdminPath())
-	if n, err := s.store.SanitizeConfigHistoryProxySecrets(ctx); err != nil {
-		s.log.Warn("sanitize config_history proxy secrets failed", "err", err)
-	} else if n > 0 {
-		s.log.Info("sanitized legacy agent_release_proxy secrets in config_history", "rows", n)
-	}
 	if s.ipBlock != nil {
 		s.ipBlock.StartExpiryWatcher(s.baseCtx, &s.bgWg)
 		defer s.ipBlock.Stop()

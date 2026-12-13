@@ -117,7 +117,7 @@ func WithPongTimeout(d time.Duration) Option {
 	}
 }
 
-// WithCapabilities 设置 Hello 握手上报的能力列表（未设置时默认上报 CapRouting）。
+// WithCapabilities 设置 Hello 握手上报的能力列表。
 func WithCapabilities(caps []string) Option {
 	return func(c *Client) {
 		c.capabilities = append([]string(nil), caps...)

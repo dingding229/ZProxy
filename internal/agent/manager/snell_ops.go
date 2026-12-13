@@ -36,13 +36,6 @@ func (m *Manager) CollectSnellTraffic(ctx context.Context) {
 	}
 }
 
-func (m *Manager) HasSnellUser(userID int64) bool {
-	if m.snellMgr == nil {
-		return false
-	}
-	return m.snellMgr.HasUser(userID)
-}
-
 func (m *Manager) ListSnellConns(userID int64) []wire.ConnInfo {
 	if m.snellMgr == nil {
 		return nil

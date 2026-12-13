@@ -62,24 +62,12 @@ const (
 	TypeLogReport          Type = "log.report"           // A→M 上报聚合后的 Warn/Error 日志（LOG1）
 )
 
-// Agent 能力标识（Hello.Capabilities）。主控只向声明了对应能力的 Agent 下发相关配置，
-// 不支持时在界面提示升级 Agent，而不是静默忽略。
+// Agent 能力标识（Hello.Capabilities）。
 const (
-	CapRouting             = "routing.v1"               // 支持 ConfigApply.Outbounds / Routing / GeoData（E2）
-	CapSnell               = "snell.v1"                 // 节点具备可用的 snell-server（内置或显式配置）（SN1）
-	CapAccessAudit         = "access.audit.v1"          // 支持按用户访问日志查询与 Snell 审计（NF3）
-	CapShadowTLS           = "shadowtls.v1"             // 支持 ShadowTLS v3 入站外层封装（V9E）
-	CapDiag                = "diag.v1"                  // 支持节点一键自检（DIAG1）
-	CapAccessStats         = "access.stats.v1"          // 支持按天聚合访问记录统计、全用户统计与心跳上报访问日志占用（ALS1）
-	CapDecoyV2             = "decoy.v2"                 // 支持偷自己诱饵站点 Caddy v2 伪装与内容模式（DCY1）
-	CapIPBlock             = "ip.block.v1"              // 支持来源 IP 屏蔽（IPBLOCK1）
-	CapIPList              = "ip.list.v1"               // 支持国家/运营商/订阅名单屏蔽（IPLIST1）
-	CapPortGuard           = "port.guard.v1"            // 支持节点端口防护（PORTGUARD1）
-	CapLogReport           = "log.report.v1"            // 支持 Agent 上报聚合错误/警告日志（LOG1）
-	CapTrafficV2           = "traffic.v2"               // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
-	CapAccessControlStrict = "access.control.strict.v1" // 支持严格访问控制模式及严格域名规则优先于端口启发式（N14）
-	CapUpgradeV2           = "upgrade.v2"               // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
-	CapUpgradeBindV1       = "upgrade.bind.v1"          // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
+	CapSnell         = "snell.v1"        // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapTrafficV2     = "traffic.v2"      // 支持分批流量、traffic.nack 拆分重试与网卡分时快照（TRAFFIC-V1）
+	CapUpgradeV2     = "upgrade.v2"      // 支持严格非空升级阶段与 upgrade.result.ack 持久 outbox 确认（N09/N26）
+	CapUpgradeBindV1 = "upgrade.bind.v1" // 支持不可重用任务绑定（task_uid/db_instance_id/expected_sha256/generation）与多任务待报保全（R5-07/R5-08）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -159,7 +147,7 @@ type Welcome struct {
 	ServerTime           int64  `json:"server_time"` // unix 秒
 	HeartbeatIntervalSec int    `json:"heartbeat_interval_sec"`
 	TrafficIntervalSec   int    `json:"traffic_interval_sec"`
-	// Capabilities 是主控声明支持的可选能力（例如 CapLogReport）。旧主控不发送，旧 Agent 忽略。
+	// Capabilities 是主控声明支持的可选能力。
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
@@ -176,9 +164,6 @@ const (
 	ProtoHysteria2   = "hysteria2"   // apernet/hysteria 库承载
 	ProtoAnyTLS      = "anytls"
 	ProtoSnell       = "snell"
-
-	// Deprecated: 由迁移 00003 改写为 ProtoVLESS + tcp + reality。新代码不得再使用。
-	ProtoVLESSReality = "vless_reality"
 )
 
 // ConfigApply 是节点的完整期望状态。Agent 必须自行与当前状态做差异：
@@ -192,7 +177,7 @@ type ConfigApply struct {
 	Forwards []ForwardSpec `json:"forwards,omitempty"`
 	// Probes 是周期延迟探测配置（E6）。nil 表示不探测。旧 Agent 忽略该字段。
 	Probes *ProbeSpec `json:"probes,omitempty"`
-	// 以下为出站与分流（E2），只下发给声明了 CapRouting 的 Agent。
+	// 以下为出站与分流（E2）。
 	// Outbounds 是除内置 direct / block 之外的出站；Routing 为 nil 时全部走 direct（即旧行为）。
 	Outbounds []OutboundItem `json:"outbounds,omitempty"`
 	Routing   *RoutingSpec   `json:"routing,omitempty"`
@@ -419,16 +404,6 @@ type Hysteria2Settings struct {
 	// 端口跳跃：Agent 在 table inet zproxy 内把该 UDP 范围重定向到 Port；0 为不启用。
 	PortHopStart int `json:"port_hop_start,omitempty"`
 	PortHopEnd   int `json:"port_hop_end,omitempty"`
-}
-
-// Deprecated: 仅供迁移读取旧数据，新代码使用 VLESSSettings。
-type VLESSRealitySettings struct {
-	Flow        string   `json:"flow"`         // "" 或 "xtls-rprx-vision"
-	Dest        string   `json:"dest"`         // 回落目标 host:port，例如 "www.microsoft.com:443"
-	ServerNames []string `json:"server_names"` // 允许的 SNI
-	PrivateKey  string   `json:"private_key"`  // x25519，base64 raw url
-	ShortIDs    []string `json:"short_ids"`    // hex
-	UDP         bool     `json:"udp"`
 }
 
 type AnyTLSSettings struct {

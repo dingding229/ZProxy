@@ -105,7 +105,7 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "done")
 
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
-		AgentVersion: "0.0.6", ProtocolVersion: wire.ProtocolVersion, Capabilities: []string{wire.CapRouting, wire.CapAccessAudit},
+		AgentVersion: "1.0.0", ProtocolVersion: wire.ProtocolVersion,
 	})
 	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)
@@ -249,7 +249,7 @@ func TestACS1SingleNodeAccessEntriesFallbackSort(t *testing.T) {
 	defer conn.Close(websocket.StatusNormalClosure, "done")
 
 	helloBytes, _ := wire.Encode(wire.TypeHello, "", wire.Hello{
-		AgentVersion: "0.0.8", ProtocolVersion: wire.ProtocolVersion, Capabilities: []string{wire.CapAccessAudit},
+		AgentVersion: "1.0.0", ProtocolVersion: wire.ProtocolVersion,
 	})
 	if err := conn.Write(wsCtx, websocket.MessageText, helloBytes); err != nil {
 		t.Fatalf("write hello: %v", err)

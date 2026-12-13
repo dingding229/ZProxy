@@ -85,11 +85,6 @@ func (q *policyQueue) notify() {
 	}
 }
 
-// EnqueueSnapshot 入队无版本号全量快照类策略任务（兼容旧主控/测试，rev=0）。
-func (q *policyQueue) EnqueueSnapshot(kind policySnapshotKind, fn func()) {
-	q.EnqueueSnapshotWithRev(kind, 0, fn)
-}
-
 // EnqueueSnapshotWithRev 按策略类别入队全量快照任务（R5-14）：
 // 对具备单调代次保证的类别（kind.hasMonotonicRev()），若已见过更高正代次
 // （rev < maxSnapRev[kind]，或已存在正代次时收到 rev<=0），拒绝覆盖并返回 false；

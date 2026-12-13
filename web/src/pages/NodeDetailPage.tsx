@@ -39,9 +39,9 @@ import { PortGuardPendingBanner } from '@/components/nodes/PortGuardPendingBanne
 const EditNodeDialog = lazy(() =>
   import('@/components/EditNodeDialog').then((m) => ({ default: m.EditNodeDialog })),
 )
-const ForwardFormDialog = lazy(() =>
-  import('@/components/forwards/ForwardFormDialog').then((m) => ({
-    default: m.ForwardFormDialog,
+const AddRelayDialog = lazy(() =>
+  import('@/components/forwards/AddRelayDialog').then((m) => ({
+    default: m.AddRelayDialog,
   })),
 )
 const NodeDiagDialog = lazy(() =>
@@ -389,7 +389,7 @@ export function NodeDetailPage({
       )}
       {createFwdOpen && (
         <Suspense fallback={null}>
-          <ForwardFormDialog open={createFwdOpen} onOpenChange={setCreateFwdOpen} defaultNodeId={nodeId} />
+          <AddRelayDialog open={createFwdOpen} onOpenChange={setCreateFwdOpen} />
         </Suspense>
       )}
 

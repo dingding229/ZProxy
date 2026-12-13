@@ -120,16 +120,6 @@ export const hysteria2SettingsSchema = z.object({
 })
 export type Hysteria2Settings = z.infer<typeof hysteria2SettingsSchema>
 
-export const vlessRealitySettingsSchema = z.object({
-  flow: z.string(),
-  dest: z.string().min(1),
-  server_names: z.array(z.string()).min(1),
-  private_key: z.string().optional(), // 列表接口脱敏不返回私钥，详情接口返回
-  short_ids: z.array(z.string()),
-  udp: z.boolean(),
-})
-export type VLESSRealitySettings = z.infer<typeof vlessRealitySettingsSchema>
-
 export const anytlsSettingsSchema = z.object({
   security: z.enum(['tls', 'reality']).optional(),
   cert_pem: z.string().optional(),
@@ -175,7 +165,6 @@ export const inboundSettingsSchema = z.union([
   trojanSettingsSchema,
   vmessSettingsSchema,
   hysteria2SettingsSchema,
-  vlessRealitySettingsSchema,
   anytlsSettingsSchema,
   snellSettingsSchema,
   z.record(z.string(), z.unknown()),

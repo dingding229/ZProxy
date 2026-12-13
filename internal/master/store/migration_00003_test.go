@@ -43,7 +43,15 @@ func TestMigration00003VLESSUnify(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO nodes(id, name, address, token_hash, created_at, updated_at) VALUES(1, 'n1', '1.2.3.4', 'hash', 1, 1)`); err != nil {
 		t.Fatalf("insert node: %v", err)
 	}
-	legacy := wire.VLESSRealitySettings{
+	type legacyVLESSRealitySettings struct {
+		Flow        string   `json:"flow"`
+		Dest        string   `json:"dest"`
+		ServerNames []string `json:"server_names"`
+		PrivateKey  string   `json:"private_key"`
+		ShortIDs    []string `json:"short_ids"`
+		UDP         bool     `json:"udp"`
+	}
+	legacy := legacyVLESSRealitySettings{
 		Flow:        "xtls-rprx-vision",
 		Dest:        "www.microsoft.com:443",
 		ServerNames: []string{"www.microsoft.com", "microsoft.com"},
@@ -110,10 +118,10 @@ func TestMigration00003VLESSUnify(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT protocol, settings_json FROM inbounds WHERE id=1`).Scan(&proto, &settingsStr); err != nil {
 		t.Fatalf("query downgraded row: %v", err)
 	}
-	if proto != wire.ProtoVLESSReality {
-		t.Fatalf("downgraded protocol = %q, want %q", proto, wire.ProtoVLESSReality)
+	if proto != "vless_reality" {
+		t.Fatalf("downgraded protocol = %q, want %q", proto, "vless_reality")
 	}
-	var downgraded wire.VLESSRealitySettings
+	var downgraded legacyVLESSRealitySettings
 	if err := json.Unmarshal([]byte(settingsStr), &downgraded); err != nil {
 		t.Fatalf("unmarshal downgraded VLESSRealitySettings (%s): %v", settingsStr, err)
 	}

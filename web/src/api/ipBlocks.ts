@@ -46,13 +46,6 @@ export const ipBlockCreateResponseSchema = z.object({
 
 export type IPBlockCreateResponse = z.output<typeof ipBlockCreateResponseSchema>
 
-export const unsupportedNodeSchema = z.object({
-  id: z.number(),
-  name: z.string(),
-})
-
-export type UnsupportedNode = z.output<typeof unsupportedNodeSchema>
-
 export type IPBlockAutoMode = 'off' | 'observe' | 'enforce'
 
 export const ipBlockSettingsSchema = z.object({
@@ -65,7 +58,6 @@ export const ipBlockSettingsSchema = z.object({
   known_ip_days: z.number().default(30),
   ipv6_prefix: z.number().default(64),
   whitelist: z.array(z.string()).nullish().transform((v) => v ?? []),
-  unsupported_nodes: z.array(unsupportedNodeSchema).nullish().transform((v) => v ?? []),
 })
 
 export type IPBlockSettings = z.output<typeof ipBlockSettingsSchema>
