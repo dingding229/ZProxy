@@ -6,7 +6,7 @@ require (
 	github.com/apernet/hysteria/core/v2 v2.14.0
 	github.com/apernet/hysteria/extras/v2 v2.14.0
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/miekg/dns v1.1.72
 	github.com/pires/go-proxyproto v0.15.0
 	github.com/pressly/goose/v3 v3.30.2
