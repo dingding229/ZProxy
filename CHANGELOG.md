@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增
+- **出站支持分别选择服务器本机 IPv4 / IPv6 出口地址**（需 Agent `1.0.2` 及以上版本声明 `outbound.send_through_dual.v1` 能力）：
+  - Agent 心跳自动采集并上报宿主机可用网卡 IPv4/IPv6 地址列表（`local_addrs`，排除回环、链路本地、组播、常见容器虚拟网卡及 IPv6 临时隐私地址，保留 NAT 内网地址并标注 `public`/`private`），主控经迁移 `00006_node_local_addrs.sql` 持久化并在节点详情页展示「本机 IP」列表。
+  - 自定义直连（`direct`）以及 SOCKS5 / HTTP 代理出站新增 `send_through_v4` 与 `send_through_v6` 字段（兼容旧单字段 `send_through`）；内核按目标地址族分别绑定 IPv4/IPv6 源地址，绑定失败显式报错不静默回退；对不支持双栈能力的老 Agent 自动降级为单个 `send_through`（IPv4 优先）。
+  - 出站表单将出口源 IP 拆分为「IPv4 出口」与「IPv6 出口」下拉框（选定具体节点时列出该节点本机地址及系统默认/手动输入；选全局时锁定系统默认并提示；老 Agent 提示升级），路由方案出站选择器同步展示 V4/V6 出口摘要。
+
 ---
 
 ## [1.0.6] - 2026-12-14

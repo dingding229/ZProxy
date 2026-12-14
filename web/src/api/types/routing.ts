@@ -5,8 +5,10 @@ import { ApiError } from '../http'
 export type OutboundType = 'direct' | 'socks5' | 'http' | 'node' | 'wireguard'
 
 export interface OutboundSettings {
-  // direct
+  // direct / socks5 / http
   send_through?: string
+  send_through_v4?: string
+  send_through_v6?: string
   domain_strategy?: string
   // socks5 / http
   server?: string

@@ -10,10 +10,12 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/outbound/bindlog"
 )
 
 const defaultDialTimeout = 10 * time.Second
@@ -21,17 +23,21 @@ const defaultDialTimeout = 10 * time.Second
 var ErrUDPDisabled = errors.New("socks5 outbound: udp disabled")
 
 type Config struct {
-	Server   string
-	Port     int
-	Username string
-	Password string
-	UDP      bool
+	Server        string
+	Port          int
+	Username      string
+	Password      string
+	UDP           bool
+	SendThroughV4 string
+	SendThroughV6 string
 }
 
 type Outbound struct {
 	cfg               Config
 	addr              string
 	dialer            net.Dialer
+	sendV4            netip.Addr
+	sendV6            netip.Addr
 	testAfterResponse func() // 仅单测用于确定性复现 dctx 超时竞态
 }
 
@@ -41,11 +47,68 @@ func New(cfg Config) (*Outbound, error) {
 	if cfg.Server == "" || cfg.Port <= 0 || cfg.Port > 65535 {
 		return nil, fmt.Errorf("socks5 outbound: invalid server %s:%d", cfg.Server, cfg.Port)
 	}
+	var sendV4, sendV6 netip.Addr
+	if s := strings.TrimSpace(cfg.SendThroughV4); s != "" {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.IsValid() || a.Zone() != "" || !a.Unmap().Is4() {
+			return nil, fmt.Errorf("socks5 outbound: invalid send_through_v4 %q", cfg.SendThroughV4)
+		}
+		sendV4 = a.Unmap()
+	}
+	if s := strings.TrimSpace(cfg.SendThroughV6); s != "" {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.IsValid() || a.Zone() != "" || !a.Unmap().Is6() {
+			return nil, fmt.Errorf("socks5 outbound: invalid send_through_v6 %q", cfg.SendThroughV6)
+		}
+		sendV6 = a.Unmap()
+	}
 	return &Outbound{
 		cfg:    cfg,
 		addr:   net.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Port)),
 		dialer: net.Dialer{Timeout: defaultDialTimeout},
+		sendV4: sendV4,
+		sendV6: sendV6,
 	}, nil
+}
+
+func (o *Outbound) dialServer(ctx context.Context) (net.Conn, error) {
+	if !o.sendV4.IsValid() && !o.sendV6.IsValid() {
+		return o.dialer.DialContext(ctx, "tcp", o.addr)
+	}
+	var targetIP netip.Addr
+	if a, err := netip.ParseAddr(strings.Trim(o.cfg.Server, "[]")); err == nil && a.IsValid() {
+		targetIP = a.Unmap()
+	} else {
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", o.cfg.Server)
+		if err != nil || len(ips) == 0 {
+			if err != nil {
+				return nil, fmt.Errorf("resolve %s: %w", o.cfg.Server, err)
+			}
+			return nil, fmt.Errorf("resolve %s: no IP", o.cfg.Server)
+		}
+		targetIP = ips[0].Unmap()
+	}
+	d := o.dialer
+	network := "tcp4"
+	var bound netip.Addr
+	if targetIP.Is4() {
+		if o.sendV4.IsValid() {
+			d.LocalAddr = &net.TCPAddr{IP: net.IP(o.sendV4.AsSlice())}
+			bound = o.sendV4
+		}
+	} else {
+		network = "tcp6"
+		if o.sendV6.IsValid() {
+			d.LocalAddr = &net.TCPAddr{IP: net.IP(o.sendV6.AsSlice())}
+			bound = o.sendV6
+		}
+	}
+	conn, err := d.DialContext(ctx, network, net.JoinHostPort(targetIP.String(), strconv.Itoa(o.cfg.Port)))
+	if err != nil && bound.IsValid() {
+		bindlog.WarnIfLocalBindError("socks5 outbound: bind local source failed", bound.String(), err, "server", o.addr)
+		return nil, fmt.Errorf("via local %s: %w", bound.String(), err)
+	}
+	return conn, err
 }
 
 func (o *Outbound) Close() error { return nil }
@@ -58,7 +121,7 @@ func (o *Outbound) handshake(ctx context.Context) (net.Conn, error) {
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	conn, err := o.dialer.DialContext(dctx, "tcp", o.addr)
+	conn, err := o.dialServer(dctx)
 	if err != nil {
 		return nil, fmt.Errorf("socks5 outbound: dial %s: %w", o.addr, err)
 	}

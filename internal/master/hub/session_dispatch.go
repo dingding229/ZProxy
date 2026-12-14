@@ -175,6 +175,10 @@ func (s *session) handleHeartbeat(env wire.Envelope) {
 
 	// 处理 Agent 上报的公网 IPv4 / IPv6（仅当值变化时写库；地址为空或非法时自动填入）。
 	s.handleReportedPublicIPs(hb.PublicIPv4, hb.PublicIPv6, now.Unix())
+	// 处理 Agent 上报的本机可用出口地址列表（仅当列表变化时写库，EGRESSIP）。
+	if len(hb.LocalAddrs) > 0 {
+		s.handleReportedLocalAddrs(hb.LocalAddrs)
+	}
 
 	// 网卡累计差值入库与服务器额度实时评估：
 	// 在线状态已由内存 session 与 setHeartbeat 实时维护；空载/极小控制面流量按 60s 或 >=64KiB 合并落库，

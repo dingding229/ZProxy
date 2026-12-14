@@ -249,6 +249,12 @@ func MaskOutboundSettings(typ string, stored string) json.RawMessage {
 			"udp":          s.UDP,
 			"has_password": hasPass,
 		}
+		if s.SendThroughV4 != "" {
+			m["send_through_v4"] = s.SendThroughV4
+		}
+		if s.SendThroughV6 != "" {
+			m["send_through_v6"] = s.SendThroughV6
+		}
 		b, _ := json.Marshal(m)
 		return b
 
@@ -265,6 +271,12 @@ func MaskOutboundSettings(typ string, stored string) json.RawMessage {
 			"tls":          s.TLS,
 			"server_name":  s.ServerName,
 			"has_password": hasPass,
+		}
+		if s.SendThroughV4 != "" {
+			m["send_through_v4"] = s.SendThroughV4
+		}
+		if s.SendThroughV6 != "" {
+			m["send_through_v6"] = s.SendThroughV6
 		}
 		b, _ := json.Marshal(m)
 		return b

@@ -30,6 +30,7 @@ import { RouteRuleDialog } from './RouteRuleDialog'
 import { RouteRulesCard } from './RouteRulesCard'
 import { RouteSetConfigCard } from './RouteSetConfigCard'
 import { RouteSetDialogs, type DiscardAction } from './RouteSetDialogs'
+import { formatOutboundEgressSummary } from './outboundFormConfig'
 
 function toDraft(r: RouteRuleItem): RouteRuleDraft {
   return {
@@ -141,7 +142,10 @@ export function RouteSetsTab() {
     const m = new Map<string, string>()
     m.set('direct', 'direct（直连）')
     m.set('block', 'block（屏蔽）')
-    for (const o of outbounds) m.set(o.tag, `${o.name} (${o.tag})`)
+    for (const o of outbounds) {
+      const egress = formatOutboundEgressSummary(o)
+      m.set(o.tag, egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`)
+    }
     return m
   }, [outbounds])
 
@@ -149,11 +153,14 @@ export function RouteSetsTab() {
     () => [
       { value: 'direct', label: 'direct（直连）' },
       { value: 'block', label: 'block（屏蔽）' },
-      ...outbounds.map((o) => ({
-        value: o.tag,
-        label: `${o.name} (${o.tag})`,
-        badge: o.node_id ? '单节点' : '全局',
-      })),
+      ...outbounds.map((o) => {
+        const egress = formatOutboundEgressSummary(o)
+        return {
+          value: o.tag,
+          label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
+          badge: o.node_id ? '单节点' : '全局',
+        }
+      }),
     ],
     [outbounds],
   )

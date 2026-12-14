@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 
@@ -41,12 +42,13 @@ func BuildRoutingForNode(
 	if node.RouteSetID == nil || *node.RouteSetID <= 0 {
 		return nil, nil, nil, nil
 	}
-	return expandRouteSetForNode(ctx, st, node.ID, *node.RouteSetID, decryptor)
+	supportsDual := store.NodeHasCapability(node.CapabilitiesJSON, wire.CapOutboundSendThroughDual)
+	return expandRouteSetForNode(ctx, st, node.ID, *node.RouteSetID, supportsDual, decryptor)
 }
 
 // ValidateNodeRouteSet 校验将 routeSetID 绑定到 nodeID 时是否存在环、跨节点绑定的出站或失效凭据。
 func ValidateNodeRouteSet(ctx context.Context, st *store.Store, nodeID, routeSetID int64) error {
-	_, _, _, err := expandRouteSetForNode(ctx, st, nodeID, routeSetID, nil)
+	_, _, _, err := expandRouteSetForNode(ctx, st, nodeID, routeSetID, true, nil)
 	return err
 }
 
@@ -55,6 +57,7 @@ func expandRouteSetForNode(
 	st *store.Store,
 	nodeID int64,
 	routeSetID int64,
+	supportsDualSendThrough bool,
 	decryptor OutboundDecryptor,
 ) ([]wire.OutboundItem, *wire.RoutingSpec, *wire.GeoDataSpec, error) {
 	rs, err := st.GetRouteSet(ctx, routeSetID)
@@ -191,6 +194,8 @@ func expandRouteSetForNode(
 			}
 		}
 
+		settings = adaptOutboundSendThroughForCapability(ob.Type, settings, supportsDualSendThrough)
+
 		outItems = append(outItems, wire.OutboundItem{
 			Tag:      ob.Tag(),
 			Type:     ob.Type,
@@ -249,6 +254,80 @@ func expandRouteSetForNode(
 	}
 
 	return outItems, routingSpec, geoSpec, nil
+}
+
+// adaptOutboundSendThroughForCapability 按目标节点是否声明 CapOutboundSendThroughDual 调整出站源地址下发（EGRESSIP）：
+// - 不支持双栈的老 Agent：direct 降级为单个 SendThrough（IPv4 优先，否则 IPv6），socks5/http 剥离 send_through_v4/v6；
+// - 支持双栈的新 Agent：保留 SendThroughV4/SendThroughV6 原样下发。
+func adaptOutboundSendThroughForCapability(typ string, raw json.RawMessage, supportsDual bool) json.RawMessage {
+	if supportsDual || len(raw) == 0 {
+		return raw
+	}
+	switch typ {
+	case wire.OutboundTypeDirect:
+		var cfg wire.DirectOutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return raw
+		}
+		if cfg.SendThroughV4 == "" && cfg.SendThroughV6 == "" {
+			return raw
+		}
+		var v4, v6 string
+		if s := strings.TrimSpace(cfg.SendThrough); s != "" {
+			if a, err := netip.ParseAddr(s); err == nil && a.IsValid() && a.Zone() == "" {
+				u := a.Unmap()
+				if u.Is4() {
+					v4 = u.String()
+				} else {
+					v6 = u.String()
+				}
+			}
+		}
+		if s := strings.TrimSpace(cfg.SendThroughV4); s != "" {
+			v4 = s
+		}
+		if s := strings.TrimSpace(cfg.SendThroughV6); s != "" {
+			v6 = s
+		}
+		if v4 != "" {
+			cfg.SendThrough = v4
+		} else if v6 != "" {
+			cfg.SendThrough = v6
+		}
+		cfg.SendThroughV4 = ""
+		cfg.SendThroughV6 = ""
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+
+	case wire.OutboundTypeSocks5:
+		var cfg wire.Socks5OutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil || (cfg.SendThroughV4 == "" && cfg.SendThroughV6 == "") {
+			return raw
+		}
+		cfg.SendThroughV4 = ""
+		cfg.SendThroughV6 = ""
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+
+	case wire.OutboundTypeHTTP:
+		var cfg wire.HTTPOutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil || (cfg.SendThroughV4 == "" && cfg.SendThroughV6 == "") {
+			return raw
+		}
+		cfg.SendThroughV4 = ""
+		cfg.SendThroughV6 = ""
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+
+	default:
+		return raw
+	}
 }
 
 func checkOutboundLoop(ctx context.Context, st *store.Store, srcNodeID int64, ob store.Outbound, visited map[int64]bool, outboundsMap map[int64]store.Outbound) error {

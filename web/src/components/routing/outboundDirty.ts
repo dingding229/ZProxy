@@ -22,7 +22,8 @@ export interface OutboundCreateDraft {
   username: string
   password: string
   useTls: boolean
-  sendThrough: string
+  sendThroughV4: string
+  sendThroughV6: string
   domainStrategy: string
   targetInboundId: string
   viaUserId: string
@@ -67,7 +68,9 @@ export function isCreateOutboundDirty(draft: OutboundCreateDraft): boolean {
         draft.server !== '' ||
         draft.port !== DEFAULT_SOCKS5_PORT ||
         draft.username !== '' ||
-        draft.password !== ''
+        draft.password !== '' ||
+        draft.sendThroughV4 !== '' ||
+        draft.sendThroughV6 !== ''
       )
     case 'http':
       return (
@@ -75,11 +78,13 @@ export function isCreateOutboundDirty(draft: OutboundCreateDraft): boolean {
         draft.port !== DEFAULT_HTTP_PORT ||
         draft.username !== '' ||
         draft.password !== '' ||
-        draft.useTls !== false
+        draft.useTls !== false ||
+        draft.sendThroughV4 !== '' ||
+        draft.sendThroughV6 !== ''
       )
     case 'node':
       return draft.targetInboundId !== '' || draft.viaUserId !== ''
     case 'direct':
-      return draft.sendThrough !== '' || draft.domainStrategy !== ''
+      return draft.sendThroughV4 !== '' || draft.sendThroughV6 !== '' || draft.domainStrategy !== ''
   }
 }

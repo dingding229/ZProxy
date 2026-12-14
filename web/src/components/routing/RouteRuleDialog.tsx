@@ -12,6 +12,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, type SelectOption } from '@/components/ui/select'
+import { formatOutboundEgressSummary } from './outboundFormConfig'
 
 function splitList(raw: string): string[] | undefined {
   const arr = raw
@@ -106,11 +107,14 @@ export function RouteRuleDialog({
     () => [
       { value: 'direct', label: 'direct（直连）' },
       { value: 'block', label: 'block（屏蔽拒绝）' },
-      ...outbounds.map((o) => ({
-        value: o.tag,
-        label: `${o.name} (${o.tag})`,
-        badge: o.node_id ? '单节点' : '全局',
-      })),
+      ...outbounds.map((o) => {
+        const egress = formatOutboundEgressSummary(o)
+        return {
+          value: o.tag,
+          label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
+          badge: o.node_id ? '单节点' : '全局',
+        }
+      }),
     ],
     [outbounds],
   )

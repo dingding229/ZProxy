@@ -1,10 +1,12 @@
 import { Info, Sparkles } from 'lucide-react'
+import type { NodeItem } from '@/api/nodes'
 import type { OutboundItem } from '@/api/routing'
 import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { DOMAIN_STRATEGIES, MODE_CARDS, type CreateMode } from './outboundFormConfig'
+import { SendThroughFields } from './SendThroughFields'
 
 export function OutboundModePicker({
   mode,
@@ -57,6 +59,7 @@ export function OutboundModePicker({
 export function OutboundModeFields({
   mode,
   editing,
+  selectedNode,
   server,
   onServerChange,
   port,
@@ -73,8 +76,10 @@ export function OutboundModeFields({
   onViaUserIdChange,
   inboundOptions,
   userOptions,
-  sendThrough,
-  onSendThroughChange,
+  sendThroughV4,
+  onSendThroughV4Change,
+  sendThroughV6,
+  onSendThroughV6Change,
   domainStrategy,
   onDomainStrategyChange,
   secretKey,
@@ -92,6 +97,7 @@ export function OutboundModeFields({
 }: {
   mode: CreateMode
   editing: OutboundItem | null
+  selectedNode: NodeItem | null
   server: string
   onServerChange: (v: string) => void
   port: string
@@ -108,8 +114,10 @@ export function OutboundModeFields({
   onViaUserIdChange: (v: string) => void
   inboundOptions: SelectOption[]
   userOptions: SelectOption[]
-  sendThrough: string
-  onSendThroughChange: (v: string) => void
+  sendThroughV4: string
+  onSendThroughV4Change: (v: string) => void
+  sendThroughV6: string
+  onSendThroughV6Change: (v: string) => void
   domainStrategy: string
   onDomainStrategyChange: (v: string) => void
   secretKey: string
@@ -187,6 +195,15 @@ export function OutboundModeFields({
             <span>启用 HTTPS（TLS）连接上游 HTTP 代理</span>
           </label>
         )}
+        <div className="border-t border-border pt-2.5">
+          <SendThroughFields
+            selectedNode={selectedNode}
+            sendThroughV4={sendThroughV4}
+            onSendThroughV4Change={onSendThroughV4Change}
+            sendThroughV6={sendThroughV6}
+            onSendThroughV6Change={onSendThroughV6Change}
+          />
+        </div>
       </div>
     )
   }
@@ -227,17 +244,14 @@ export function OutboundModeFields({
   if (mode === 'direct') {
     return (
       <div className="grid grid-cols-1 gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5 sm:grid-cols-2">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="ob-send-through">出口源 IP（send_through，可选）</Label>
-          <Input
-            id="ob-send-through"
-            className="tabular-mono"
-            value={sendThrough}
-            onChange={(e) => onSendThroughChange(e.target.value)}
-            placeholder="例如：203.0.113.10 或 2001:db8::1"
-          />
-        </div>
-        <div className="flex flex-col gap-1.5">
+        <SendThroughFields
+          selectedNode={selectedNode}
+          sendThroughV4={sendThroughV4}
+          onSendThroughV4Change={onSendThroughV4Change}
+          sendThroughV6={sendThroughV6}
+          onSendThroughV6Change={onSendThroughV6Change}
+        />
+        <div className="flex flex-col gap-1.5 sm:col-span-2">
           <Label>域名解析策略</Label>
           <Select
             value={domainStrategy}

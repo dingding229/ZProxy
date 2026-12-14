@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"strings"
 	"sync"
@@ -35,9 +36,10 @@ type session struct {
 	mu                sync.Mutex
 	lastHeartbeatAt   time.Time
 	lastDBSeenAt      time.Time
-	lastReportedV4    string
-	lastReportedV6    string
-	reportedIPChecked bool
+	lastReportedV4     string
+	lastReportedV6     string
+	lastLocalAddrsJSON string
+	reportedIPChecked  bool
 	hasFlushedNet     bool
 	lastFlushedRx     uint64
 	lastFlushedTx     uint64
@@ -48,19 +50,20 @@ type session struct {
 func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
 	ctx, cancel := context.WithCancel(h.baseCtx)
 	s := &session{
-		hub:            h,
-		nodeID:         nodeID,
-		nodeName:       nodeName,
-		remoteIP:       remoteIP,
-		connectedAt:    now,
-		conn:           conn,
-		ctx:            ctx,
-		cancel:         cancel,
-		sendCh:         make(chan []byte, h.sendQueueSize),
-		lastDBSeenAt:   now,
-		lastReportedV4: reportedV4,
-		lastReportedV6: reportedV6,
-		pending:        make(map[string]chan wire.Envelope),
+		hub:                h,
+		nodeID:             nodeID,
+		nodeName:           nodeName,
+		remoteIP:           remoteIP,
+		connectedAt:        now,
+		conn:               conn,
+		ctx:                ctx,
+		cancel:             cancel,
+		sendCh:             make(chan []byte, h.sendQueueSize),
+		lastDBSeenAt:       now,
+		lastReportedV4:     reportedV4,
+		lastReportedV6:     reportedV6,
+		lastLocalAddrsJSON: "[]",
+		pending:            make(map[string]chan wire.Envelope),
 	}
 	s.lastRecvAt.Store(now.UnixNano())
 	return s
@@ -421,5 +424,83 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 	}
 	s.mu.Lock()
 	s.reportedIPChecked = true
+	s.mu.Unlock()
+}
+
+// sanitizeLocalAddrs 过滤并规范化 Agent 心跳上报的本机出口地址列表（EGRESSIP）。
+func sanitizeLocalAddrs(raw []wire.LocalAddr) []wire.LocalAddr {
+	const maxLocalAddrs = 64
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]wire.LocalAddr, 0, min(len(raw), maxLocalAddrs))
+	for _, it := range raw {
+		a, err := netip.ParseAddr(strings.TrimSpace(it.IP))
+		if err != nil || !a.IsValid() || a.Zone() != "" {
+			continue
+		}
+		a = a.Unmap()
+		if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+			continue
+		}
+		ipStr := a.String()
+		if _, dup := seen[ipStr]; dup {
+			continue
+		}
+		seen[ipStr] = struct{}{}
+		family := "ipv4"
+		if a.Is6() {
+			family = "ipv6"
+		}
+		scope := strings.ToLower(strings.TrimSpace(it.Scope))
+		if scope != "public" && scope != "private" {
+			if a.IsPrivate() {
+				scope = "private"
+			} else {
+				scope = "public"
+			}
+		}
+		iface := strings.TrimSpace(it.Iface)
+		if len(iface) > 64 {
+			iface = iface[:64]
+		}
+		out = append(out, wire.LocalAddr{
+			IP:     ipStr,
+			Iface:  iface,
+			Family: family,
+			Scope:  scope,
+		})
+		if len(out) >= maxLocalAddrs {
+			break
+		}
+	}
+	return out
+}
+
+func (s *session) handleReportedLocalAddrs(raw []wire.LocalAddr) {
+	clean := sanitizeLocalAddrs(raw)
+	if len(clean) == 0 {
+		return
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return
+	}
+	nextJSON := string(b)
+	s.mu.Lock()
+	unchanged := s.lastLocalAddrsJSON == nextJSON
+	s.mu.Unlock()
+	if unchanged {
+		return
+	}
+	if err := s.hub.store.UpdateNodeLocalAddrs(s.ctx, s.nodeID, nextJSON); err != nil {
+		if s.ctx.Err() == nil {
+			s.hub.log.Warn("update node local_addrs failed", "node_id", s.nodeID, "err", err)
+		}
+		return
+	}
+	s.mu.Lock()
+	s.lastLocalAddrsJSON = nextJSON
 	s.mu.Unlock()
 }

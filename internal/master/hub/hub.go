@@ -535,6 +535,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 
 	// 2. 注册会话（踢掉同节点旧连接；与撤销串行化，旧代次不可注册或覆盖新代次）。
 	sess := newSession(h, node.ID, node.Name, clientIP, node.ReportedIPv4, node.ReportedIPv6, conn, nowTime)
+	if node.LocalAddrsJSON != "" {
+		sess.lastLocalAddrsJSON = node.LocalAddrsJSON
+	}
 	sess.authEpoch = authEpoch
 	sess.authGen = nodeAuthGen
 	// FA-A-H01：在 registerSession 暴露会话之前先把 welcome 入队，确保并发 Send/NotifyConfigChanged 绝不会抢在 welcome 之前发送。

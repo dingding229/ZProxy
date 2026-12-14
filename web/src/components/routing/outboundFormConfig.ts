@@ -1,6 +1,35 @@
 import { Globe, Link2, Network, Server, Shield, Sparkles, Upload } from 'lucide-react'
+import type { OutboundItem } from '@/api/routing'
 import type { SelectOption } from '@/components/ui/select'
 import type { CreateMode } from './outboundDirty'
+
+/** 从出站配置提取规范的 IPv4 / IPv6 出口源地址（兼容旧单字段 send_through）。 */
+export function resolveOutboundEgressPair(item: Pick<OutboundItem, 'settings'>): {
+  v4: string
+  v6: string
+} {
+  const s = item.settings ?? {}
+  let v4 = (s.send_through_v4 ?? '').trim()
+  let v6 = (s.send_through_v6 ?? '').trim()
+  const legacy = (s.send_through ?? '').trim()
+  if (legacy) {
+    if (legacy.includes(':')) {
+      if (!v6) v6 = legacy
+    } else {
+      if (!v4) v4 = legacy
+    }
+  }
+  return { v4, v6 }
+}
+
+/** 格式化出站的 V4/V6 出口摘要，用于出站列表与路由方案出站选择器展示。 */
+export function formatOutboundEgressSummary(item: Pick<OutboundItem, 'settings'>): string {
+  const { v4, v6 } = resolveOutboundEgressPair(item)
+  const parts: string[] = []
+  if (v4) parts.push(`IPv4 ${v4}`)
+  if (v6) parts.push(`IPv6 ${v6}`)
+  return parts.join(' · ')
+}
 
 export type { CreateMode }
 
@@ -51,7 +80,7 @@ export const MODE_CARDS: Array<{
   {
     id: 'direct',
     title: '自定义直连',
-    desc: '指定出口源 IP（send_through）或域名策略',
+    desc: '分别指定 IPv4 / IPv6 出口源地址或域名策略',
     icon: Server,
   },
 ]

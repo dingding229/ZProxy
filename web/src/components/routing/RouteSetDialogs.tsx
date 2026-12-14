@@ -8,6 +8,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
+import { formatOutboundEgressSummary } from './outboundFormConfig'
 
 export type DiscardAction =
   | { kind: 'select'; id: number }
@@ -131,11 +132,14 @@ export function RouteSetDialogs({
           <Select
             value={streamOutboundId}
             onChange={onStreamOutboundIdChange}
-            options={outbounds.map((o) => ({
-              value: String(o.id),
-              label: `${o.name} (${o.tag})`,
-              badge: o.node_id ? '单节点' : '全局',
-            }))}
+            options={outbounds.map((o) => {
+              const egress = formatOutboundEgressSummary(o)
+              return {
+                value: String(o.id),
+                label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
+                badge: o.node_id ? '单节点' : '全局',
+              }
+            })}
             placeholder="选择出站"
           />
         </div>

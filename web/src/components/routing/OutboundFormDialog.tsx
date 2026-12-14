@@ -31,6 +31,7 @@ import {
 } from './outboundDirty'
 import { parseAddressList, parseReserved, type CreateMode } from './outboundFormConfig'
 import { OutboundModeFields, OutboundModePicker } from './OutboundModeFields'
+import { resolveOutboundEgressPair } from './outboundFormConfig'
 
 export function OutboundFormDialog({
   open,
@@ -61,8 +62,9 @@ export function OutboundFormDialog({
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [useTls, setUseTls] = useState(false)
-  // direct
-  const [sendThrough, setSendThrough] = useState('')
+  // direct / socks5 / http egress source IPs
+  const [sendThroughV4, setSendThroughV4] = useState('')
+  const [sendThroughV6, setSendThroughV6] = useState('')
   const [domainStrategy, setDomainStrategy] = useState('')
   // node chain
   const [targetInboundId, setTargetInboundId] = useState('')
@@ -86,7 +88,8 @@ export function OutboundFormDialog({
     username,
     password,
     useTls,
-    sendThrough,
+    sendThroughV4,
+    sendThroughV6,
     domainStrategy,
     targetInboundId,
     viaUserId,
@@ -110,7 +113,8 @@ export function OutboundFormDialog({
       username,
       password,
       useTls,
-      sendThrough,
+      sendThroughV4,
+      sendThroughV6,
       domainStrategy,
       targetInboundId,
       viaUserId,
@@ -149,7 +153,9 @@ export function OutboundFormDialog({
       setUsername(s.username ?? '')
       setPassword('')
       setUseTls(Boolean(s.tls))
-      setSendThrough(s.send_through ?? '')
+      const pair = resolveOutboundEgressPair(editing)
+      setSendThroughV4(pair.v4)
+      setSendThroughV6(pair.v6)
       setDomainStrategy(s.domain_strategy ?? '')
       setTargetInboundId(editing.target_inbound_id ? String(editing.target_inbound_id) : '')
       setViaUserId(editing.via_user_id ? String(editing.via_user_id) : '')
@@ -169,7 +175,8 @@ export function OutboundFormDialog({
       setUsername('')
       setPassword('')
       setUseTls(false)
-      setSendThrough('')
+      setSendThroughV4('')
+      setSendThroughV6('')
       setDomainStrategy('')
       setTargetInboundId('')
       setViaUserId('')
@@ -184,6 +191,12 @@ export function OutboundFormDialog({
     rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingId, rebaseline])
+
+  const selectedNode = useMemo(() => {
+    const id = Number(nodeId)
+    if (!id) return null
+    return nodes.find((n) => n.id === id) ?? null
+  }, [nodes, nodeId])
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -265,10 +278,13 @@ export function OutboundFormDialog({
             username: username.trim() || undefined,
             password: password || undefined,
             ...(editing.type === 'http' ? { tls: useTls } : {}),
+            send_through_v4: sendThroughV4.trim() || undefined,
+            send_through_v6: sendThroughV6.trim() || undefined,
           }
         } else if (editing.type === 'direct') {
           settings = {
-            send_through: sendThrough.trim() || undefined,
+            send_through_v4: sendThroughV4.trim() || undefined,
+            send_through_v6: sendThroughV6.trim() || undefined,
             domain_strategy: domainStrategy || undefined,
           }
         } else if (editing.type === 'wireguard') {
@@ -394,6 +410,8 @@ export function OutboundFormDialog({
             username: username.trim() || undefined,
             password: password || undefined,
             ...(mode === 'http' ? { tls: useTls } : {}),
+            send_through_v4: sendThroughV4.trim() || undefined,
+            send_through_v6: sendThroughV6.trim() || undefined,
           },
         })
         toast.success(`已创建 ${mode.toUpperCase()} 出站「${trimmedName}」`)
@@ -427,7 +445,8 @@ export function OutboundFormDialog({
         type: 'direct',
         node_id: nodeId ? Number(nodeId) : null,
         settings: {
-          send_through: sendThrough.trim() || undefined,
+          send_through_v4: sendThroughV4.trim() || undefined,
+          send_through_v6: sendThroughV6.trim() || undefined,
           domain_strategy: domainStrategy || undefined,
         },
       })
@@ -523,7 +542,14 @@ export function OutboundFormDialog({
               <Label>适用节点范围</Label>
               <Select
                 value={nodeId}
-                onChange={setNodeId}
+                onChange={(nextNodeId) => {
+                  setNodeId(nextNodeId)
+                  if (!nextNodeId) {
+                    // 切换为全局时清空本机出口选择，避免跨节点误绑
+                    setSendThroughV4('')
+                    setSendThroughV6('')
+                  }
+                }}
                 options={optionalNodeOptions}
                 placeholder="全局（所有节点可用）"
               />
@@ -534,6 +560,7 @@ export function OutboundFormDialog({
         <OutboundModeFields
           mode={mode}
           editing={editing}
+          selectedNode={selectedNode}
           server={server}
           onServerChange={setServer}
           port={port}
@@ -550,8 +577,10 @@ export function OutboundFormDialog({
           onViaUserIdChange={setViaUserId}
           inboundOptions={inboundOptions}
           userOptions={userOptions}
-          sendThrough={sendThrough}
-          onSendThroughChange={setSendThrough}
+          sendThroughV4={sendThroughV4}
+          onSendThroughV4Change={setSendThroughV4}
+          sendThroughV6={sendThroughV6}
+          onSendThroughV6Change={setSendThroughV6}
           domainStrategy={domainStrategy}
           onDomainStrategyChange={setDomainStrategy}
           secretKey={secretKey}
