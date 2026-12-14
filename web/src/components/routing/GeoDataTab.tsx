@@ -130,9 +130,14 @@ export function GeoDataTab() {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>GeoSite / GeoIP 数据文件</CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>GeoSite / GeoIP 数据文件</CardTitle>
+              <Badge variant="teal" className="text-[11px]">
+                节点分流用
+              </Badge>
+            </div>
             <CardDescription>
-              由主控统一下载并校验哈希，所有绑定路由方案的节点按需增量拉取
+              用于节点路由分流规则（如 geoip:cn、geosite:netflix）；由主控统一下载并校验哈希，绑定路由方案的节点按需增量拉取。
             </CardDescription>
           </div>
           <Button

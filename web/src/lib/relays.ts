@@ -218,44 +218,343 @@ function formatRelayHopSegment(hop: ForwardChainHop, includePort: boolean): stri
   return node
 }
 
-/** 格式化转发的下游目标链路（不含本层），用于「目标」列：如 `JP-Relay → 🇯🇵 V.PS JP | Snell` */
-export function formatForwardTargetChain(
+export interface ForwardChainSegment {
+  text: string
+  isLanding: boolean
+  /** 负责探测该下游目标的转发规则 ID（第 0 段由本层转发探测，后续各段由上一跳转发探测） */
+  probeForwardId?: number
+}
+
+function formatLandingHopLabel(hop: ForwardChainHop, chainInbound?: RelayInboundSummary | null): string {
+  if (chainInbound) {
+    return formatRelayInboundLabel(chainInbound)
+  }
+  const baseName =
+    hop.name?.trim() ||
+    (hop.protocol
+      ? `${hop.node_name} · ${getProtocolMeta(hop.protocol).label}`
+      : hop.tag?.trim() || hop.node_name || '落地入站')
+  if (hop.port > 0) {
+    return `${baseName} :${formatPortRange(hop.port, hop.port_end)}`
+  }
+  return baseName
+}
+
+/** 将转发的下游目标链路拆分为按跳分段的结构化列表（不含本层），便于按跳整体换行渲染 */
+export function getForwardTargetChainSegments(
   fwd: Forward,
   options?: { includePorts?: boolean },
-): string {
+): ForwardChainSegment[] {
   const includePorts = options?.includePorts ?? false
   const hops = fwd.chain?.hops ?? []
   const chainInbound = fwd.chain?.inbound ?? fwd.relay_inbound
   if (hops.length > 0) {
-    const parts: string[] = []
+    const segs: ForwardChainSegment[] = []
+    let prevForwardId: number | undefined = fwd.id
     for (let i = 0; i < hops.length; i++) {
       const hop = hops[i]
       // 跳过代表本层自身的第 0 跳
-      if (i === 0 && hop.forward_id === fwd.id) continue
+      if (i === 0 && hop.forward_id === fwd.id) {
+        prevForwardId = hop.forward_id
+        continue
+      }
       if (isInboundChainHop(hop)) {
-        const label =
-          hop.name?.trim() ||
-          (hop.protocol
-            ? `${hop.node_name} · ${getProtocolMeta(hop.protocol).label}`
-            : hop.tag?.trim() || hop.node_name || '落地入站')
-        parts.push(label)
+        segs.push({
+          text: formatLandingHopLabel(hop, chainInbound),
+          isLanding: true,
+          probeForwardId: prevForwardId,
+        })
       } else {
-        parts.push(formatRelayHopSegment(hop, includePorts))
+        segs.push({
+          text: formatRelayHopSegment(hop, includePorts),
+          isLanding: false,
+          probeForwardId: prevForwardId,
+        })
+        if (hop.forward_id) {
+          prevForwardId = hop.forward_id
+        }
       }
     }
     const lastHopIsInbound = hops.length > 0 && isInboundChainHop(hops[hops.length - 1])
     if (!lastHopIsInbound && chainInbound) {
-      parts.push(formatRelayInboundLabel(chainInbound))
+      segs.push({
+        text: formatRelayInboundLabel(chainInbound),
+        isLanding: true,
+        probeForwardId: prevForwardId,
+      })
     }
-    if (parts.length > 0) return parts.join(' → ')
+    if (segs.length > 0) return segs
   }
   if (chainInbound) {
-    return formatRelayInboundLabel(chainInbound)
+    return [{ text: formatRelayInboundLabel(chainInbound), isLanding: true, probeForwardId: fwd.id }]
   }
   if (fwd.relay_forward_id) {
-    return `转发 #${fwd.relay_forward_id}`
+    return [{ text: `转发 #${fwd.relay_forward_id}`, isLanding: false, probeForwardId: fwd.id }]
   }
-  return '—'
+  return []
+}
+
+/** 延迟阈值着色：<80ms 绿，80-200ms 黄，>200ms 红 */
+export function getLatencyToneClass(ms: number): string {
+  if (ms < 80) return 'text-success'
+  if (ms <= 200) return 'text-warning'
+  return 'text-destructive'
+}
+
+export function getLatencyBadgeVariant(ms: number): 'success' | 'warning' | 'destructive' {
+  if (ms < 80) return 'success'
+  if (ms <= 200) return 'warning'
+  return 'destructive'
+}
+
+export interface TargetLatencyItem {
+  addr: string
+  ok: boolean
+  latencyMs: number
+  errorText: string
+  checkedAt: number
+  hasSample: boolean
+}
+
+export interface SingleHopLatencySummary {
+  kind: 'disabled' | 'pending' | 'ok' | 'error'
+  minMs?: number
+  okCount: number
+  totalCount: number
+  errorText?: string
+  checkedAt: number
+  targets: TargetLatencyItem[]
+}
+
+/** 汇总单条转发规则自身健康检查的延迟状态 */
+export function summarizeForwardOwnLatency(fwd: Forward): SingleHopLatencySummary {
+  const targetAddrs =
+    fwd.targets.length > 0
+      ? fwd.targets.map((t) => t.addr)
+      : fwd.health.map((h) => h.addr)
+  const totalCount = targetAddrs.length
+  if (!fwd.health_check) {
+    return {
+      kind: 'disabled',
+      okCount: 0,
+      totalCount,
+      checkedAt: 0,
+      targets: [],
+    }
+  }
+
+  const hMap = new Map(fwd.health.map((h) => [h.addr, h]))
+  const targets: TargetLatencyItem[] = []
+  let okCount = 0
+  let minMs = Number.POSITIVE_INFINITY
+  let checkedAt = 0
+  let firstError = ''
+  let hasAnySample = false
+
+  const effectiveAddrs = targetAddrs.length > 0 ? targetAddrs : fwd.health.map((h) => h.addr)
+  for (const addr of effectiveAddrs) {
+    const h = hMap.get(addr)
+    if (!h) {
+      targets.push({
+        addr,
+        ok: false,
+        latencyMs: 0,
+        errorText: '等待探测',
+        checkedAt: 0,
+        hasSample: false,
+      })
+      continue
+    }
+    hasAnySample = true
+    if (h.checked_at > checkedAt) checkedAt = h.checked_at
+    if (h.ok) {
+      okCount += 1
+      if (h.latency_ms < minMs) minMs = h.latency_ms
+      targets.push({
+        addr,
+        ok: true,
+        latencyMs: h.latency_ms,
+        errorText: '',
+        checkedAt: h.checked_at,
+        hasSample: true,
+      })
+    } else {
+      const errText = FORWARD_HEALTH_ERROR_ZH[h.error] || h.error || '异常'
+      if (!firstError) firstError = errText
+      targets.push({
+        addr,
+        ok: false,
+        latencyMs: h.latency_ms,
+        errorText: errText,
+        checkedAt: h.checked_at,
+        hasSample: true,
+      })
+    }
+  }
+
+  if (!hasAnySample) {
+    return {
+      kind: 'pending',
+      okCount: 0,
+      totalCount: effectiveAddrs.length,
+      checkedAt: 0,
+      targets,
+    }
+  }
+  if (okCount > 0) {
+    return {
+      kind: 'ok',
+      minMs: Number.isFinite(minMs) ? minMs : 0,
+      okCount,
+      totalCount: effectiveAddrs.length,
+      checkedAt,
+      targets,
+    }
+  }
+  return {
+    kind: 'error',
+    okCount: 0,
+    totalCount: effectiveAddrs.length,
+    errorText: firstError || '异常',
+    checkedAt,
+    targets,
+  }
+}
+
+export interface ChainHopLatencyEntry {
+  forwardId: number
+  label: string
+  forward?: Forward
+  summary: SingleHopLatencySummary | null
+}
+
+export interface ForwardLatencySummary {
+  isMultiHop: boolean
+  kind: 'disabled' | 'partial_disabled' | 'pending' | 'ok' | 'error'
+  latencyMs?: number
+  okCount: number
+  totalCount: number
+  errorText?: string
+  checkedAt: number
+  ownSummary: SingleHopLatencySummary
+  hops: ChainHopLatencyEntry[]
+}
+
+/** 汇总单跳或多跳链路的延迟信息（多跳取各跳延迟之和并标注估算） */
+export function summarizeForwardLatency(
+  fwd: Forward,
+  forwardMap?: Map<number, Forward>,
+): ForwardLatencySummary {
+  const ownSummary = summarizeForwardOwnLatency(fwd)
+  const segments = getForwardTargetChainSegments(fwd)
+  const hopCount = getForwardHopCount(fwd)
+
+  if (hopCount <= 1 || segments.length <= 1) {
+    return {
+      isMultiHop: false,
+      kind: ownSummary.kind,
+      latencyMs: ownSummary.minMs,
+      okCount: ownSummary.okCount,
+      totalCount: ownSummary.totalCount,
+      errorText: ownSummary.errorText,
+      checkedAt: ownSummary.checkedAt,
+      ownSummary,
+      hops: [],
+    }
+  }
+
+  const hops: ChainHopLatencyEntry[] = segments.map((seg, idx) => {
+    const hopFwdId = seg.probeForwardId ?? (idx === 0 ? fwd.id : 0)
+    const hopFwd = hopFwdId === fwd.id ? fwd : hopFwdId > 0 ? forwardMap?.get(hopFwdId) : undefined
+    return {
+      forwardId: hopFwdId,
+      label: `→ ${seg.text}`,
+      forward: hopFwd,
+      summary: hopFwd ? summarizeForwardOwnLatency(hopFwd) : null,
+    }
+  })
+
+  const allDisabled = hops.every((h) => !h.summary || h.summary.kind === 'disabled')
+  if (allDisabled) {
+    return {
+      isMultiHop: true,
+      kind: 'disabled',
+      okCount: 0,
+      totalCount: hops.length,
+      checkedAt: 0,
+      ownSummary,
+      hops,
+    }
+  }
+
+  const anyDisabled = hops.some((h) => !h.summary || h.summary.kind === 'disabled')
+  let latestCheckedAt = 0
+  for (const h of hops) {
+    if (h.summary && h.summary.checkedAt > latestCheckedAt) {
+      latestCheckedAt = h.summary.checkedAt
+    }
+  }
+
+  if (anyDisabled) {
+    return {
+      isMultiHop: true,
+      kind: 'partial_disabled',
+      okCount: hops.filter((h) => h.summary?.kind === 'ok').length,
+      totalCount: hops.length,
+      checkedAt: latestCheckedAt,
+      ownSummary,
+      hops,
+    }
+  }
+
+  const failedHop = hops.find((h) => h.summary?.kind === 'error')
+  if (failedHop) {
+    return {
+      isMultiHop: true,
+      kind: 'error',
+      okCount: hops.filter((h) => h.summary?.kind === 'ok').length,
+      totalCount: hops.length,
+      errorText: failedHop.summary?.errorText || '异常',
+      checkedAt: latestCheckedAt,
+      ownSummary,
+      hops,
+    }
+  }
+
+  const anyPending = hops.some((h) => h.summary?.kind === 'pending')
+  if (anyPending) {
+    return {
+      isMultiHop: true,
+      kind: 'pending',
+      okCount: hops.filter((h) => h.summary?.kind === 'ok').length,
+      totalCount: hops.length,
+      checkedAt: latestCheckedAt,
+      ownSummary,
+      hops,
+    }
+  }
+
+  const totalMs = hops.reduce((sum, h) => sum + (h.summary?.minMs ?? 0), 0)
+  return {
+    isMultiHop: true,
+    kind: 'ok',
+    latencyMs: totalMs,
+    okCount: hops.length,
+    totalCount: hops.length,
+    checkedAt: latestCheckedAt,
+    ownSummary,
+    hops,
+  }
+}
+
+/** 格式化转发的下游目标链路（不含本层），用于「目标」列：如 `JP-Relay → 🇯🇵 V.PS JP | Snell :30000` */
+export function formatForwardTargetChain(
+  fwd: Forward,
+  options?: { includePorts?: boolean },
+): string {
+  const segs = getForwardTargetChainSegments(fwd, options)
+  if (segs.length === 0) return '—'
+  return segs.map((s) => s.text).join(' → ')
 }
 
 /** 格式化上游转发在下拉选择器中的完整链路标签：如 `JP-Relay :20001 → 🇯🇵 V.PS JP | Snell` */

@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { ArrowLeftRight, Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
-import { useDeleteForward, useForwards, useSetForwardEnabled } from '@/api/forwards'
+import { useDeleteForward, useForwards, usePatchForward, useSetForwardEnabled } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward } from '@/api/types'
 import {
@@ -51,6 +51,7 @@ export function ForwardsPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Forward | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Forward | null>(null)
+  const [enableHealthTarget, setEnableHealthTarget] = useState<Forward | null>(null)
   const [deleteBlocked, setDeleteBlocked] = useState<{
     name: string
     message: string
@@ -60,6 +61,7 @@ export function ForwardsPage() {
   const nodesQ = useNodes()
   const forwardsQ = useForwards()
   const setEnabledMut = useSetForwardEnabled()
+  const patchMut = usePatchForward()
   const deleteMut = useDeleteForward()
 
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
@@ -77,6 +79,11 @@ export function ForwardsPage() {
   }, [nodes])
 
   const relayList = useMemo(() => forwardsQ.data?.forwards ?? [], [forwardsQ.data?.forwards])
+  const forwardMap = useMemo(() => {
+    const m = new Map<number, Forward>()
+    for (const f of relayList) m.set(f.id, f)
+    return m
+  }, [relayList])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -135,6 +142,20 @@ export function ForwardsPage() {
       toast.success(fwd.enabled ? `已停用「${fwd.name}」` : `已启用「${fwd.name}」`)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '操作失败')
+    }
+  }
+
+  const handleConfirmEnableHealth = async () => {
+    if (!enableHealthTarget) return
+    try {
+      await patchMut.mutateAsync({
+        id: enableHealthTarget.id,
+        req: { health_check: true },
+      })
+      toast.success(`已为「${enableHealthTarget.name}」开启健康检查`)
+      setEnableHealthTarget(null)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '开启健康检查失败')
     }
   }
 
@@ -283,8 +304,10 @@ export function ForwardsPage() {
               <ForwardsRelayList
                 filtered={filtered}
                 nodeMap={nodeMap}
+                forwardMap={forwardMap}
                 isTogglePending={setEnabledMut.isPending}
                 onToggleEnabled={(f) => void handleToggleEnabled(f)}
+                onEnableHealthCheck={setEnableHealthTarget}
                 onEdit={setEditTarget}
                 onDelete={setDeleteTarget}
               />
@@ -301,6 +324,22 @@ export function ForwardsPage() {
           if (!v) setEditTarget(null)
         }}
         existing={editTarget}
+      />
+
+      <ConfirmDialog
+        open={Boolean(enableHealthTarget)}
+        onOpenChange={(v) => {
+          if (!v) setEnableHealthTarget(null)
+        }}
+        title="开启健康检查"
+        description={
+          enableHealthTarget
+            ? `确定为「${enableHealthTarget.name}」开启健康检查吗？开启后 Agent 将每 10 秒探测一次目标延迟与可用性。`
+            : ''
+        }
+        confirmLabel="确认开启"
+        loading={patchMut.isPending}
+        onConfirm={() => void handleConfirmEnableHealth()}
       />
 
       <ConfirmDialog

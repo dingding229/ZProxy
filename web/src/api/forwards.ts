@@ -256,6 +256,21 @@ export function useUpdateForward(id: number) {
   })
 }
 
+export function usePatchForward() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (params: { id: number; req: UpdateForwardRequest }) =>
+      updateForward(params.id, params.req),
+    onSuccess: (updated) => {
+      qc.setQueryData(forwardKeys.detail(updated.id), updated)
+      void qc.invalidateQueries({ queryKey: forwardKeys.all })
+      void qc.invalidateQueries({ queryKey: inboundKeys.all })
+      void qc.invalidateQueries({ queryKey: ['nodes', updated.node_id] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
 export function useDeleteForward() {
   const qc = useQueryClient()
   return useMutation({

@@ -54,9 +54,14 @@ export function IpGeoSection() {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>IP 归属地与 ASN</CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>IP 归属地与 ASN</CardTitle>
+            <Badge variant="info" className="text-[11px]">
+              主控显示用
+            </Badge>
+          </div>
           <CardDescription>
-            本地离线解析来源 IP 的国家/省市、运营商与 ASN 信息，不向第三方上报用户 IP
+            仅用于主控显示来源 IP 的国家/省市、运营商与 ASN（连接记录、订阅风控、日志），不参与路由分流，也不下发到节点；本地离线解析，不向第三方上报用户 IP。
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
