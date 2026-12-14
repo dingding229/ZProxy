@@ -118,6 +118,13 @@ func decodeBase64Flexible(s string) (string, bool) {
 func parseURIListDetailed(text string) ParseResult {
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	uriLines := 0
+	failedKnown := 0
+	unsupportedCount := 0
+	addSkipped := func(sn SkippedNode) {
+		if len(out.Skipped) < MaxSkippedNodes {
+			out.Skipped = append(out.Skipped, sn)
+		}
+	}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
@@ -134,7 +141,8 @@ func parseURIListDetailed(text string) ParseResult {
 			if n, ok := parseSSURI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "ss", Reason: "无效的 Shadowsocks 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "ss", Reason: "无效的 Shadowsocks 链接"})
 			}
 		case "vmess":
 			if n, skipReason, ok := parseVMessURI(line); ok {
@@ -142,54 +150,64 @@ func parseURIListDetailed(text string) ParseResult {
 			} else {
 				reason := skipReason
 				if reason == "" {
+					failedKnown++
 					reason = "无效的 VMess 链接"
+				} else {
+					unsupportedCount++
 				}
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "vmess", Reason: reason})
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "vmess", Reason: reason})
 			}
 		case "vless":
 			if n, ok := parseVLESSURI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "vless", Reason: "无效的 VLESS 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "vless", Reason: "无效的 VLESS 链接"})
 			}
 		case "trojan":
 			if n, ok := parseTrojanURI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "trojan", Reason: "无效的 Trojan 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "trojan", Reason: "无效的 Trojan 链接"})
 			}
 		case "hysteria2", "hy2":
 			if n, ok := parseHysteria2URI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "hysteria2", Reason: "无效的 Hysteria2 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "hysteria2", Reason: "无效的 Hysteria2 链接"})
 			}
 		case "anytls":
 			if n, ok := parseAnyTLSURI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "anytls", Reason: "无效的 AnyTLS 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "anytls", Reason: "无效的 AnyTLS 链接"})
 			}
 		case "socks5", "socks":
 			if n, ok := parseSocks5URI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "socks5", Reason: "无效的 Socks5 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: "socks5", Reason: "无效的 Socks5 链接"})
 			}
 		case "http", "https":
 			if n, ok := parseHTTPURI(line); ok {
 				out.Nodes = append(out.Nodes, n)
 			} else {
-				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: scheme, Reason: "无效的 HTTP/HTTPS 链接"})
+				failedKnown++
+				addSkipped(SkippedNode{Name: fragmentOf(line), Type: scheme, Reason: "无效的 HTTP/HTTPS 链接"})
 			}
 		default:
+			unsupportedCount++
 			u, _ := url.Parse(line)
 			host, port := "", 0
 			if u != nil {
 				host = u.Hostname()
 				port, _ = strconv.Atoi(u.Port())
 			}
-			out.Skipped = append(out.Skipped, SkippedNode{
+			addSkipped(SkippedNode{
 				Name:   fragmentOf(line),
 				Type:   scheme,
 				Server: host,
@@ -204,6 +222,9 @@ func parseURIListDetailed(text string) ParseResult {
 	capBundleBudgets(&out)
 	if uriLines == 0 {
 		return ParseResult{Status: ParseEmptySource, Bundle: out}
+	}
+	if len(out.Nodes) == 0 && failedKnown > 0 && unsupportedCount == 0 {
+		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "订阅中全部节点链接解析失败"}
 	}
 	if len(out.Nodes) == 0 && len(out.Skipped) == 0 {
 		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "URI 列表内容格式错误，未解析出任何节点"}
@@ -247,9 +268,9 @@ func parseSSURI(raw string) (subscription.Node, bool) {
 	var port int
 
 	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-		// SIP002: userinfo@host:port（支持 Base64 userinfo 或百分号编码的 method:password，C11）
+		// SIP002: userinfo@host:port（支持 Base64 userinfo 或百分号编码的 method:password，并兼容尾部斜杠 /?plugin=，C11/D10）
 		userPart := rest[:at]
-		hostPort := rest[at+1:]
+		hostPort := strings.TrimSuffix(rest[at+1:], "/")
 		wasBase64 := false
 		if !strings.Contains(userPart, ":") {
 			if dec, ok := decodeBase64Flexible(userPart); ok && strings.Contains(dec, ":") {
@@ -853,31 +874,39 @@ func looksLikeClashYAML(text string) bool {
 
 func parseClashYAMLDetailed(data []byte) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
-	var rawMap map[string]any
-	var proxies []map[string]any
-	hasProxiesKey := false
-
-	if err := yaml.Unmarshal(data, &rawMap); err == nil && rawMap != nil {
-		if _, ok := rawMap["proxies"]; ok {
-			hasProxiesKey = true
-		}
-		var doc struct {
-			Proxies []map[string]any `yaml:"proxies"`
-		}
-		if derr := yaml.Unmarshal(data, &doc); derr != nil {
-			return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "YAML proxies 字段格式错误"}
-		}
-		proxies = doc.Proxies
-	} else {
-		var list []map[string]any
-		if lerr := yaml.Unmarshal(data, &list); lerr != nil {
-			return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "YAML 格式解析失败"}
-		}
-		if len(list) > 0 && strVal(list[0]["server"]) != "" {
-			proxies = list
-		}
+	// D07：单次 yaml.Node 解析，仅对前 MaxRawParsedNodes+MaxSkippedNodes 条目解码为 map，避免二次反序列化全量对象
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "YAML 格式解析失败"}
 	}
-	if len(proxies) == 0 {
+	docNode := &root
+	if docNode.Kind == yaml.DocumentNode && len(docNode.Content) > 0 {
+		docNode = docNode.Content[0]
+	}
+
+	var proxyNodes []*yaml.Node
+	hasProxiesKey := false
+	switch docNode.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(docNode.Content); i += 2 {
+			if docNode.Content[i].Value == "proxies" {
+				hasProxiesKey = true
+				val := docNode.Content[i+1]
+				if val.Kind == yaml.SequenceNode {
+					proxyNodes = val.Content
+				} else if val.Kind != 0 && val.Tag != "!!null" {
+					return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "YAML proxies 字段格式错误"}
+				}
+				break
+			}
+		}
+	case yaml.SequenceNode:
+		proxyNodes = docNode.Content
+	default:
+		return ParseResult{Status: ParseUnrecognized, Bundle: empty, Error: "YAML 内容不包含有效的 proxies 节点"}
+	}
+
+	if len(proxyNodes) == 0 {
 		if hasProxiesKey {
 			return ParseResult{Status: ParseEmptySource, Bundle: empty}
 		}
@@ -885,12 +914,24 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 	}
 
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
-	for _, p := range proxies {
+	failedKnown := 0
+	unsupportedCount := 0
+	maxDecode := MaxRawParsedNodes + MaxSkippedNodes
+	for idx, pn := range proxyNodes {
+		if idx >= maxDecode || len(out.Nodes) >= MaxRawParsedNodes {
+			break
+		}
+		var p map[string]any
+		if err := pn.Decode(&p); err != nil || p == nil {
+			failedKnown++
+			continue
+		}
 		typ := strings.ToLower(strVal(p["type"]))
 		name := strVal(p["name"])
 		server := strVal(p["server"])
 		port := intVal(p["port"])
 		if typ == "" || server == "" || port <= 0 || port > 65535 {
+			failedKnown++
 			continue
 		}
 		if name == "" {
@@ -900,19 +941,33 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 		if _, has := p["udp"]; has {
 			udp = boolVal(p["udp"])
 		}
+		prevNodes := len(out.Nodes)
+		prevSkipped := len(out.Skipped)
 		switch typ {
 		case "ss":
 			method := strVal(p["cipher"])
 			pass := strVal(p["password"])
 			if method == "" || pass == "" {
+				failedKnown++
 				continue
 			}
 			plugin := strVal(p["plugin"])
-			pluginOpts := formatClashPluginOpts(plugin, p["plugin-opts"])
+			pluginOpts, okOpts := formatClashPluginOpts(plugin, p["plugin-opts"])
+			if !okOpts {
+				unsupportedCount++
+				if len(out.Skipped) < MaxSkippedNodes {
+					out.Skipped = append(out.Skipped, SkippedNode{
+						Name: name, Type: "ss", Server: server, Port: port,
+						Reason: fmt.Sprintf("Shadowsocks 插件（%s）包含无法无损转换的复杂参数", plugin),
+					})
+				}
+				continue
+			}
 			out.Nodes = append(out.Nodes, buildSSNode(name, server, port, method, pass, plugin, pluginOpts, udp))
 		case "vmess":
 			uuid := strVal(p["uuid"])
 			if uuid == "" {
+				failedKnown++
 				continue
 			}
 			netType := strings.ToLower(strVal(p["network"]))
@@ -920,10 +975,13 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 				netType = "tcp"
 			}
 			if netType != "tcp" && netType != "ws" {
-				out.Skipped = append(out.Skipped, SkippedNode{
-					Name: name, Type: "vmess", Server: server, Port: port,
-					Reason: fmt.Sprintf("暂不支持 VMess %s 传输方式", netType),
-				})
+				unsupportedCount++
+				if len(out.Skipped) < MaxSkippedNodes {
+					out.Skipped = append(out.Skipped, SkippedNode{
+						Name: name, Type: "vmess", Server: server, Port: port,
+						Reason: fmt.Sprintf("暂不支持 VMess %s 传输方式", netType),
+					})
+				}
 				continue
 			}
 			sec := "none"
@@ -1144,29 +1202,41 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 				Insecure: boolVal(p["skip-cert-verify"]),
 			})
 		default:
-			out.Skipped = append(out.Skipped, SkippedNode{
-				Name:   name,
-				Type:   typ,
-				Server: server,
-				Port:   port,
-				Reason: fmt.Sprintf("不支持的协议: %s", typ),
-			})
+			unsupportedCount++
+			if len(out.Skipped) < MaxSkippedNodes {
+				out.Skipped = append(out.Skipped, SkippedNode{
+					Name:   name,
+					Type:   typ,
+					Server: server,
+					Port:   port,
+					Reason: fmt.Sprintf("不支持的协议: %s", typ),
+				})
+			}
 		}
-		if len(out.Nodes) >= MaxRawParsedNodes {
-			break
+		if len(out.Nodes) == prevNodes && len(out.Skipped) == prevSkipped {
+			failedKnown++
 		}
 	}
 	capBundleBudgets(&out)
+	if len(out.Nodes) == 0 && unsupportedCount == 0 && len(proxyNodes) > 0 {
+		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "YAML proxies 中全部节点缺少必要字段或格式无效"}
+	}
 	if len(out.Nodes) == 0 && len(out.Skipped) == 0 {
 		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "YAML proxies 中未解析出有效节点"}
 	}
 	return ParseResult{Status: ParseOK, Bundle: out}
 }
 
-func formatClashPluginOpts(plugin string, raw any) string {
+func formatClashPluginOpts(plugin string, raw any) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
 	m, ok := raw.(map[string]any)
-	if !ok || len(m) == 0 {
-		return ""
+	if !ok {
+		return "", false
+	}
+	if len(m) == 0 {
+		return "", true
 	}
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -1182,7 +1252,24 @@ func formatClashPluginOpts(plugin string, raw any) string {
 	isObfs := strings.Contains(strings.ToLower(plugin), "obfs")
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		v := strVal(m[k])
+		val := m[k]
+		if val == nil {
+			continue
+		}
+		var v string
+		switch x := val.(type) {
+		case bool:
+			if x {
+				v = "true"
+			} else {
+				v = "false"
+			}
+		case string, int, int64, float64:
+			v = strVal(x)
+		default:
+			// 嵌套 map/slice 无法无损编码为 SIP003 k=v; 串（D10）
+			return "", false
+		}
 		if v == "" {
 			continue
 		}
@@ -1197,7 +1284,7 @@ func formatClashPluginOpts(plugin string, raw any) string {
 		}
 		parts = append(parts, outKey+"="+v)
 	}
-	return strings.Join(parts, ";")
+	return strings.Join(parts, ";"), true
 }
 
 func buildSnellNode(name, server string, port int, psk string, ver int, obfs string, udp bool) subscription.Node {
@@ -1227,39 +1314,60 @@ func buildSnellNode(name, server string, port int, psk string, ver int, obfs str
 
 func parseSingBoxJSONDetailed(data []byte) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
-	var rawMap map[string]any
+	// D07：按 json.RawMessage 延迟解码，避免对超大 outbounds 整体二次反序列化
+	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
 		return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "JSON 格式解析失败"}
 	}
-	if _, hasOutbounds := rawMap["outbounds"]; !hasOutbounds {
+	rawOutbounds, hasOutbounds := rawMap["outbounds"]
+	if !hasOutbounds {
 		return ParseResult{Status: ParseUnrecognized, Bundle: empty, Error: "JSON 内容不包含 outbounds 字段"}
 	}
-	var doc struct {
-		Outbounds []map[string]any `json:"outbounds"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	var outboundMsgs []json.RawMessage
+	if err := json.Unmarshal(rawOutbounds, &outboundMsgs); err != nil {
 		return ParseResult{Status: ParseMalformed, Bundle: empty, Error: "JSON outbounds 字段格式错误"}
 	}
-	if len(doc.Outbounds) == 0 {
+	if len(outboundMsgs) == 0 {
 		return ParseResult{Status: ParseEmptySource, Bundle: empty}
 	}
 
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
-	for _, ob := range doc.Outbounds {
+	failedKnown := 0
+	unsupportedCount := 0
+	nonBuiltIn := 0
+	maxDecode := MaxRawParsedNodes + MaxSkippedNodes
+	for _, msg := range outboundMsgs {
+		if nonBuiltIn >= maxDecode || len(out.Nodes) >= MaxRawParsedNodes {
+			break
+		}
+		var ob map[string]any
+		if err := json.Unmarshal(msg, &ob); err != nil || ob == nil {
+			nonBuiltIn++
+			failedKnown++
+			continue
+		}
 		typ := strings.ToLower(strVal(ob["type"]))
 		switch typ {
-		case "", "direct", "block", "dns", "selector", "urltest":
+		case "direct", "block", "dns", "selector", "urltest":
+			continue
+		}
+		nonBuiltIn++
+		if typ == "" {
+			failedKnown++
 			continue
 		}
 		name := strVal(ob["tag"])
 		server := strVal(ob["server"])
 		port := intVal(ob["server_port"])
 		if server == "" || port <= 0 || port > 65535 {
+			failedKnown++
 			continue
 		}
 		if name == "" {
 			name = fmt.Sprintf("%s:%d", server, port)
 		}
+		prevNodes := len(out.Nodes)
+		prevSkipped := len(out.Skipped)
 		tlsObj, _ := ob["tls"].(map[string]any)
 		tlsEnabled := boolVal(tlsObj["enabled"])
 		sni := strVal(tlsObj["server_name"])
@@ -1299,10 +1407,13 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 				continue
 			}
 			if trType != "tcp" && trType != "ws" {
-				out.Skipped = append(out.Skipped, SkippedNode{
-					Name: name, Type: "vmess", Server: server, Port: port,
-					Reason: fmt.Sprintf("暂不支持 VMess %s 传输方式", trType),
-				})
+				unsupportedCount++
+				if len(out.Skipped) < MaxSkippedNodes {
+					out.Skipped = append(out.Skipped, SkippedNode{
+						Name: name, Type: "vmess", Server: server, Port: port,
+						Reason: fmt.Sprintf("暂不支持 VMess %s 传输方式", trType),
+					})
+				}
 				continue
 			}
 			wsHost := ""
@@ -1466,19 +1577,25 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 				Insecure: insecure,
 			})
 		default:
-			out.Skipped = append(out.Skipped, SkippedNode{
-				Name:   name,
-				Type:   typ,
-				Server: server,
-				Port:   port,
-				Reason: fmt.Sprintf("不支持的协议: %s", typ),
-			})
+			unsupportedCount++
+			if len(out.Skipped) < MaxSkippedNodes {
+				out.Skipped = append(out.Skipped, SkippedNode{
+					Name:   name,
+					Type:   typ,
+					Server: server,
+					Port:   port,
+					Reason: fmt.Sprintf("不支持的协议: %s", typ),
+				})
+			}
 		}
-		if len(out.Nodes) >= MaxRawParsedNodes {
-			break
+		if len(out.Nodes) == prevNodes && len(out.Skipped) == prevSkipped {
+			failedKnown++
 		}
 	}
 	capBundleBudgets(&out)
+	if len(out.Nodes) == 0 && unsupportedCount == 0 && nonBuiltIn > 0 {
+		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "sing-box outbounds 中全部节点缺少必要字段或格式无效"}
+	}
 	if len(out.Nodes) == 0 && len(out.Skipped) == 0 {
 		return ParseResult{Status: ParseEmptySource, Bundle: out}
 	}
@@ -1506,6 +1623,13 @@ var knownSurgeLoonKeys = map[string]bool{
 	"ws-path":             true,
 	"ws-headers":          true,
 	"transport":           true,
+	"path":                true,
+	"host":                true,
+	"over-tls":            true,
+	"tls-name":            true,
+	"alterid":             true,
+	"vmess-aead":          true,
+	"cipher":              true,
 	"tfo":                 true,
 	"fast-open":           true,
 	"block-quic":          true,
@@ -1553,6 +1677,8 @@ func parseSurgeProxyDetailed(text string) ParseResult {
 	inProxy := !hasSection
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	parsedAny := false
+	failedKnown := 0
+	unsupportedCount := 0
 
 	for _, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -1580,11 +1706,13 @@ func parseSurgeProxyDetailed(text string) ParseResult {
 			continue
 		}
 		if len(parts) < 3 {
+			failedKnown++
 			continue
 		}
 		server := strings.TrimSpace(parts[1])
 		port, err := strconv.Atoi(strings.TrimSpace(parts[2]))
 		if server == "" || err != nil || port <= 0 || port > 65535 {
+			failedKnown++
 			continue
 		}
 		parsedAny = true
@@ -1604,6 +1732,8 @@ func parseSurgeProxyDetailed(text string) ParseResult {
 		}
 		// C14：同时兼容 Surge 的 udp-relay=true 与 Loon 的 udp=true
 		udp := parseBoolStr(kv["udp-relay"]) || parseBoolStr(kv["udp"])
+		prevNodes := len(out.Nodes)
+		prevSkipped := len(out.Skipped)
 		switch typ {
 		case "ss", "shadowsocks":
 			method := kv["encrypt-method"]
@@ -1615,26 +1745,67 @@ func parseSurgeProxyDetailed(text string) ParseResult {
 				pass = positional[1]
 			}
 			if method == "" || pass == "" {
+				failedKnown++
 				continue
 			}
 			out.Nodes = append(out.Nodes, buildSSNode(name, server, port, method, pass, "", "", udp))
 		case "vmess":
+			// D11：兼容 Surge（username/uuid, ws=true, ws-path, ws-headers, tls=true）
+			// 与 Loon（位置参数 cipher+uuid, transport=ws|tcp, path, host, over-tls=true, sni/tls-name）
 			uuid := kv["username"]
 			if uuid == "" {
 				uuid = kv["uuid"]
 			}
 			if uuid == "" {
+				if len(positional) >= 2 {
+					uuid = positional[1]
+				} else if len(positional) == 1 {
+					uuid = positional[0]
+				}
+			}
+			if uuid == "" {
+				failedKnown++
 				continue
 			}
 			tr := "tcp"
-			if parseBoolStr(kv["ws"]) {
+			if rawTr := strings.ToLower(strings.TrimSpace(kv["transport"])); rawTr != "" {
+				if rawTr != "tcp" && rawTr != "ws" {
+					unsupportedCount++
+					if len(out.Skipped) < MaxSkippedNodes {
+						out.Skipped = append(out.Skipped, SkippedNode{
+							Name: name, Type: "vmess", Server: server, Port: port,
+							Reason: fmt.Sprintf("暂不支持 VMess %s 传输方式", rawTr),
+						})
+					}
+					continue
+				}
+				tr = rawTr
+			} else if parseBoolStr(kv["ws"]) {
 				tr = "ws"
 			}
 			sec := "none"
-			if parseBoolStr(kv["tls"]) {
+			if parseBoolStr(kv["tls"]) || parseBoolStr(kv["over-tls"]) {
 				sec = "tls"
 			}
-			out.Nodes = append(out.Nodes, buildVMessNode(name, server, port, uuid, tr, sec, kv["ws-headers"], kv["ws-path"], kv["sni"], "", nil, parseBoolStr(kv["skip-cert-verify"]), udp))
+			wsPath := kv["path"]
+			if wsPath == "" {
+				wsPath = kv["ws-path"]
+			}
+			wsHost := kv["host"]
+			if wsHost == "" && kv["ws-headers"] != "" {
+				// Surge ws-headers 形如 "Host:cdn.example.com"
+				for _, seg := range strings.Split(kv["ws-headers"], "|") {
+					if hk, hv, ok := strings.Cut(seg, ":"); ok && strings.EqualFold(strings.TrimSpace(hk), "host") {
+						wsHost = strings.TrimSpace(hv)
+						break
+					}
+				}
+			}
+			sni := kv["sni"]
+			if sni == "" {
+				sni = kv["tls-name"]
+			}
+			out.Nodes = append(out.Nodes, buildVMessNode(name, server, port, uuid, tr, sec, wsHost, wsPath, sni, "", nil, parseBoolStr(kv["skip-cert-verify"]), udp))
 		case "trojan":
 			pass := kv["password"]
 			if pass == "" && len(positional) >= 1 {
@@ -1754,19 +1925,28 @@ func parseSurgeProxyDetailed(text string) ParseResult {
 				Insecure: parseBoolStr(kv["skip-cert-verify"]),
 			})
 		default:
-			out.Skipped = append(out.Skipped, SkippedNode{
-				Name:   name,
-				Type:   typ,
-				Server: server,
-				Port:   port,
-				Reason: fmt.Sprintf("不支持的协议: %s", typ),
-			})
+			unsupportedCount++
+			if len(out.Skipped) < MaxSkippedNodes {
+				out.Skipped = append(out.Skipped, SkippedNode{
+					Name:   name,
+					Type:   typ,
+					Server: server,
+					Port:   port,
+					Reason: fmt.Sprintf("不支持的协议: %s", typ),
+				})
+			}
+		}
+		if len(out.Nodes) == prevNodes && len(out.Skipped) == prevSkipped {
+			failedKnown++
 		}
 		if len(out.Nodes) >= MaxRawParsedNodes {
 			break
 		}
 	}
 	capBundleBudgets(&out)
+	if len(out.Nodes) == 0 && unsupportedCount == 0 && (parsedAny || failedKnown > 0) {
+		return ParseResult{Status: ParseMalformed, Bundle: out, Error: "Surge/Loon 配置中全部节点缺少必要字段或格式无效"}
+	}
 	if !parsedAny {
 		if hasSection {
 			return ParseResult{Status: ParseEmptySource, Bundle: out}

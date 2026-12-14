@@ -6,13 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
 )
+
+func truncateNodeName(name string) string {
+	if utf8.RuneCountInString(name) <= MaxNodeNameLen {
+		return name
+	}
+	r := []rune(name)
+	return string(r[:MaxNodeNameLen])
+}
 
 // ApplyPipeline 按固定顺序对单来源解析出的节点执行处理流水线：
 // 1. include_regex / exclude_regex（RE2）
@@ -47,7 +54,7 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 	seen := make(map[string]struct{}, len(nodes))
 
 	for _, n := range nodes {
-		name := strings.TrimSpace(n.Name)
+		name := truncateNodeName(strings.TrimSpace(n.Name))
 		if name == "" {
 			name = fmt.Sprintf("%s:%d", n.Server, n.Port)
 		}
@@ -60,9 +67,9 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 			continue
 		}
 
-		// 2. rename_rules
+		// 2. rename_rules（D07：每步重命名后立即限制名称长度，避免中间结果无限膨胀）
 		for _, rr := range renames {
-			name = rr.re.ReplaceAllString(name, rr.repl)
+			name = truncateNodeName(rr.re.ReplaceAllString(name, rr.repl))
 		}
 		name = strings.TrimSpace(name)
 
@@ -77,11 +84,7 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 		if name == "" {
 			name = fmt.Sprintf("%s:%d", n.Server, n.Port)
 		}
-		// CS03：限制重命名/前后缀后的节点名长度
-		if utf8.RuneCountInString(name) > MaxNodeNameLen {
-			r := []rune(name)
-			name = string(r[:MaxNodeNameLen])
-		}
+		name = truncateNodeName(name)
 		n.Name = name
 		n.Source = subscription.SourceExternal
 		if n.Entry == "" {
@@ -110,7 +113,6 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 // dedupeKey 对规范化后的完整连接配置计算 SHA-256 指纹，排除展示名称等非连接字段（C21）。
 func dedupeKey(n subscription.Node) string {
 	alpn := append([]string(nil), n.ALPN...)
-	sort.Strings(alpn)
 	type canonicalConn struct {
 		Protocol        string                      `json:"protocol"`
 		Combo           subscription.ProtoCombo     `json:"combo"`

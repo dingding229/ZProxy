@@ -374,6 +374,23 @@ func TestParseContentDetailed_Statuses(t *testing.T) {
 	if r := ParseContentDetailed([]byte(okURI)); r.Status != ParseOK || len(r.Bundle.Nodes) != 1 {
 		t.Fatalf("valid URI: got status=%s nodes=%d", r.Status, len(r.Bundle.Nodes))
 	}
+
+	// D04: 格式可识别但全部节点均无效/缺少必要字段 -> ParseMalformed（不能当作成功覆盖旧缓存）
+	allInvalidCases := []struct {
+		name  string
+		input string
+	}{
+		{"all_invalid_uris", "vless://broken\nss://notvalid\nvmess://notbase64\n"},
+		{"all_invalid_clash", "proxies:\n  - name: BadSS\n    type: ss\n    server: 198.51.100.1\n    port: 8388\n"},
+		{"all_invalid_singbox", `{"outbounds":[{"type":"direct","tag":"direct"},{"type":"vless","tag":"BadVL","server":"198.51.100.1","server_port":443}]}`},
+		{"all_invalid_surge", "[Proxy]\nBadSS = ss, 198.51.100.1, 8388\n"},
+	}
+	for _, tc := range allInvalidCases {
+		r := ParseContentDetailed([]byte(tc.input))
+		if r.Status != ParseMalformed || r.Error == "" {
+			t.Fatalf("D04 %s: got status=%s err=%q, want ParseMalformed", tc.name, r.Status, r.Error)
+		}
+	}
 }
 
 // TestSSPercentUnescapeAndSIP003AndVMessAndSurge 验证 C11、C12、C13、C14、C20、C21。
@@ -427,6 +444,42 @@ func TestSSPercentUnescapeAndSIP003AndVMessAndSurge(t *testing.T) {
 		if len(out.Nodes) != 1 || out.Nodes[0].Included || !strings.Contains(out.Nodes[0].Reason, "SIP003") {
 			t.Fatalf("C12 target=%s expected skipped with SIP003 reason, got %+v", target, out.Nodes)
 		}
+	}
+
+	// D10: SS URI 带尾部斜杠 /?plugin= 兼容 + Clash 布尔插件选项往返无损 + 不支持插件按能力跳过
+	ssSlashURI := "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pw1")) + "@198.51.100.2:8388/?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Dtrue%3Bhost%3Dws.example.com#SS-V2"
+	slashRes := ParseContentDetailed([]byte(ssSlashURI))
+	if slashRes.Status != ParseOK || len(slashRes.Bundle.Nodes) != 1 || slashRes.Bundle.Nodes[0].Plugin != "v2ray-plugin" {
+		t.Fatalf("D10 trailing slash SS URI failed: %+v", slashRes)
+	}
+	clashBoolPlugin := `proxies:
+  - name: SS-V2Bool
+    type: ss
+    server: 198.51.100.2
+    port: 8388
+    cipher: aes-256-gcm
+    password: pw1
+    plugin: v2ray-plugin
+    plugin-opts:
+      mode: websocket
+      tls: true
+      host: ws.example.com
+`
+	cbRes := ParseContentDetailed([]byte(clashBoolPlugin))
+	if cbRes.Status != ParseOK || len(cbRes.Bundle.Nodes) != 1 {
+		t.Fatalf("D10 clash bool plugin parse failed: %+v", cbRes)
+	}
+	if !strings.Contains(cbRes.Bundle.Nodes[0].PluginOpts, "tls=true") {
+		t.Fatalf("D10 clash bool plugin lost tls=true: %q", cbRes.Bundle.Nodes[0].PluginOpts)
+	}
+	reClash := subscription.Render(subscription.TargetClash, cbRes.Bundle.Nodes)
+	if !strings.Contains(reClash.Content, "tls: true") {
+		t.Fatalf("D10 clash bool plugin re-render lost boolean tls: true:\n%s", reClash.Content)
+	}
+	unknownPlugNode := cbRes.Bundle.Nodes[0]
+	unknownPlugNode.Plugin = "custom-unknown-plugin"
+	if out := subscription.Render(subscription.TargetClash, []subscription.Node{unknownPlugNode}); out.Nodes[0].Included {
+		t.Fatalf("D10 unknown plugin should be skipped on Clash, got included")
 	}
 
 	// C13: VMess 不支持的传输（grpc/kcp/h2）跳过并记录原因，不再静默改写成 tcp
@@ -511,12 +564,18 @@ func TestFetchDeflateZlibAndRaw(t *testing.T) {
 	}
 }
 
-// TestRenderAndReimportRoundTrip 验证 ZProxy 导出的 URI/Clash/sing-box/Surge/Loon 重新导入解析往返一致。
+// TestRenderAndReimportRoundTrip 验证 D11：ZProxy 导出的 URI/Clash/sing-box/Surge/Loon
+// 覆盖 SS2022、VMess WS+TLS、Trojan、Hysteria2 重新导入后逐字段连接参数完全一致。
 func TestRenderAndReimportRoundTrip(t *testing.T) {
 	nodes := []subscription.Node{
 		{
 			Name: "RT-SS", Protocol: wire.ProtoSS2022, Combo: subscription.ComboSS2022AES,
 			Server: "198.51.100.1", Port: 8388, Method: "2022-blake3-aes-256-gcm", Password: "pw+1/2==", UDP: true,
+		},
+		{
+			Name: "RT-VMess-WS", Protocol: wire.ProtoVMess, Combo: subscription.ComboVMessWSTLS,
+			Server: "198.51.100.4", Port: 443, UUID: "11111111-1111-1111-1111-111111111111",
+			Transport: "ws", WSPath: "/ws-rt", WSHost: "cdn.example.com", Security: "tls", SNI: "cdn.example.com", UDP: true,
 		},
 		{
 			Name: "RT-Trojan", Protocol: wire.ProtoTrojan, Combo: subscription.ComboTrojanTCPTLS,
@@ -547,7 +606,34 @@ func TestRenderAndReimportRoundTrip(t *testing.T) {
 		for i, want := range nodes {
 			got := reimported.Bundle.Nodes[i]
 			if got.Protocol != want.Protocol || got.Server != want.Server || got.Port != want.Port {
-				t.Fatalf("round-trip target=%s node[%d] mismatch: got %+v, want %+v", tgt, i, got, want)
+				t.Fatalf("round-trip target=%s node[%d] addr/proto mismatch: got %+v, want %+v", tgt, i, got, want)
+			}
+			if want.Password != "" && got.Password != want.Password {
+				t.Fatalf("round-trip target=%s node[%d] password mismatch: got %q, want %q", tgt, i, got.Password, want.Password)
+			}
+			if want.UUID != "" && got.UUID != want.UUID {
+				t.Fatalf("round-trip target=%s node[%d] uuid mismatch: got %q, want %q", tgt, i, got.UUID, want.UUID)
+			}
+			if want.Method != "" && got.Method != want.Method {
+				t.Fatalf("round-trip target=%s node[%d] method mismatch: got %q, want %q", tgt, i, got.Method, want.Method)
+			}
+			if want.Transport != "" && got.Transport != want.Transport {
+				t.Fatalf("round-trip target=%s node[%d] transport mismatch: got %q, want %q", tgt, i, got.Transport, want.Transport)
+			}
+			if want.WSPath != "" && got.WSPath != want.WSPath {
+				t.Fatalf("round-trip target=%s node[%d] ws_path mismatch: got %q, want %q", tgt, i, got.WSPath, want.WSPath)
+			}
+			if want.WSHost != "" && got.WSHost != want.WSHost {
+				t.Fatalf("round-trip target=%s node[%d] ws_host mismatch: got %q, want %q", tgt, i, got.WSHost, want.WSHost)
+			}
+			if want.Security != "" && got.Security != want.Security {
+				t.Fatalf("round-trip target=%s node[%d] security mismatch: got %q, want %q", tgt, i, got.Security, want.Security)
+			}
+			if want.SNI != "" && got.SNI != want.SNI {
+				t.Fatalf("round-trip target=%s node[%d] sni mismatch: got %q, want %q", tgt, i, got.SNI, want.SNI)
+			}
+			if got.UDP != want.UDP {
+				t.Fatalf("round-trip target=%s node[%d] udp mismatch: got %v, want %v", tgt, i, got.UDP, want.UDP)
 			}
 		}
 	}

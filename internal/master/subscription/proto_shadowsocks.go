@@ -91,13 +91,20 @@ func parseSIP003PluginOpts(raw string) map[string]any {
 		if k, v, ok := strings.Cut(seg, "="); ok {
 			k = strings.TrimSpace(k)
 			v = strings.TrimSpace(v)
+			outKey := k
 			switch k {
 			case "obfs":
-				out["mode"] = v
+				outKey = "mode"
 			case "obfs-host":
-				out["host"] = v
+				outKey = "host"
+			}
+			switch strings.ToLower(v) {
+			case "true":
+				out[outKey] = true
+			case "false":
+				out[outKey] = false
 			default:
-				out[k] = v
+				out[outKey] = v
 			}
 		} else {
 			out[seg] = true
