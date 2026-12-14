@@ -1,6 +1,6 @@
 module zproxy
 
-go 1.26.0
+go 1.26.9
 
 require (
 	github.com/apernet/hysteria/core/v2 v2.14.0
@@ -8,7 +8,7 @@ require (
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a
 	github.com/coder/websocket v1.8.15
 	github.com/miekg/dns v1.1.72
-	github.com/pires/go-proxyproto v0.15.0
+	github.com/pires/go-proxyproto v0.16.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/sagernet/sing v0.9.6
 	github.com/sagernet/sing-shadowsocks v0.2.9
