@@ -19,6 +19,7 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 | `sessions` | 00001, 00002 | `token_hash` | 管理员登录会话（SHA-256 令牌哈希、来源 IP、过期时间） |
 | `admin_recovery_codes` | 00008 | `id` | 管理员 TOTP 一次性恢复码哈希与使用状态 |
 | `audit_logs` | 00001 | `id` | 管理操作审计日志（actor、action、target、detail_json、ip） |
+| `access_rules` | 00001, 00006 | `id` | 访问控制与审计规则（`match_type` 含 `domain_regex` Go RE2 域名正则；迁移 `00006_default_audit_rules.sql` 幂等内置 5 条全局正则审计规则与 1 条 `protocol=bittorrent` 规则，优先级 1000 起，用户可自由编辑/停用/删除） |
 | `settings` | 00001 | `key` | 全局键值设置（时区、面板/订阅地址、备份、保留天数、订阅安全等） |
 
 ### 1.2 节点、入站与用户

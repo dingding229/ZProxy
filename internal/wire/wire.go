@@ -64,7 +64,8 @@ const (
 
 // Agent 能力标识（Hello.Capabilities）。
 const (
-	CapSnell = "snell.v1" // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapSnell                 = "snell.v1"                    // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapAccessRuleDomainRegex = "access_rule.domain_regex.v1" // 节点支持 domain_regex 访问控制规则匹配（AUDITREGEX）
 	// EGRESSIP
 	CapOutboundSendThroughDual = "outbound.send_through_dual.v1" // 节点支持出站分别绑定 IPv4 / IPv6 出口源地址
 )
@@ -1021,6 +1022,7 @@ const (
 	AccessRuleMatchDomain        = "domain"
 	AccessRuleMatchDomainSuffix  = "domain_suffix"
 	AccessRuleMatchDomainKeyword = "domain_keyword"
+	AccessRuleMatchDomainRegex   = "domain_regex"
 	AccessRuleMatchIPCIDR        = "ip_cidr"
 	AccessRuleMatchPort          = "port"
 	AccessRuleMatchProtocol      = "protocol"

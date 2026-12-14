@@ -519,7 +519,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapOutboundSendThroughDual}
+	caps := []string{wire.CapOutboundSendThroughDual, wire.CapAccessRuleDomainRegex}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}

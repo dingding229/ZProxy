@@ -2,21 +2,42 @@ package router
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
+	"regexp"
 	"strings"
 
 	"zproxy/internal/wire"
 )
 
+const MaxAccessDomainRegexLen = 2048
+
+// CompileAccessDomainRegex 校验并编译 domain_regex（Go RE2，不区分大小写）。
+func CompileAccessDomainRegex(pattern string) (*regexp.Regexp, error) {
+	trimmed := strings.TrimSpace(pattern)
+	if trimmed == "" {
+		return nil, fmt.Errorf("正则表达式不能为空")
+	}
+	if len(trimmed) > MaxAccessDomainRegexLen {
+		return nil, fmt.Errorf("正则表达式长度不能超过 %d 个字符", MaxAccessDomainRegexLen)
+	}
+	re, err := regexp.Compile("(?i)" + trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("无效的正则表达式（Go RE2 语法）：%w", err)
+	}
+	return re, nil
+}
+
 type accessPortRange = portRange
 
 type compiledAccessRule struct {
-	spec     wire.AccessRuleSpec
-	users    map[int64]bool
-	pattern  string // lowercased / trimmed
-	prefix   netip.Prefix
-	hasPfx   bool
-	ports    []accessPortRange
+	spec    wire.AccessRuleSpec
+	users   map[int64]bool
+	pattern string // lowercased / trimmed
+	re      *regexp.Regexp
+	prefix  netip.Prefix
+	hasPfx  bool
+	ports   []accessPortRange
 }
 
 // CompiledAccessRules 是预编译好的 V9C 访问控制规则表（只读不可变，通过 atomic.Pointer 热替换）。
@@ -55,6 +76,14 @@ func CompileAccessRules(apply wire.AccessRulesApply) *CompiledAccessRules {
 			if cr.pattern == "" {
 				continue
 			}
+			out.needDomainSniff = true
+		case wire.AccessRuleMatchDomainRegex:
+			re, err := CompileAccessDomainRegex(sp.Pattern)
+			if err != nil {
+				slog.Warn("skipping invalid domain_regex access rule", "rule_id", sp.ID, "rule_name", sp.Name, "err", err)
+				continue
+			}
+			cr.re = re
 			out.needDomainSniff = true
 		case wire.AccessRuleMatchProtocol:
 			if cr.pattern == "" {
@@ -196,7 +225,8 @@ func (c *CompiledAccessRules) MatchPreSniffBlock(userID int64, domain, ipStr str
 		}
 		if dom == "" && (r.spec.MatchType == wire.AccessRuleMatchDomain ||
 			r.spec.MatchType == wire.AccessRuleMatchDomainSuffix ||
-			r.spec.MatchType == wire.AccessRuleMatchDomainKeyword) {
+			r.spec.MatchType == wire.AccessRuleMatchDomainKeyword ||
+			r.spec.MatchType == wire.AccessRuleMatchDomainRegex) {
 			if r.spec.Action != wire.AccessRuleActionBlock {
 				// FA-G-01：原始目标为 IP 时，嗅探后可能获得 SNI/Host 命中更高优先级的非阻断域名规则，
 				// 因此不得提前按低优先级 port/ip_cidr 规则前置阻断。
@@ -284,6 +314,8 @@ func (r *compiledAccessRule) matches(dom string, addr netip.Addr, hasAddr bool, 
 		return dom != "" && (dom == r.pattern || strings.HasSuffix(dom, "."+r.pattern))
 	case wire.AccessRuleMatchDomainKeyword:
 		return dom != "" && strings.Contains(dom, r.pattern)
+	case wire.AccessRuleMatchDomainRegex:
+		return dom != "" && r.re != nil && r.re.MatchString(dom)
 	case wire.AccessRuleMatchIPCIDR:
 		return r.hasPfx && hasAddr && r.prefix.Contains(addr)
 	case wire.AccessRuleMatchPort:

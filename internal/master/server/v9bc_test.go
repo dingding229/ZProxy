@@ -270,7 +270,7 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 		t.Fatalf("expected match rule %d, got %+v", r1.ID, testResp)
 	}
 
-	// 4. GET /api/users/{id}/access-rules 返回两条生效规则
+	// 4. GET /api/users/{id}/access-rules 返回两条新建规则 + 6 条内置默认审计规则
 	rr = doV9BCJSONReq(t, srv, cookies, http.MethodGet, "/api/users/1/access-rules", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("user effective rules: %d %s", rr.Code, rr.Body.String())
@@ -279,8 +279,11 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 		Rules []store.AccessRule `json:"rules"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &effResp)
-	if len(effResp.Rules) != 2 {
-		t.Fatalf("expected 2 effective rules, got %d", len(effResp.Rules))
+	if len(effResp.Rules) != 8 {
+		t.Fatalf("expected 8 effective rules (2 created + 6 built-in defaults), got %d", len(effResp.Rules))
+	}
+	if effResp.Rules[0].ID != r2.ID || effResp.Rules[1].ID != r1.ID {
+		t.Fatalf("expected reordered created rules (%d, %d) to take precedence over default rules, got (%d, %d)", r2.ID, r1.ID, effResp.Rules[0].ID, effResp.Rules[1].ID)
 	}
 
 	// 5. 模拟 Agent 上报命中 -> 触发 access_rule_hit 告警
@@ -354,8 +357,8 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 		t.Fatalf("rollback deleted access_rule: %d %s", rr.Code, rr.Body.String())
 	}
 	rulesAfterRB, err := st.ListAccessRules(ctx)
-	if err != nil || len(rulesAfterRB) != 2 {
-		t.Fatalf("expected 2 access rules after rollback recreate, got %d (err=%v)", len(rulesAfterRB), err)
+	if err != nil || len(rulesAfterRB) != 8 {
+		t.Fatalf("expected 8 access rules (2 created + 6 built-in defaults) after rollback recreate, got %d (err=%v)", len(rulesAfterRB), err)
 	}
 	_ = hub.New // ensure hub import used
 }

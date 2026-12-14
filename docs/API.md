@@ -689,8 +689,8 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 向全部在线节点下发 `online_ip.kick`（立即断开该用户来自该 IP 的已有连接，并在 10 分钟内拒绝该 IP 的新连接），响应 `{ "ok": true, "ip": "203.0.113.10", "blocked_until": 1730000720 }`。
 ## V9C 访问控制规则
 ### 1. 规则 CRUD
-- `GET /api/access-rules`：列出所有规则（按 `priority ASC, id ASC`），响应 `{ "rules": [...] }`。
-- `POST /api/access-rules`：新建规则（`name`, `enabled`, `priority`, `action`: `"block"`|`"log"`, `scope`: `"global"`|`"plan"`|`"user"`, `scope_id`, `match_type`: `"domain"`|`"domain_suffix"`|`"domain_keyword"`|`"ip_cidr"`|`"port"`|`"protocol"`, `match_value`, `note`）。保存后自动下发 `access_rules.apply` 到所有在线节点。
+- `GET /api/access-rules`：列出所有规则（按 `priority ASC, id ASC`），响应 `{ "rules": [...], "unsupported_regex_nodes": [{ "id", "name", "agent_version", "online" }] }`；当存在已连接过但未上报 `access_rule.domain_regex.v1` 能力的旧版节点时，在 `unsupported_regex_nodes` 中返回供前端提示。
+- `POST /api/access-rules`：新建规则（`name`, `enabled`, `priority`, `action`: `"block"`|`"log"`, `scope_type`: `"global"`|`"plan"`|`"user"`, `scope_id`, `match_type`: `"domain"`|`"domain_suffix"`|`"domain_keyword"`|`"domain_regex"`|`"ip_cidr"`|`"port"`|`"protocol"`, `pattern`, `remark`）。其中 `domain_regex` 使用 Go RE2 语法（不区分大小写，匹配小写且去末尾点的目标域名），长度上限 2048，主控保存时编译校验；保存后自动下发 `access_rules.apply` 到所有在线节点（对不支持 `access_rule.domain_regex.v1` 的老版本 Agent 自动过滤掉 `domain_regex` 规则）。
 - `PUT /api/access-rules/{id}`：更新规则并下发。
 - `DELETE /api/access-rules/{id}`：删除规则并下发。
 - `POST /api/access-rules/reorder`：请求 `{ "ids": [3, 1, 2] }`，按顺序重写优先级（步长 10）并下发。

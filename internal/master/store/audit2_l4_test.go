@@ -48,6 +48,9 @@ func TestAudit2_DB02_DeleteUserAndPlanCleansAccessRules(t *testing.T) {
 		t.Fatalf("create plan: %v", err)
 	}
 
+	var initialGlobal int
+	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_rules WHERE scope_type = 'global'`).Scan(&initialGlobal)
+
 	if _, err := st.DB.ExecContext(ctx,
 		`INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)
 		 VALUES ('g', 'domain', 'global.example', 'block', 'global', 0, 1, 1, '', 1, 1),
@@ -70,8 +73,8 @@ func TestAudit2_DB02_DeleteUserAndPlanCleansAccessRules(t *testing.T) {
 	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_rules WHERE scope_type = 'plan' AND scope_id = ?`, p.ID).Scan(&planRules)
 	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM access_rules WHERE scope_type = 'global'`).Scan(&globalRules)
 
-	if userRules != 0 || planRules != 0 || globalRules != 1 {
-		t.Fatalf("unexpected remaining access_rules: user=%d plan=%d global=%d", userRules, planRules, globalRules)
+	if userRules != 0 || planRules != 0 || globalRules != initialGlobal+1 {
+		t.Fatalf("unexpected remaining access_rules: user=%d plan=%d global=%d (initialGlobal=%d)", userRules, planRules, globalRules, initialGlobal)
 	}
 }
 

@@ -29,6 +29,10 @@ Master `1.0.6` / Agent `1.0.1`（Agent 无变化）。
 
 ### 修复
 - 修复端口范围入站（Snell / SS2022 chacha20）可能残留无套餐用户的 `user_ports` 分配记录导致入站详情页仍显示「已分配用户端口」的问题：主控启动完成数据库迁移后自动执行一次幂等全量对账，回收无有效套餐授权的残留端口并按需递增受影响落地与中转节点 `revision`（无变化不递增）；同时入站查询接口（`ListUserPortsByInbound` / `hydrateInbounds`）过滤仅返回当前具备有效套餐授权的启用用户。升级至本版本重启主控后将自动清理历史残留记录。
+- **访问规则支持域名正则（`domain_regex`）与内置默认审计规则**（需要 Agent `1.0.2` 及以上）：
+  - `wire` 新增 `AccessRuleMatchDomainRegex = "domain_regex"` 与能力标识 `access_rule.domain_regex.v1`；主控保存时使用 Go RE2 语法校验（不区分大小写，长度上限 2048），Agent 在 `router` 与 Snell 审计 DNS 两条路径预编译并缓存正则（热替换重新编译，单条异常仅跳过并告警）。对未上报 `access_rule.domain_regex.v1` 的老版本 Agent，主控下发时自动过滤 `domain_regex` 规则并在访问规则页提示升级。
+  - 新增迁移 `00006_default_audit_rules.sql` 幂等写入 6 条全局拦截默认审计规则（优先级 1000 起，用户可编辑/停用/删除）：BT/P2P 特征、迅雷与 P2P 下载、敏感站点、矿池、安全软件与测速，以及 `protocol=bittorrent` 规则。
+  - 访问规则页新增「域名正则」匹配类型、RE2 示例提示、作用域筛选（全部 / 全局 / 套餐 / 用户）、长正则截断与悬停查看；用户详情页「生效的审计规则」卡片展示全局、套餐与用户专属生效规则并标明来源。
 
 ---
 

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
-  useAccessRules,
+  useAccessRulesWithMeta,
   useCreateAccessRule,
   useDeleteAccessRule,
   useReorderAccessRules,
@@ -37,7 +37,7 @@ import { Select } from '@/components/ui/select'
 import { isIPLiteral } from '@/lib/net'
 import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs } from '@/components/ui/tabs'
+import { SegmentedControl, Tabs } from '@/components/ui/tabs'
 import type { IPBlockSubTab } from '@/components/ipblocks/IPBlocksTab'
 
 const IPBlocksTab = lazy(() =>
@@ -61,6 +61,7 @@ const MATCH_TYPES: { value: AccessRuleMatchType; label: string; placeholder: str
   { value: 'domain', label: '完整域名 (domain)', placeholder: 'ads.example.com' },
   { value: 'domain_suffix', label: '域名后缀 (domain_suffix)', placeholder: 'example.com' },
   { value: 'domain_keyword', label: '域名关键词 (domain_keyword)', placeholder: 'torrent' },
+  { value: 'domain_regex', label: '域名正则 (domain_regex)', placeholder: '(^|\\.)(xunlei|thunder)(\\.|$)' },
   { value: 'ip_cidr', label: 'IP / CIDR (ip_cidr)', placeholder: '203.0.113.0/24' },
   { value: 'port', label: '端口 (port)', placeholder: '25,465,587 或 6881-6889' },
   { value: 'protocol', label: '协议嗅探 (protocol)', placeholder: 'bittorrent / tls / http / quic' },
@@ -70,6 +71,7 @@ const MATCH_LABEL: Record<string, string> = {
   domain: '完整域名',
   domain_suffix: '域名后缀',
   domain_keyword: '域名关键词',
+  domain_regex: '域名正则',
   ip_cidr: 'IP / CIDR',
   port: '端口',
   protocol: '协议',
@@ -97,7 +99,7 @@ export function AccessRulesPage() {
     })
   }
 
-  const rulesQ = useAccessRules()
+  const rulesQ = useAccessRulesWithMeta()
   const plansQ = usePlans()
   const usersQ = useUsers()
   const inboundsQ = useAllInbounds()
@@ -108,7 +110,20 @@ export function AccessRulesPage() {
   const reorderM = useReorderAccessRules()
   const testM = useTestAccessRules()
 
-  const rules = rulesQ.data ?? []
+  const rules = useMemo(() => rulesQ.data?.rules ?? [], [rulesQ.data?.rules])
+  const unsupportedRegexNodes = useMemo(
+    () => rulesQ.data?.unsupportedRegexNodes ?? [],
+    [rulesQ.data?.unsupportedRegexNodes],
+  )
+  const hasEnabledRegexRule = useMemo(
+    () => rules.some((r) => r.enabled && r.match_type === 'domain_regex'),
+    [rules],
+  )
+  const [scopeFilter, setScopeFilter] = useState<'all' | AccessRuleScopeType>('all')
+  const filteredRules = useMemo(
+    () => (scopeFilter === 'all' ? rules : rules.filter((r) => r.scope_type === scopeFilter)),
+    [rules, scopeFilter],
+  )
   const plans = useMemo(() => plansQ.data ?? [], [plansQ.data])
   const users = useMemo(() => usersQ.data?.users ?? [], [usersQ.data?.users])
 
@@ -149,7 +164,8 @@ export function AccessRulesPage() {
     setAction('block')
     setScopeType('global')
     setScopeID(0)
-    setPriority(String((rules.length + 1) * 10))
+    const userRuleCount = rules.filter((r) => r.priority < 1000).length
+    setPriority(String(Math.min((userRuleCount + 1) * 10, 900)))
     setRemark('')
     setDialogOpen(true)
   }
@@ -172,6 +188,18 @@ export function AccessRulesPage() {
     if (!p) {
       toast.error('请填写匹配模式')
       return
+    }
+    if (matchType === 'domain_regex') {
+      if (p.length > 2048) {
+        toast.error('正则表达式长度不能超过 2048 个字符')
+        return
+      }
+      try {
+        new RegExp(p)
+      } catch {
+        toast.error('正则表达式语法有误，请检查括号与转义（以后端 Go RE2 校验为准）')
+        return
+      }
     }
     const parsedPrio = priority.trim() === '' ? 100 : Number(priority)
     const prio = Number.isNaN(parsedPrio) ? 100 : parsedPrio
@@ -323,14 +351,25 @@ export function AccessRulesPage() {
       ) : (
         <>
           {nonAuditedSnellCount > 0 && (
-        <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft p-3 text-sm text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            当前有 {nonAuditedSnellCount} 个 Snell 入站未开启「访问日志」（审计模式），访问控制规则对未开启审计的
-            Snell 入站不生效。如需启用，请在对应入站详情中打开访问日志。
-          </span>
-        </div>
-      )}
+            <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft p-3 text-sm text-warning">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                当前有 {nonAuditedSnellCount} 个 Snell 入站未开启「访问日志」（审计模式），访问控制规则对未开启审计的
+                Snell 入站不生效。如需启用，请在对应入站详情中打开访问日志。
+              </span>
+            </div>
+          )}
+
+          {hasEnabledRegexRule && unsupportedRegexNodes.length > 0 && (
+            <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft p-3 text-sm text-warning">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                部分节点 Agent 版本过低，正则规则未生效（
+                {unsupportedRegexNodes.map((n) => n.name || `#${n.id}`).join('、')}
+                ）。请将对应节点 Agent 升级至 1.0.2 及以上。
+              </span>
+            </div>
+          )}
 
       {/* 测试匹配 */}
       <Card>
@@ -390,10 +429,20 @@ export function AccessRulesPage() {
         </CardContent>
       </Card>
 
-      {/* 规则列表（支持拖拽排序） */}
+      {/* 规则列表（支持拖拽排序与作用域筛选） */}
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle>规则列表（拖拽行可调整优先级）</CardTitle>
+        <CardHeader className="flex flex-wrap items-center justify-between gap-3 pb-3">
+          <CardTitle>规则列表（{scopeFilter === 'all' ? '拖拽行可调整优先级' : `已筛选 ${filteredRules.length} 条`}）</CardTitle>
+          <SegmentedControl
+            value={scopeFilter}
+            onChange={setScopeFilter}
+            items={[
+              { value: 'all', label: `全部 (${rules.length})` },
+              { value: 'global', label: `全局 (${rules.filter((r) => r.scope_type === 'global').length})` },
+              { value: 'plan', label: `套餐 (${rules.filter((r) => r.scope_type === 'plan').length})` },
+              { value: 'user', label: `用户 (${rules.filter((r) => r.scope_type === 'user').length})` },
+            ]}
+          />
         </CardHeader>
         <CardContent className="p-0">
           {rulesQ.isLoading ? (
@@ -414,6 +463,10 @@ export function AccessRulesPage() {
             <div className="py-10 text-center text-sm text-muted-foreground">
               暂无访问控制规则，点击右上角「新建规则」开始配置
             </div>
+          ) : filteredRules.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              当前作用域下暂无访问控制规则
+            </div>
           ) : (
             <>
               <div className="hidden overflow-x-auto md:block">
@@ -432,7 +485,7 @@ export function AccessRulesPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {rules.map((r) => {
+                    {filteredRules.map((r) => {
                       const scopeDesc =
                         r.scope_type === 'global'
                           ? '全局'
@@ -442,11 +495,11 @@ export function AccessRulesPage() {
                       return (
                         <TableRow
                           key={r.id}
-                          draggable
-                          onDragStart={() => setDragId(r.id)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={() => void handleDropOn(r.id)}
-                          className="cursor-move"
+                          draggable={scopeFilter === 'all'}
+                          onDragStart={() => scopeFilter === 'all' && setDragId(r.id)}
+                          onDragOver={(e) => scopeFilter === 'all' && e.preventDefault()}
+                          onDrop={() => scopeFilter === 'all' && void handleDropOn(r.id)}
+                          className={scopeFilter === 'all' ? 'cursor-move' : undefined}
                         >
                           <TableCell className="text-muted-foreground">
                             <GripVertical className="size-4" />
@@ -456,8 +509,10 @@ export function AccessRulesPage() {
                             <div className="text-sm font-medium">{r.name || '—'}</div>
                             {r.remark && <div className="text-xs text-muted-foreground">{r.remark}</div>}
                           </TableCell>
-                          <TableCell className="text-xs">{MATCH_LABEL[r.match_type] ?? r.match_type}</TableCell>
-                          <TableCell className="font-mono text-xs">{r.pattern}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">{MATCH_LABEL[r.match_type] ?? r.match_type}</TableCell>
+                          <TableCell className="max-w-[320px] truncate font-mono text-xs" title={r.pattern}>
+                            {r.pattern}
+                          </TableCell>
                           <TableCell>
                             <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
                               {r.action === 'block' ? '拦截' : '仅记录'}
@@ -498,7 +553,7 @@ export function AccessRulesPage() {
               </div>
 
               <div className="flex flex-col gap-2.5 p-3 md:hidden">
-                {rules.map((r, idx) => {
+                {filteredRules.map((r, idx) => {
                   const scopeDesc =
                     r.scope_type === 'global'
                       ? '全局'

@@ -1266,21 +1266,57 @@ async function runInteractionV9DConfigHistory(authCtx) {
 }
 
 async function runInteractionV9BC(context) {
-  const name = 'V9B/V9C: 访问控制规则 CRUD+命中测试 + 用户在线 IP/生效规则卡片 + 设置窗口'
+  const name = 'V9B/V9C: 访问控制规则 CRUD+命中测试 + 默认正则审计规则 + 用户在线 IP/生效规则卡片 + 设置窗口'
   const page = await context.newPage()
-  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   const issues = []
   try {
-    // 1. 访问规则页：新建规则 -> 命中测试 -> 删除规则
+    // 1. 访问规则页：验证 5 条内置默认正则规则 + BitTorrent 协议规则可见，支持作用域筛选
     await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByRole('heading', { name: '访问控制规则' }).waitFor({ state: 'visible', timeout: 8000 })
 
+    for (const defName of [
+      'BT/P2P 特征',
+      '迅雷与 P2P 下载',
+      '敏感站点',
+      '矿池',
+      '安全软件与测速',
+      'BitTorrent 协议',
+    ]) {
+      await page.getByText(defName).first().waitFor({ state: 'visible', timeout: 8000 })
+    }
+
+    // 亮色截图 1：规则页（含内置默认规则与作用域筛选）
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'auditregex-rules-light-1440.png') })
+
+    // 验证作用域筛选切换（全局 / 用户 / 全部）
+    await page.getByRole('button', { name: /^全局 \(/ }).click()
+    await page.waitForTimeout(150)
+    await page.getByText('迅雷与 P2P 下载').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByRole('button', { name: /^全部 \(/ }).click()
+    await page.waitForTimeout(150)
+
+    // 新建 domain_regex 规则 + 亮色截图 2（规则表单的正则类型）
     await page.getByRole('button', { name: '新建规则' }).click()
-    await page.locator('#ar-name').fill('UI Smoke 屏蔽规则')
-    await page.locator('#ar-match-val').fill('smoke-blocked.example')
-    await page.getByRole('button', { name: '保存' }).click()
-    await page.getByText('UI Smoke 屏蔽规则').first().waitFor({ state: 'visible', timeout: 8000 })
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#ar-name').fill('UI Smoke 正则屏蔽规则')
+    // 切换匹配类型为 domain_regex
+    const matchTypeTrigger = dlg.locator('button[aria-haspopup="listbox"]').first()
+    await matchTypeTrigger.click()
+    await page.getByRole('option', { name: /域名正则/ }).click()
+    await dlg.getByText(/Go RE2 正则语法/).waitFor({ state: 'visible', timeout: 5000 })
+    await dlg.locator('#ar-match-val').fill('(^|\\.)smoke-blocked\\.example$')
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'auditregex-form-light-1440.png') })
+    await dlg.getByRole('button', { name: '保存' }).click()
+    await page.getByText('UI Smoke 正则屏蔽规则').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 命中测试（页内卡片）
     await page.locator('#ar-test-target').fill('sub.smoke-blocked.example')
@@ -1288,20 +1324,24 @@ async function runInteractionV9BC(context) {
     await page.getByText(/命中：拦截/).first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 删除该测试规则（需通过 ConfirmDialog 确认）
-    const ruleRow = page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).first()
+    const ruleRow = page.locator('tr', { hasText: 'UI Smoke 正则屏蔽规则' }).first()
     await ruleRow.locator('button[title="删除"]').click()
     await page.getByRole('button', { name: '删除规则' }).click()
     await page.waitForTimeout(400)
-    if ((await page.locator('tr', { hasText: 'UI Smoke 屏蔽规则' }).count()) > 0) {
+    if ((await page.locator('tr', { hasText: 'UI Smoke 正则屏蔽规则' }).count()) > 0) {
       issues.push('expected UI Smoke rule to be deleted')
     }
 
-    // 2. 用户详情页：在线 IP / 设备数限制卡片 + 生效规则卡片（套餐与限制标签）
+    // 2. 用户详情页：在线 IP / 设备数限制卡片 + 生效的审计规则卡片（亮色截图 3）
     const uid = SEED_IDS.userId || 1
     await page.goto(`${BASE_URL}/users/${uid}?tab=limits`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.getByText('在线 IP / 设备数限制').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('生效访问控制规则').first().waitFor({ state: 'visible', timeout: 8000 })
+    const rulesCardTitle = page.getByText('生效的审计规则').first()
+    await rulesCardTitle.waitFor({ state: 'visible', timeout: 8000 })
+    await rulesCardTitle.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'auditregex-user-rules-light-1440.png') })
 
     // 3. 设置页：在线 IP 统计窗口输入框
     await page.goto(`${BASE_URL}/settings?tab=nodes`, { waitUntil: 'load', timeout: 25000 })

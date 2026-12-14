@@ -52,6 +52,7 @@ export const accessRuleMatchTypeSchema = z.enum([
   'domain',
   'domain_suffix',
   'domain_keyword',
+  'domain_regex',
   'ip_cidr',
   'port',
   'protocol',
@@ -80,9 +81,21 @@ export const accessRuleSchema = z.object({
 })
 export type AccessRule = z.infer<typeof accessRuleSchema>
 
+export const unsupportedRegexNodeSchema = z.object({
+  id: z.number().int(),
+  name: z.string().default(''),
+  agent_version: z.string().default(''),
+  online: z.boolean().default(false),
+})
+export type UnsupportedRegexNode = z.infer<typeof unsupportedRegexNodeSchema>
+
 export const accessRulesListResponseSchema = z.object({
   rules: z
     .array(accessRuleSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  unsupported_regex_nodes: z
+    .array(unsupportedRegexNodeSchema)
     .nullish()
     .transform((v) => v ?? []),
 })
