@@ -82,4 +82,14 @@ func TestSlowRequestThresholdsByRoute(t *testing.T) {
 	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "http slow request") {
 		t.Fatalf("normal route /api/users at 4s should warn, got: %s", out)
 	}
+	// FIX107-S01：请求日志写入时已将自定义管理路径和门户路径替换为固定占位符 /<admin>、/<portal>
+	if strings.Contains(out, "/custom-admin") || !strings.Contains(out, "/<admin>/api/users") {
+		t.Fatalf("request log must redact admin_path to /<admin>, got: %s", out)
+	}
+	srv.statusPage = &statusPageManager{}
+	srv.statusPage.portalPath.Store("/custom-portal")
+	portalOut := run(http.MethodGet, "/custom-portal/api/portal/me", 10*time.Millisecond)
+	if strings.Contains(portalOut, "/custom-portal") || !strings.Contains(portalOut, "/<portal>/api/portal/me") {
+		t.Fatalf("request log must redact portal_path to /<portal>, got: %s", portalOut)
+	}
 }

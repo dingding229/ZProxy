@@ -135,6 +135,7 @@ func (h *Hub) Kick(nodeID int64) {
 	delete(h.onlineUsers, nodeID)
 	if st := h.states[nodeID]; st != nil {
 		st.forwardHealth = nil
+		cancelOfflineTimerLocked(st)
 	}
 	h.mu.Unlock()
 	if h.logBroker != nil {
@@ -152,6 +153,9 @@ func (h *Hub) Forget(nodeID int64) {
 	h.nodeAuthGen[nodeID]++
 	sess := h.sessions[nodeID]
 	delete(h.sessions, nodeID)
+	if st := h.states[nodeID]; st != nil {
+		cancelOfflineTimerLocked(st)
+	}
 	delete(h.states, nodeID)
 	delete(h.onlineUsers, nodeID)
 	h.mu.Unlock()
@@ -174,6 +178,9 @@ func (h *Hub) KickAll() {
 	sessions := make([]*session, 0, len(h.sessions))
 	for _, sess := range h.sessions {
 		sessions = append(sessions, sess)
+	}
+	for _, st := range h.states {
+		cancelOfflineTimerLocked(st)
 	}
 	clear(h.sessions)
 	clear(h.states)

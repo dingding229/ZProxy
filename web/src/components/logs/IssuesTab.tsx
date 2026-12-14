@@ -113,7 +113,13 @@ export function IssuesTab() {
   const total = data?.total ?? 0
   const unresolvedItems = items.filter((it) => it.resolved_at === 0)
   const hasNarrowFilter = level !== 'all' || debouncedQuery.trim() !== '' || Boolean(parsedNodeId)
-  const resolveTargetCount = resolved === 'unresolved' ? total : unresolvedItems.length
+  const resolveTargetCount = data?.filtered_unresolved ?? (resolved === 'unresolved' ? total : unresolvedItems.length)
+
+  const formatOldVersionLabel = (item: ErrorLogItem): string | null => {
+    if (!item.occurred_in_old_version) return null
+    if (item.occurred_in_old_version === 'pre_upgrade') return '升级前记录'
+    return `旧版本 ${item.occurred_in_old_version}`
+  }
 
   const handleToggleResolve = async (item: ErrorLogItem) => {
     const nextResolved = item.resolved_at === 0
@@ -307,6 +313,11 @@ export function IssuesTab() {
                           {item.last_request_id && (
                             <span className="font-mono">编号 {item.last_request_id}</span>
                           )}
+                          {formatOldVersionLabel(item) && (
+                            <Badge variant="default" className="h-4 px-1.5 text-[10.5px] font-normal">
+                              {formatOldVersionLabel(item)}
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     </TableCell>
@@ -358,7 +369,14 @@ export function IssuesTab() {
                   {item.message}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted-foreground">
-                  <span className="font-mono">{item.component || '—'}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono">{item.component || '—'}</span>
+                    {formatOldVersionLabel(item) && (
+                      <Badge variant="default" className="h-4 px-1.5 text-[10.5px] font-normal">
+                        {formatOldVersionLabel(item)}
+                      </Badge>
+                    )}
+                  </div>
                   <span className="tabular-mono">{fmtMinuteTime(item.last_at)}</span>
                 </div>
               </div>
@@ -420,6 +438,9 @@ export function IssuesTab() {
               <Badge variant={selected.resolved_at > 0 ? 'success' : 'default'}>
                 {selected.resolved_at > 0 ? '已解决' : '未解决'}
               </Badge>
+              {formatOldVersionLabel(selected) && (
+                <Badge variant="default">{formatOldVersionLabel(selected)}</Badge>
+              )}
               <span className="text-xs text-muted-foreground">累计发生 {selected.count} 次</span>
             </div>
 
@@ -447,6 +468,14 @@ export function IssuesTab() {
                 <div className="text-muted-foreground">最近发生</div>
                 <div className="mt-0.5 tabular-mono">{fmtTime(selected.last_at, 'full')}</div>
               </div>
+              {selected.source === 'master' && (
+                <div className="col-span-2">
+                  <div className="text-muted-foreground">主控版本</div>
+                  <div className="mt-0.5 font-mono">
+                    {selected.master_version || '升级前记录（版本未知）'}
+                  </div>
+                </div>
+              )}
               <div className="col-span-2">
                 <div className="text-muted-foreground">请求编号</div>
                 <div className="mt-0.5 flex items-center gap-2 font-mono">
