@@ -2,8 +2,10 @@ package snell
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
+	"os/exec"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -143,13 +145,26 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		c.mu.Unlock()
 
 		var nftErr error
+		idleReconcileOK := !needIdleReconcile
+		var idleReconcileErr string
 		if hadNFT || oldSniffer != nil {
 			nftErr = cleanupAuditNFT(ctx)
+			if nftErr == nil {
+				idleReconcileOK = true
+			}
 		} else if needIdleReconcile {
-			// C01：空载启动对账不依赖内存标记，尝试清理上代崩溃可能残留的 zproxy_audit 表；
-			// 若本机无 nft 或无权限，仅记录日志且不阻断非审计入站的正常下发。
-			if err := cleanupAuditNFT(ctx); err != nil {
-				c.log.Debug("idle audit nft reconciliation skipped or failed", "err", err)
+			// D03：空载首次对账区分三态：
+			// 1) 成功或表明确不存在 -> 标记完成；
+			// 2) 本机未安装 nft（exec.ErrNotFound）-> 标记完成；
+			// 3) 其他临时失败 -> 不标记完成，保留待重试状态并输出可诊断 WARN 日志。
+			if err := cleanupAuditNFT(ctx); err == nil {
+				idleReconcileOK = true
+			} else if errors.Is(err, exec.ErrNotFound) {
+				c.log.Debug("idle audit nft reconciliation skipped: nft binary not found")
+				idleReconcileOK = true
+			} else {
+				idleReconcileErr = "idle audit nft reconciliation failed: " + err.Error()
+				c.log.Warn("idle audit nft reconciliation failed; will retry on next sync", "err", err)
 			}
 		}
 		if nftErr != nil {
@@ -170,9 +185,13 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		c.ctMon = nil
 		c.sniffer = nil
 		c.hadAuditNFT = false
-		c.idleReconciled = true
+		if idleReconcileOK {
+			c.idleReconciled = true
+			c.sniffLastErr = ""
+		} else if idleReconcileErr != "" {
+			c.sniffLastErr = idleReconcileErr
+		}
 		c.warnings = nil
-		c.sniffLastErr = ""
 		c.mu.Unlock()
 
 		for _, p := range removedProxies {

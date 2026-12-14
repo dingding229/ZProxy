@@ -514,3 +514,166 @@ func TestSnellUDPSnifferRealSocketCloseConcurrency(t *testing.T) {
 		t.Fatalf("expected onEvict callback invoked on CloseAll (NT05)")
 	}
 }
+
+// D01：一族成功、另一族初始化失败且回滚也暂时失败 -> 正常关闭后已成功族被清理，失败族残留所有权仍保留在标记中，后续可对账恢复。
+func TestD01_PartialFamilyOwnershipRetainedAcrossCloseAndReconcile(t *testing.T) {
+	orig := runIPCmdFn
+	t.Cleanup(func() { runIPCmdFn = orig })
+
+	tmpDir := t.TempDir()
+	// 模拟：V4 成功启用，V6 rule add 成功但 route add 与 rule del 回滚均失败，合并写入标记
+	active := tproxyRouteState{V4: tproxyFamilyOwnership{RuleOwned: true, RouteOwned: true}}
+	partial := tproxyRouteState{V6: tproxyFamilyOwnership{RuleOwned: true, RouteOwned: false}}
+	cleanupState := mergeTProxyRouteState(active, partial)
+	if err := saveTProxyOwnedMarker(tmpDir, cleanupState); err != nil {
+		t.Fatalf("save marker: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sn := &snellSniffer{
+		dataDir:           tmpDir,
+		ctx:               ctx,
+		cancel:            cancel,
+		activeTCP:         make(map[*trackedTCPPair]struct{}),
+		activeRouteState:  active,
+		cleanupRouteState: cleanupState,
+	}
+
+	// 关闭时：V4 清理成功，V6 rule del 仍暂时失败
+	runIPCmdFn = func(_ context.Context, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		if strings.HasPrefix(cmd, "-6 rule del") {
+			return []byte("RTNETLINK answers: Resource temporarily unavailable"), errors.New("exit 2")
+		}
+		return nil, nil
+	}
+	sn.Close(context.Background(), true)
+
+	// 标记文件不得被删除，必须保留 V6.RuleOwned=true 且清除已成功的 V4
+	persisted, ok := loadTProxyOwnedMarker(tmpDir)
+	if !ok {
+		t.Fatalf("D01: marker file must be retained when V6 partial cleanup failed")
+	}
+	if persisted.V4.Any() || !persisted.V6.RuleOwned || persisted.V6.RouteOwned {
+		t.Fatalf("D01: unexpected persisted marker after Close: %+v", persisted)
+	}
+
+	// 后续恢复后对账：V6 rule del 成功 -> 标记彻底清除
+	runIPCmdFn = func(_ context.Context, args ...string) ([]byte, error) { return nil, nil }
+	reconcileOrphanedTProxyRoutes(context.Background(), tmpDir, nil)
+	if st, exists := loadTProxyOwnedMarker(tmpDir); exists {
+		t.Fatalf("D01: marker should be removed after recovery reconcile, got %+v", st)
+	}
+}
+
+// D02：卸载清理入口仅处理标记中明确记录的部分资源；删除失败的项留在标记中以便重试，绝不误删未标记项。
+func TestD02_CleanupOwnedTProxyRoutesFromMarkerPartialResources(t *testing.T) {
+	orig := runIPCmdFn
+	t.Cleanup(func() { runIPCmdFn = orig })
+
+	tmpDir := t.TempDir()
+	// 仅拥有 V4.RouteOwned 与 V6.RuleOwned（其余未标记）
+	partial := tproxyRouteState{
+		V4: tproxyFamilyOwnership{RuleOwned: false, RouteOwned: true},
+		V6: tproxyFamilyOwnership{RuleOwned: true, RouteOwned: false},
+	}
+	if err := saveTProxyOwnedMarker(tmpDir, partial); err != nil {
+		t.Fatalf("save marker: %v", err)
+	}
+
+	var calls []string
+	runIPCmdFn = func(_ context.Context, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		calls = append(calls, cmd)
+		if strings.HasPrefix(cmd, "-6 rule del") {
+			return []byte("RTNETLINK answers: Operation not permitted"), errors.New("exit 2")
+		}
+		return nil, nil
+	}
+
+	err := CleanupOwnedTProxyRoutesFromMarker(context.Background(), tmpDir, nil)
+	if err == nil {
+		t.Fatalf("D02: expected error when V6 rule del fails")
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "-4 rule del") || strings.HasPrefix(c, "-6 route del") {
+			t.Fatalf("D02: must NOT delete unmarked resource, got call %q", c)
+		}
+	}
+	rem, ok := loadTProxyOwnedMarker(tmpDir)
+	if !ok || rem.V4.Any() || !rem.V6.RuleOwned || rem.V6.RouteOwned {
+		t.Fatalf("D02: failed V6.RuleOwned must remain in marker, got ok=%v rem=%+v", ok, rem)
+	}
+
+	// 第二次调用恢复成功 -> 清除标记
+	calls = nil
+	runIPCmdFn = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	if err := CleanupOwnedTProxyRoutesFromMarker(context.Background(), tmpDir, nil); err != nil {
+		t.Fatalf("D02: retry cleanup failed: %v", err)
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "-6 rule del") {
+		t.Fatalf("D02: retry should only delete remaining V6 rule, got %v", calls)
+	}
+	if _, ok := loadTProxyOwnedMarker(tmpDir); ok {
+		t.Fatalf("D02: marker should be removed once all owned resources are cleaned")
+	}
+}
+
+// D03：空载首次 nft 对账临时失败时不得标记完成；后续同步必须重试并在恢复后清除错误状态。
+func TestD03_IdleNFTReconciliationFailureRetriesAndRecovers(t *testing.T) {
+	origCleanup := cleanupAuditNFTFn
+	t.Cleanup(func() { cleanupAuditNFTFn = origCleanup })
+
+	ctrl := NewAuditController(t.TempDir(), nil, nil)
+	defer func() {
+		cleanupAuditNFTFn = func(context.Context) error { return nil }
+		ctrl.Close()
+	}()
+
+	var calls int
+	cleanupAuditNFTFn = func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return errors.New("transient netlink busy")
+		}
+		return nil
+	}
+
+	// 1. 首次空载对账临时失败 -> 不得设置 idleReconciled，且记录可诊断错误
+	ctrl.Sync(context.Background(), nil)
+	if calls != 1 {
+		t.Fatalf("D03: expected 1 cleanup call, got %d", calls)
+	}
+	ctrl.mu.Lock()
+	reconciled1 := ctrl.idleReconciled
+	lastErr1 := ctrl.sniffLastErr
+	ctrl.mu.Unlock()
+	if reconciled1 {
+		t.Fatalf("D03: idleReconciled must stay false after transient failure")
+	}
+	if !strings.Contains(lastErr1, "transient netlink busy") {
+		t.Fatalf("D03: expected diagnostic lastErr, got %q", lastErr1)
+	}
+
+	// 2. 第二次空载同步重试成功 -> 标记完成并清除错误
+	ctrl.Sync(context.Background(), nil)
+	if calls != 2 {
+		t.Fatalf("D03: expected retry on second Sync (calls=2), got %d", calls)
+	}
+	ctrl.mu.Lock()
+	reconciled2 := ctrl.idleReconciled
+	lastErr2 := ctrl.sniffLastErr
+	ctrl.mu.Unlock()
+	if !reconciled2 || lastErr2 != "" {
+		t.Fatalf("D03: expected reconciled=true and empty lastErr after recovery, got %v %q", reconciled2, lastErr2)
+	}
+
+	// 3. 第三次空载同步不再重复执行清理
+	ctrl.Sync(context.Background(), nil)
+	if calls != 2 {
+		t.Fatalf("D03: expected no redundant cleanup after reconciled, got calls=%d", calls)
+	}
+}

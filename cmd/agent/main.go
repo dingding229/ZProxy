@@ -50,6 +50,7 @@ func main() {
 	preserveUpgradeOutbox := flag.Bool("preserve-upgrade-outbox", false, "重装清理 state.json 前将未 ACK 的升级终态待报转存至 outbox.json")
 	dataDirFlag := flag.String("data-dir", "", "与离线维护子命令联用时显式指定 data_dir（默认读取配置文件）")
 	portGuardOff := flag.Bool("portguard-off", false, "本机急救：立即关闭端口防护、删除 nftables 表并标记 off_local")
+	cleanupSnellRoutes := flag.Bool("cleanup-snell-routes", false, "按持久化所有权标记精确清理 Snell UDP TPROXY 策略路由（供卸载脚本调用）")
 	inspectSpool := flag.Bool("inspect-spool", false, "离线检查当前 traffic-spool 队列状态（未确认批次数、溢出分段与水位）")
 	flag.Parse()
 
@@ -86,6 +87,13 @@ func main() {
 	if *preserveUpgradeOutbox {
 		if err := runPreserveUpgradeOutbox(resolvedCfg, *dataDirFlag); err != nil {
 			fmt.Fprintln(os.Stderr, "zproxy-agent preserve-upgrade-outbox:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *cleanupSnellRoutes {
+		if err := runCleanupSnellRoutes(resolvedCfg, *dataDirFlag); err != nil {
+			fmt.Fprintln(os.Stderr, "zproxy-agent cleanup-snell-routes:", err)
 			os.Exit(1)
 		}
 		return
@@ -200,6 +208,19 @@ func runPreserveUpgradeOutbox(cfgPath, explicitDataDir string) error {
 		fmt.Printf("zproxy-agent: preserved pending upgrade delivery to outbox in %s\n", dataDir)
 	}
 	return nil
+}
+
+func runCleanupSnellRoutes(cfgPath, explicitDataDir string) error {
+	dataDir := explicitDataDir
+	if dataDir == "" {
+		dataDir = "/var/lib/zproxy-agent"
+		if cfg, err := config.Load(cfgPath); err == nil && cfg.DataDir != "" {
+			dataDir = cfg.DataDir
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return snell.CleanupOwnedTProxyRoutesFromMarker(ctx, dataDir, slog.Default())
 }
 
 func runClearMaintenance(cfgPath string, force bool) error {

@@ -741,4 +741,14 @@ printf '%s' "$BT_TCP_REC" | grep -q "BT_SINK_OK" && fail "BT TCP not blocked aft
 printf '%s' "$BT_UDP_REC" | grep -q "DHT_SINK_OK" && fail "BT UDP DHT not blocked after kill -9 recovery"
 echo "  NT01 verified: orphaned routes cleaned after kill -9 & TCP/UDP sniffing recovered"
 
+# D02：端到端验证 Agent 卸载清理子命令（-cleanup-snell-routes）按标记精确清理并移除标记
+remote "docker exec $AGENT_CTR touch /tmp/agent.paused"
+signal_agent 9
+sleep 1
+remote "docker exec $AGENT_CTR /usr/local/bin/zproxy-agent -cleanup-snell-routes -data-dir /var/lib/zproxy-agent" || fail "D02 -cleanup-snell-routes failed"
+remote "docker exec $AGENT_CTR test ! -f /var/lib/zproxy-agent/snell_tproxy_owned.json" || fail "D02 marker file still exists after cleanup"
+R_D02="$(remote "docker exec $AGENT_CTR ip -4 rule show")"
+printf '%s' "$R_D02" | grep -q "15850:" && fail "D02 pref 15850 rule still present after -cleanup-snell-routes: $R_D02"
+echo "  D02 verified: -cleanup-snell-routes cleaned owned routes & removed marker"
+
 echo "PASS: SNSNIFF1 e2e passed ($CAPS_CHECK | FDs ${FD_BEFORE}->${FD_AFTER} | ON: $BENCH_ON cpu_ms=${CPU_ON_MS} | OFF: $BENCH_OFF cpu_ms=${CPU_OFF_MS})"

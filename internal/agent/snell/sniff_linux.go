@@ -562,6 +562,25 @@ func cleanupOwnedTProxyRoutes(ctx context.Context, st tproxyRouteState, dataDir 
 	return rem, nil
 }
 
+// CleanupOwnedTProxyRoutesFromMarker 供 Agent 卸载子命令复用 Go 精确所有权解析与清理逻辑（D02）：
+// 逐地址族、逐资源校验标记文件，仅删除可证明属于本项目的项；部分失败时保留剩余标记并返回错误。
+func CleanupOwnedTProxyRoutesFromMarker(ctx context.Context, dataDir string, log *slog.Logger) error {
+	st, ok := loadTProxyOwnedMarker(dataDir)
+	if !ok || !st.Any() {
+		return nil
+	}
+	rem, err := cleanupOwnedTProxyRoutes(ctx, st, dataDir)
+	if err != nil {
+		if log != nil {
+			log.Warn("cleanup owned snell tproxy routes incomplete; remaining marker retained",
+				"v4_rule", rem.V4.RuleOwned, "v4_route", rem.V4.RouteOwned,
+				"v6_rule", rem.V6.RuleOwned, "v6_route", rem.V6.RouteOwned, "err", err)
+		}
+		return err
+	}
+	return nil
+}
+
 // reconcileOrphanedTProxyRoutes 启动/空载对账（C01/NT01）：
 // 仅当持久化所有权标记文件存在（说明上一代实例曾实际创建过策略路由，例如 kill -9 残留）时，
 // 才精确清理本项目的规则与路由；若清理失败则保留标记供下次重试。
@@ -789,9 +808,10 @@ type snellSniffer struct {
 	udpV6     *net.UDPConn
 	udpV6Port int
 
-	routeState       tproxyRouteState
-	udpDegradeReason string
-	udpSessions      *snellUDPSessionTable
+	activeRouteState  tproxyRouteState // D01：当前完整就绪并运行的地址族所有权
+	cleanupRouteState tproxyRouteState // D01：关闭时负责清理的完整所有权并集（含上代残留与部分回滚失败项）
+	udpDegradeReason  string
+	udpSessions       *snellUDPSessionTable
 
 	unattrLogMu  sync.Mutex
 	unattrLogAt  time.Time
@@ -832,10 +852,12 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 	}
 	s.localAddrs.Store(&initAddrs)
 
+	// D01：无论本次是否启用 UDP，都先加载上代尚未确认清理的持久化所有权，避免正常关闭时遗失残留标记
+	prevOwned, _ := loadTProxyOwnedMarker(dataDir)
+	s.cleanupRouteState = prevOwned
+
 	if enableUDP {
 		var degradeReasons []string
-		// CS01：仅当持久化所有权标记中明确记录过，才允许接管已存在的规则/路由
-		prevOwned, _ := loadTProxyOwnedMarker(dataDir)
 		var partialPersist tproxyRouteState
 
 		// N03：IPv4 三阶段独立初始化（监听 -> rule -> route），任一阶段失败回滚该族
@@ -854,7 +876,7 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 			} else {
 				s.udpV4 = uv4
 				s.udpV4Port = uv4.LocalAddr().(*net.UDPAddr).Port
-				s.routeState.V4 = own4
+				s.activeRouteState.V4 = own4
 			}
 		}
 
@@ -874,20 +896,16 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 			} else {
 				s.udpV6 = uv6
 				s.udpV6Port = uv6.LocalAddr().(*net.UDPAddr).Port
-				s.routeState.V6 = own6
+				s.activeRouteState.V6 = own6
 			}
 		}
 
+		// D01：清理状态始终为「上代残留 ∪ 本次成功 ∪ 本次部分回滚失败」的完整并集
+		s.cleanupRouteState = mergeTProxyRouteState(prevOwned, mergeTProxyRouteState(s.activeRouteState, partialPersist))
+
 		// C01：初始化后写所有权标记失败必须视为 UDP 初始化失败并回滚新建的路由与监听
-		if s.routeState.Any() {
-			saveState := s.routeState
-			if partialPersist.V4.Any() && !saveState.V4.Any() {
-				saveState.V4 = partialPersist.V4
-			}
-			if partialPersist.V6.Any() && !saveState.V6.Any() {
-				saveState.V6 = partialPersist.V6
-			}
-			if err := saveTProxyOwnedMarker(dataDir, saveState); err != nil {
+		if s.activeRouteState.Any() {
+			if err := saveTProxyOwnedMarker(dataDir, s.cleanupRouteState); err != nil {
 				degradeReasons = append(degradeReasons, "save ownership marker: "+err.Error())
 				if s.udpV4 != nil {
 					_ = s.udpV4.Close()
@@ -900,15 +918,16 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 					s.udpV6Port = 0
 				}
 				rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_, _ = cleanupOwnedTProxyRoutes(rbCtx, s.routeState, dataDir)
+				rem, _ := cleanupOwnedTProxyRoutes(rbCtx, s.cleanupRouteState, dataDir)
 				rbCancel()
-				s.routeState = tproxyRouteState{}
+				s.activeRouteState = tproxyRouteState{}
+				s.cleanupRouteState = rem
 			} else {
 				maxSess := computeSnellUDPMaxSessions(readMemTotalBytes())
 				s.udpSessions = newSnellUDPSessionTable(maxSess, snellSniffUDPIdleTimeout, s.logUDPSessionComplete)
 			}
-		} else if partialPersist.Any() {
-			_ = saveTProxyOwnedMarker(dataDir, partialPersist)
+		} else if s.cleanupRouteState.Any() {
+			_ = saveTProxyOwnedMarker(dataDir, s.cleanupRouteState)
 		}
 		if len(degradeReasons) > 0 {
 			s.udpDegradeReason = strings.Join(degradeReasons, "; ")
@@ -1039,10 +1058,11 @@ func (s *snellSniffer) Close(ctx context.Context, cleanupShared bool) {
 			forceCancel()
 		}
 
-		// 5. 仅非 Detach 且确实拥有路由时精确清理（N01 / CS01 / C01）
-		if cleanupShared && s.routeState.Any() {
+		// 5. D01：仅非 Detach 且存在任何待清理所有权（含成功启用、部分失败残留与上代残留）时精确清理；
+		// 部分清理失败时保留剩余标记供下次重试，绝不丢失。
+		if cleanupShared && s.cleanupRouteState.Any() {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if rem, err := cleanupOwnedTProxyRoutes(rCtx, s.routeState, s.dataDir); err != nil {
+			if rem, err := cleanupOwnedTProxyRoutes(rCtx, s.cleanupRouteState, s.dataDir); err != nil && s.log != nil {
 				s.log.Warn("snell sniffer route cleanup incomplete; retaining marker for retry",
 					"v4_remaining", rem.V4.Any(), "v6_remaining", rem.V6.Any(), "err", err)
 			}

@@ -22,3 +22,6 @@ func (s *snellSniffer) Close(_ context.Context, _ bool)     {}
 func (s *snellSniffer) CloseUserSessions(_ int64) int       { return 0 }
 func (s *snellSniffer) UDPDegradeReason() string            { return "" }
 func reconcileOrphanedTProxyRoutes(_ context.Context, _ string, _ *slog.Logger) {}
+func CleanupOwnedTProxyRoutesFromMarker(_ context.Context, _ string, _ *slog.Logger) error {
+	return nil
+}

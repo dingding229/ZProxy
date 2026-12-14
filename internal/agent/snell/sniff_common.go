@@ -194,6 +194,20 @@ func (s tproxyRouteState) Any() bool {
 	return s.V4.Any() || s.V6.Any()
 }
 
+// mergeTProxyRouteState 合并两份所有权状态（按地址族、按资源取并集，用于 D01 保留待清理资源）。
+func mergeTProxyRouteState(a, b tproxyRouteState) tproxyRouteState {
+	return tproxyRouteState{
+		V4: tproxyFamilyOwnership{
+			RuleOwned:  a.V4.RuleOwned || b.V4.RuleOwned,
+			RouteOwned: a.V4.RouteOwned || b.V4.RouteOwned,
+		},
+		V6: tproxyFamilyOwnership{
+			RuleOwned:  a.V6.RuleOwned || b.V6.RuleOwned,
+			RouteOwned: a.V6.RouteOwned || b.V6.RouteOwned,
+		},
+	}
+}
+
 func tproxyOwnedMarkerPath(dataDir string) string {
 	if strings.TrimSpace(dataDir) == "" {
 		return ""
