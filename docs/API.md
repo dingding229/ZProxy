@@ -208,6 +208,7 @@
 支持协议：`vless`、`vmess`、`trojan`、`shadowsocks`（含 SS2022）、`hysteria2`、`anytls`、`snell`。
 
 - **ShadowTLS v3 外层封装（V9E）**：`ss2022`、`shadowsocks`、`snell` 入站的 `settings` 支持可选字段 `shadowtls: { enabled: bool, version?: 3, handshake?: "www.microsoft.com:443", strict_mode?: bool }`（启用 Snell ShadowTLS 时 `obfs` 须为 `off`）。密码按用户独立存储于 `users.shadowtls_pass`（用户详情返回，随 `reset-credentials` 一并轮换）。订阅支持 Surge / mihomo / sing-box，不支持的格式跳过并在预览诊断中返回原因。
+- **TLS 节点域名（`server_name`）**：支持 TLS 证书的入站（`vless` / `trojan` / `vmess` 位于 `settings.security.server_name`；`anytls` / `hysteria2` 位于 `settings.server_name`）支持选填节点域名。保存时按 RFC 6125 校验合法域名且必须被所选证书（证书库、自签或粘贴 PEM）覆盖（通配符仅匹配一级子域）。填写后：直连订阅的服务器地址、SNI 及未显式设置的 WS/XHTTP Host 均使用该域名；中转订阅保持中转入口地址，同时保留该域名作为 SNI/Host（不被落地地址脱敏逻辑清除）；节点链式出站亦使用该域名作为 TLS SNI。留空时，若节点地址本身是被证书覆盖的域名则 SNI 优先使用节点地址，否则回退证书首选域名。
 
 | 方法与路径 | 说明 |
 |---|---|

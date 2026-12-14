@@ -3,6 +3,7 @@ import type { ApiError } from '@/api/http'
 import type { Inbound } from '@/api/types'
 import type { SecurityId } from '@/lib/protocols'
 import type { InboundFormValues, InboundSectionAdapter, SectionContext } from '../types'
+import { certCoversDomain, isValidTlsDomain, normalizeTlsDomain } from './tlsDomain'
 
 const DOMAIN_RE =
   /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/
@@ -14,10 +15,21 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
     const sec = (s.security && typeof s.security === 'object' ? (s.security as Record<string, unknown>) : null)
     const src = sec ?? s
     const rawCertId = typeof src.cert_id === 'number' && src.cert_id > 0 ? src.cert_id : inbound.cert_ref?.id ?? null
+    const rawServerName = typeof src.server_name === 'string' ? src.server_name : ''
+    const initCertDomains =
+      inbound.cert_ref?.domains && inbound.cert_ref.domains.length > 0
+        ? inbound.cert_ref.domains
+        : inbound.cert_info?.sans && inbound.cert_info.sans.length > 0
+          ? inbound.cert_info.sans
+          : inbound.cert_info?.subject_cn
+            ? [inbound.cert_info.subject_cn]
+            : []
     target.tls = {
       certMode: rawCertId ? 'library' : 'paste',
       certId: rawCertId,
-      serverName: inbound.cert_info?.subject_cn ?? '',
+      serverName: rawServerName,
+      selfSignedHost: inbound.cert_info?.subject_cn ?? '',
+      certDomains: initCertDomains,
       certPem: rawCertId ? '' : typeof src.cert_pem === 'string' ? src.cert_pem : '',
       keyPem: '',
       alpn: Array.isArray(src.alpn) ? src.alpn.map(String).join(', ') : '',
@@ -26,31 +38,48 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
   },
 
   validate(values, ctx, setError) {
+    let ok = true
     if (values.tls.certMode === 'library') {
       if (!values.tls.certId || values.tls.certId <= 0) {
         setError('tls.certId', { message: '请从证书库选择一张证书' })
-        return false
+        ok = false
       }
-      return true
+    } else {
+      const certPem = values.tls.certPem.trim()
+      const keyPem = values.tls.keyPem.trim()
+      if (!certPem) {
+        setError('tls.certPem', { message: '请先生成自签证书或粘贴证书 PEM' })
+        ok = false
+      }
+      if (!ctx.isEdit && !keyPem) {
+        setError('tls.keyPem', { message: '请先生成自签证书或粘贴私钥 PEM' })
+        ok = false
+      }
     }
-    let ok = true
-    const certPem = values.tls.certPem.trim()
-    const keyPem = values.tls.keyPem.trim()
-    if (!certPem) {
-      setError('tls.certPem', { message: '请先生成自签证书或粘贴证书 PEM' })
-      ok = false
-    }
-    if (!ctx.isEdit && !keyPem) {
-      setError('tls.keyPem', { message: '请先生成自签证书或粘贴私钥 PEM' })
-      ok = false
+    const rawSN = values.tls.serverName.trim()
+    if (rawSN) {
+      if (!isValidTlsDomain(rawSN)) {
+        setError('tls.serverName', { message: '节点域名格式无效，请填写合法域名（如 hk.example.com）' })
+        ok = false
+      } else if (
+        values.tls.certDomains.length > 0 &&
+        !certCoversDomain(values.tls.certDomains, rawSN)
+      ) {
+        setError('tls.serverName', {
+          message: `节点域名「${normalizeTlsDomain(rawSN)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${values.tls.certDomains.join(', ')}）`,
+        })
+        ok = false
+      }
     }
     return ok
   },
 
   serialize(values) {
+    const sn = normalizeTlsDomain(values.tls.serverName)
     if (values.tls.certMode === 'library' && values.tls.certId && values.tls.certId > 0) {
       return {
         cert_id: values.tls.certId,
+        ...(sn ? { server_name: sn } : {}),
       }
     }
     const certPem = values.tls.certPem.trim()
@@ -58,12 +87,17 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
     return {
       cert_pem: certPem,
       ...(keyPem ? { key_pem: keyPem } : {}),
+      ...(sn ? { server_name: sn } : {}),
     }
   },
 
   mapApiError(err, setError) {
     const msg = err.message || '证书配置无效'
     const lower = msg.toLowerCase()
+    if (msg.includes('节点域名') || lower.includes('server_name')) {
+      setError('tls.serverName', { message: msg })
+      return true
+    }
     if (
       lower.includes('cert_id') ||
       err.code === 'cert_not_found' ||

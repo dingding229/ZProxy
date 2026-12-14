@@ -564,20 +564,28 @@ func Render(target Target, nodes []Node) RenderResult {
 // ---------- 证书 / TLS / REALITY 辅助 ----------
 
 type tlsMeta struct {
-	SNI          string
-	SelfSigned   bool
-	PinSHA256    string // 小写 64 字符 hex（证书 DER 的 SHA-256）
-	PubKeySHA256 string // Base64（证书 SPKI 公钥的 SHA-256，sing-box certificate_public_key_sha256）
-	CertPEM      string // 自签证书规范 PEM
+	SNI                string
+	ExplicitServerName string
+	SelfSigned         bool
+	PinSHA256          string // 小写 64 字符 hex（证书 DER 的 SHA-256）
+	PubKeySHA256       string // Base64（证书 SPKI 公钥的 SHA-256，sing-box certificate_public_key_sha256）
+	CertPEM            string // 自签证书规范 PEM
 }
 
 func resolveTLSMeta(inb store.Inbound, certPEM string, fallbackHost string, certs map[int64]store.Certificate) tlsMeta {
 	var meta tlsMeta
+	explicitSN := store.ExtractTLSServerNameFromSettings(inb.Protocol, inb.SettingsJSON)
+	if explicitSN != "" {
+		meta.ExplicitServerName = explicitSN
+		meta.SNI = explicitSN
+	}
+
+	var certDomains []string
 
 	// 1. E4 证书库引用优先
 	if inb.CertID > 0 {
 		if c, ok := certs[inb.CertID]; ok {
-			meta.SNI = pickCertDomain(c.Domains)
+			certDomains = append(certDomains, c.Domains...)
 			if c.Source == "selfsigned" {
 				meta.SelfSigned = true
 			}
@@ -590,13 +598,13 @@ func resolveTLSMeta(inb store.Inbound, certPEM string, fallbackHost string, cert
 		}
 	}
 
-	// 2. 解析 PEM 证书补充 SNI / 自签判定 / 指纹
+	// 2. 解析 PEM 证书补充域名 / 自签判定 / 指纹
 	if certPEM != "" {
 		if x509Cert := parseFirstCert(certPEM); x509Cert != nil {
-			if meta.SNI == "" {
-				meta.SNI = pickCertDomain(x509Cert.DNSNames)
-				if meta.SNI == "" && x509Cert.Subject.CommonName != "" && net.ParseIP(x509Cert.Subject.CommonName) == nil {
-					meta.SNI = strings.TrimPrefix(x509Cert.Subject.CommonName, "*.")
+			if len(certDomains) == 0 {
+				certDomains = append(certDomains, x509Cert.DNSNames...)
+				if len(certDomains) == 0 && x509Cert.Subject.CommonName != "" && net.ParseIP(x509Cert.Subject.CommonName) == nil {
+					certDomains = append(certDomains, x509Cert.Subject.CommonName)
 				}
 			}
 			if !meta.SelfSigned && isSelfSignedCert(x509Cert) {
@@ -619,10 +627,41 @@ func resolveTLSMeta(inb store.Inbound, certPEM string, fallbackHost string, cert
 		}
 	}
 
+	// 3. 未显式填写节点域名时：若节点地址本身是被证书覆盖的合法域名，优先使用节点地址；否则回退证书首选域名或节点地址。
 	if meta.SNI == "" {
-		meta.SNI = fallbackHost
+		if fallbackHost != "" && store.CertCoversDomain(certDomains, fallbackHost) {
+			meta.SNI = store.NormalizeTLSDomain(fallbackHost)
+		} else if picked := pickCertDomain(certDomains); picked != "" {
+			meta.SNI = picked
+		} else {
+			meta.SNI = fallbackHost
+		}
 	}
 	return meta
+}
+
+func applyTLSMeta(n *Node, meta tlsMeta, inbID int64, protocol string, log *slog.Logger) {
+	n.SNI = meta.SNI
+	if meta.ExplicitServerName != "" {
+		n.ExplicitServerName = meta.ExplicitServerName
+		n.Server = meta.ExplicitServerName
+		if n.Transport == "ws" && strings.TrimSpace(n.WSHost) == "" {
+			n.WSHost = meta.ExplicitServerName
+		}
+		if n.Transport == "xhttp" && strings.TrimSpace(n.XHTTPHost) == "" {
+			n.XHTTPHost = meta.ExplicitServerName
+		}
+	}
+	if meta.SelfSigned {
+		n.Insecure = true
+		n.PinSHA256 = meta.PinSHA256
+		n.PubKeySHA256 = meta.PubKeySHA256
+		n.CertPEM = meta.CertPEM
+		if log != nil {
+			log.Debug("subscription: self-signed TLS certificate detected, emitting certificate pinning",
+				"inbound_id", inbID, "protocol", protocol)
+		}
+	}
 }
 
 func pickCertDomain(domains []string) string {
@@ -746,13 +785,17 @@ func sanitizeRelayNode(n *Node, landingAddr, splitDownloadNodeAddr, relayAddr st
 		relayHostForSNI = relayAddr
 	}
 
-	if matchesLanding(n.SNI) {
+	isExplicitSN := func(v string) bool {
+		return n.ExplicitServerName != "" && strings.EqualFold(strings.TrimSpace(v), n.ExplicitServerName)
+	}
+
+	if matchesLanding(n.SNI) && !isExplicitSN(n.SNI) {
 		n.SNI = relayHostForSNI
 	}
-	if matchesLanding(n.WSHost) {
+	if matchesLanding(n.WSHost) && !isExplicitSN(n.WSHost) {
 		n.WSHost = relayHostForSNI
 	}
-	if matchesLanding(n.XHTTPHost) {
+	if matchesLanding(n.XHTTPHost) && !isExplicitSN(n.XHTTPHost) {
 		n.XHTTPHost = relayHostForSNI
 	}
 	if n.XHTTPSplit != nil {

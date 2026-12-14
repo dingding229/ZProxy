@@ -334,6 +334,11 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 		Port:     inb.EffectivePublicPort(),
 	}
 
+	defaultTLSServer := targetNode.Address
+	if customSN := store.ExtractTLSServerNameFromSettings(inb.Protocol, inb.SettingsJSON); customSN != "" {
+		defaultTLSServer = customSN
+	}
+
 	switch inb.Protocol {
 	case wire.ProtoVLESS:
 		var s wire.VLESSSettings
@@ -343,7 +348,7 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 		out.UUID = viaUser.UUID
 		out.Flow = s.Flow
 		out.Transport = s.Transport
-		sec, err := toClientSecurity(s.Security, targetNode.Address)
+		sec, err := toClientSecurity(s.Security, defaultTLSServer)
 		if err != nil {
 			return nil, err
 		}
@@ -356,7 +361,7 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 		}
 		out.Password = viaUser.UUID
 		out.Transport = s.Transport
-		sec, err := toClientSecurity(s.Security, targetNode.Address)
+		sec, err := toClientSecurity(s.Security, defaultTLSServer)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +374,7 @@ func expandNodeOutboundSettings(ctx context.Context, st *store.Store, ob store.O
 		}
 		out.UUID = viaUser.UUID
 		out.Transport = s.Transport
-		sec, err := toClientSecurity(s.Security, targetNode.Address)
+		sec, err := toClientSecurity(s.Security, defaultTLSServer)
 		if err != nil {
 			return nil, err
 		}

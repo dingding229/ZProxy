@@ -128,8 +128,9 @@ type Node struct {
 	Security    string // none | tls | reality
 	Flow        string // xtls-rprx-vision
 	Encryption  string // VLESS Encryption 客户端参数串（空表示 none）
-	SNI         string
-	ALPN        []string
+	SNI                string
+	ExplicitServerName string // 入站显式配置的 TLS 节点域名（用于区分于落地地址回退，中转时保留 SNI/Host）
+	ALPN               []string
 	Fingerprint string // uTLS 指纹，REALITY 默认 chrome
 	PublicKey   string // REALITY x25519 公钥（base64url）
 	ShortID     string // REALITY short_id（取第一个）

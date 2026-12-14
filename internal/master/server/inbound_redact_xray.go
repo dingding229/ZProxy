@@ -44,6 +44,7 @@ func isLoopbackListen(listen string) bool {
 
 func redactXrayInboundDTO(protocol, listen string, raw json.RawMessage, includePrivateKey bool) (json.RawMessage, string, string, *certInfoDTO, []string, bool) {
 	certID := store.ExtractCertIDFromSettings(protocol, string(raw))
+	tlsServerName := store.ExtractTLSServerNameFromSettings(protocol, string(raw))
 	switch protocol {
 	case wire.ProtoVLESS:
 		var vs wire.VLESSSettings
@@ -69,6 +70,9 @@ func redactXrayInboundDTO(protocol, listen string, raw json.RawMessage, includeP
 			if certID > 0 {
 				b = json.RawMessage(injectCertID(protocol, string(b), certID))
 			}
+			if tlsServerName != "" && vs.Security.Type == "tls" {
+				b = json.RawMessage(injectTLSServerName(protocol, string(b), tlsServerName))
+			}
 			return b, pubKey, vlessEnc, certInfo, warnings, true
 		}
 		return raw, pubKey, vlessEnc, certInfo, warnings, true
@@ -83,6 +87,9 @@ func redactXrayInboundDTO(protocol, listen string, raw json.RawMessage, includeP
 			if certID > 0 {
 				b = json.RawMessage(injectCertID(protocol, string(b), certID))
 			}
+			if tlsServerName != "" && (ts.Security.Type == "tls" || ts.Security.Type == "") {
+				b = json.RawMessage(injectTLSServerName(protocol, string(b), tlsServerName))
+			}
 			return b, pubKey, "", certInfo, nil, true
 		}
 		return raw, pubKey, "", certInfo, nil, true
@@ -96,6 +103,9 @@ func redactXrayInboundDTO(protocol, listen string, raw json.RawMessage, includeP
 		if b, err := json.Marshal(ms); err == nil {
 			if certID > 0 {
 				b = json.RawMessage(injectCertID(protocol, string(b), certID))
+			}
+			if tlsServerName != "" && ms.Security.Type == "tls" {
+				b = json.RawMessage(injectTLSServerName(protocol, string(b), tlsServerName))
 			}
 			return b, pubKey, "", certInfo, nil, true
 		}

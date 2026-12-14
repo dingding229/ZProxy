@@ -39,17 +39,7 @@ func parseAnyTLSNode(inb store.Inbound, u store.User, landingNode store.Node, _ 
 		n.Combo = ComboAnyTLSReality
 	case "tls":
 		meta := resolveTLSMeta(inb, s.CertPEM, landingNode.Address, certs)
-		n.SNI = meta.SNI
-		if meta.SelfSigned {
-			n.Insecure = true
-			n.PinSHA256 = meta.PinSHA256
-			n.PubKeySHA256 = meta.PubKeySHA256
-			n.CertPEM = meta.CertPEM
-			if log != nil {
-				log.Debug("subscription: self-signed TLS certificate detected, emitting certificate pinning",
-					"inbound_id", inb.ID, "protocol", inb.Protocol)
-			}
-		}
+		applyTLSMeta(&n, meta, inb.ID, inb.Protocol, log)
 		n.Combo = ComboAnyTLSTLS
 	default:
 		return Node{}, false

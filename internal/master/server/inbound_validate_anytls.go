@@ -29,6 +29,7 @@ func redactAnyTLSInboundDTO(settings json.RawMessage, includePrivateKey bool) (j
 		sec = "tls"
 	}
 	certID := store.ExtractCertIDFromSettings(wire.ProtoAnyTLS, string(settings))
+	tlsServerName := store.ExtractTLSServerNameFromSettings(wire.ProtoAnyTLS, string(settings))
 	if sec == "reality" && as.Reality != nil {
 		var pubKey string
 		if pk, err := deriveRealityPublicKey(as.Reality.PrivateKey); err == nil {
@@ -74,6 +75,9 @@ func redactAnyTLSInboundDTO(settings json.RawMessage, includePrivateKey bool) (j
 	if as.Security != "" {
 		redacted["security"] = as.Security
 	}
+	if tlsServerName != "" {
+		redacted["server_name"] = tlsServerName
+	}
 	if len(as.PaddingScheme) > 0 {
 		redacted["padding_scheme"] = as.PaddingScheme
 	}
@@ -87,6 +91,10 @@ func validateAnyTLSInbound(tag, listen string, port int, rawSettings json.RawMes
 	stripped, certID, hasCertID, cerr := stripCertID(wire.ProtoAnyTLS, rawSettings)
 	if cerr != nil {
 		return "", "", 0, "bad_request", cerr.Error()
+	}
+	stripped, tlsServerName, snErr := stripTLSServerName(wire.ProtoAnyTLS, stripped)
+	if snErr != nil {
+		return "", "", 0, "bad_request", snErr.Error()
 	}
 
 	var as wire.AnyTLSSettings
@@ -228,6 +236,9 @@ func validateAnyTLSInbound(tag, listen string, port int, rawSettings json.RawMes
 	outJSON := string(normalized)
 	if (sec == "tls" || sec == "reality") && hasCertID {
 		outJSON = injectCertID(wire.ProtoAnyTLS, outJSON, certID)
+	}
+	if sec == "tls" && tlsServerName != "" {
+		outJSON = injectTLSServerName(wire.ProtoAnyTLS, outJSON, tlsServerName)
 	}
 	return tag, listen, port, "", outJSON
 }

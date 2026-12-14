@@ -171,6 +171,8 @@ type Router interface {
 | ShadowTLS v3 (SS / Snell) | ❌ | ❌ | ✅ / ✅ | ❌ | ✅ / ✅ | ✅ / ✅ | ❌ | ✅ / ❌ | ✅ / ❌ |
 | Socks5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
+- **入站 TLS 节点域名（`server_name`）**：所有走 TLS 证书的入站（VLESS / Trojan / VMess / AnyTLS / Hysteria2）均可在 `settings_json` TLS 段选填节点域名（无需改表结构，Agent 侧仍仅加载证书 PEM/私钥，节点链式出站自动复用该 `server_name`）。保存时按 RFC 6125 校验域名合法性与证书覆盖范围（通配符仅匹配一级子域）。填写后所有订阅格式的直连节点以该域名作为连接地址与 SNI（WS/XHTTP Host 同源回退），中转节点保留该域名作为 SNI/Host；留空时若节点地址本身被证书覆盖则优先作为 SNI，否则按证书域名自动选择。
+
 ## 7. 日志、问题库与看门狗
 
 | 类别 | 位置 | 说明 |

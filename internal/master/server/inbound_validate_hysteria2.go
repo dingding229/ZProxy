@@ -21,6 +21,7 @@ func redactHysteria2InboundDTO(settings json.RawMessage) (json.RawMessage, *cert
 		return settings, nil
 	}
 	certID := store.ExtractCertIDFromSettings(wire.ProtoHysteria2, string(settings))
+	tlsServerName := store.ExtractTLSServerNameFromSettings(wire.ProtoHysteria2, string(settings))
 	certInfo := parseCertInfo(hs.CertPEM)
 	// Hysteria2 私钥在任何入站响应（列表/详情/创建/编辑）中都不回传。
 	redacted := map[string]any{
@@ -30,6 +31,9 @@ func redactHysteria2InboundDTO(settings json.RawMessage) (json.RawMessage, *cert
 		redacted["cert_id"] = certID
 	} else {
 		redacted["cert_pem"] = hs.CertPEM
+	}
+	if tlsServerName != "" {
+		redacted["server_name"] = tlsServerName
 	}
 	if hs.ObfsPassword != "" {
 		redacted["obfs_password"] = hs.ObfsPassword
@@ -57,6 +61,10 @@ func validateHysteria2Inbound(tag, listen string, port int, rawSettings json.Raw
 	stripped, certID, hasCertID, cerr := stripCertID(wire.ProtoHysteria2, rawSettings)
 	if cerr != nil {
 		return "", "", 0, "bad_request", cerr.Error()
+	}
+	stripped, tlsServerName, snErr := stripTLSServerName(wire.ProtoHysteria2, stripped)
+	if snErr != nil {
+		return "", "", 0, "bad_request", snErr.Error()
 	}
 	var hs wire.Hysteria2Settings
 	trimmed := bytes.TrimSpace(stripped)
@@ -131,6 +139,9 @@ func validateHysteria2Inbound(tag, listen string, port int, rawSettings json.Raw
 	outJSON := string(normalized)
 	if hasCertID {
 		outJSON = injectCertID(wire.ProtoHysteria2, outJSON, certID)
+	}
+	if tlsServerName != "" {
+		outJSON = injectTLSServerName(wire.ProtoHysteria2, outJSON, tlsServerName)
 	}
 	return tag, listen, port, "", outJSON
 }

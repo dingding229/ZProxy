@@ -102,30 +102,170 @@ func injectCertID(protocol string, normalizedJSON string, certID int64) string {
 	return string(b)
 }
 
-func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settingsJSON string) (string, string) {
-	certID := store.ExtractCertIDFromSettings(protocol, settingsJSON)
-	if certID <= 0 {
-		return "", ""
+// stripTLSServerName 从原始入站 settings JSON 中提取并移除 TLS 节点域名 server_name，
+// 便于后续严格反序列化到 wire.*Settings，同时校验域名格式。
+func stripTLSServerName(protocol string, raw json.RawMessage) (stripped json.RawMessage, serverName string, err error) {
+	if len(raw) == 0 {
+		return raw, "", nil
 	}
-	c, err := s.store.GetCertificate(ctx, certID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return "bad_request", fmt.Sprintf("所选证书（ID=%d）不存在", certID)
-		}
-		return "internal_error", "failed to load certificate"
-	}
-	if c.NeedsReentry {
-		return "bad_request", fmt.Sprintf("所选证书「%s」私钥需要重新录入，暂不可用", c.Name)
+	var top map[string]any
+	if uerr := json.Unmarshal(raw, &top); uerr != nil {
+		return raw, "", nil
 	}
 
-	// Reality「偷自己」额外校验：证书不得已过期，且所有 server_names 必须被证书域名覆盖（含通配符）。
-	if isReality, serverNames := extractRealityCertCheck(protocol, settingsJSON); isReality {
-		if c.NotAfter > 0 && store.Now() > c.NotAfter {
-			return "bad_request", fmt.Sprintf("所选证书「%s」已过期，请先续期或更换证书", c.Name)
+	extractStr := func(m map[string]any) (string, bool, error) {
+		v, ok := m["server_name"]
+		if !ok || v == nil {
+			return "", false, nil
 		}
-		for _, sn := range serverNames {
-			if !certCoversDomain(c.Domains, sn) {
-				return "bad_request", fmt.Sprintf("所选域名 %q 未被证书「%s」覆盖", sn, c.Name)
+		s, ok := v.(string)
+		if !ok {
+			return "", true, errors.New("节点域名必须为字符串")
+		}
+		delete(m, "server_name")
+		norm, verr := store.NormalizeAndValidateTLSDomain(s)
+		if verr != nil {
+			return "", true, verr
+		}
+		return norm, true, nil
+	}
+
+	switch protocol {
+	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess:
+		sec, ok := top["security"].(map[string]any)
+		if !ok {
+			return raw, "", nil
+		}
+		sn, has, e := extractStr(sec)
+		if e != nil {
+			return nil, "", e
+		}
+		if !has {
+			return raw, "", nil
+		}
+		top["security"] = sec
+		b, _ := json.Marshal(top)
+		return b, sn, nil
+
+	case wire.ProtoAnyTLS, wire.ProtoHysteria2:
+		sn, has, e := extractStr(top)
+		if e != nil {
+			return nil, "", e
+		}
+		if !has {
+			return raw, "", nil
+		}
+		b, _ := json.Marshal(top)
+		return b, sn, nil
+	}
+	return raw, "", nil
+}
+
+// injectTLSServerName 将规范化后的 TLS 节点域名 server_name 写回 settings_json。
+func injectTLSServerName(protocol, normalizedJSON, serverName string) string {
+	serverName = store.NormalizeTLSDomain(serverName)
+	if serverName == "" {
+		return normalizedJSON
+	}
+	var top map[string]any
+	if err := json.Unmarshal([]byte(normalizedJSON), &top); err != nil {
+		return normalizedJSON
+	}
+	switch protocol {
+	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess:
+		sec, _ := top["security"].(map[string]any)
+		if sec != nil {
+			sec["server_name"] = serverName
+			top["security"] = sec
+		}
+	case wire.ProtoAnyTLS, wire.ProtoHysteria2:
+		top["server_name"] = serverName
+	}
+	b, err := json.Marshal(top)
+	if err != nil {
+		return normalizedJSON
+	}
+	return string(b)
+}
+
+func extractInlineCertPEMForTLS(protocol, settingsJSON string) string {
+	switch protocol {
+	case wire.ProtoVLESS, wire.ProtoTrojan, wire.ProtoVMess:
+		var m struct {
+			Security struct {
+				Type    string `json:"type"`
+				CertPEM string `json:"cert_pem"`
+			} `json:"security"`
+		}
+		if json.Unmarshal([]byte(settingsJSON), &m) == nil && (m.Security.Type == "tls" || (protocol == wire.ProtoTrojan && m.Security.Type == "")) {
+			return strings.TrimSpace(m.Security.CertPEM)
+		}
+	case wire.ProtoAnyTLS:
+		var m struct {
+			Security string `json:"security"`
+			CertPEM  string `json:"cert_pem"`
+		}
+		if json.Unmarshal([]byte(settingsJSON), &m) == nil && (m.Security == "" || m.Security == "tls") {
+			return strings.TrimSpace(m.CertPEM)
+		}
+	case wire.ProtoHysteria2:
+		var m struct {
+			CertPEM string `json:"cert_pem"`
+		}
+		if json.Unmarshal([]byte(settingsJSON), &m) == nil {
+			return strings.TrimSpace(m.CertPEM)
+		}
+	}
+	return ""
+}
+
+func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settingsJSON string) (string, string) {
+	certID := store.ExtractCertIDFromSettings(protocol, settingsJSON)
+	tlsServerName := store.ExtractTLSServerNameFromSettings(protocol, settingsJSON)
+
+	if certID > 0 {
+		c, err := s.store.GetCertificate(ctx, certID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "bad_request", fmt.Sprintf("所选证书（ID=%d）不存在", certID)
+			}
+			return "internal_error", "failed to load certificate"
+		}
+		if c.NeedsReentry {
+			return "bad_request", fmt.Sprintf("所选证书「%s」私钥需要重新录入，暂不可用", c.Name)
+		}
+
+		// Reality「偷自己」额外校验：证书不得已过期，且所有 server_names 必须被证书域名覆盖（含通配符）。
+		if isReality, serverNames := extractRealityCertCheck(protocol, settingsJSON); isReality {
+			if c.NotAfter > 0 && store.Now() > c.NotAfter {
+				return "bad_request", fmt.Sprintf("所选证书「%s」已过期，请先续期或更换证书", c.Name)
+			}
+			for _, sn := range serverNames {
+				if !certCoversDomain(c.Domains, sn) {
+					return "bad_request", fmt.Sprintf("所选域名 %q 未被证书「%s」覆盖", sn, c.Name)
+				}
+			}
+			return "", ""
+		}
+
+		// TLS 节点域名校验：必须被所选证书覆盖（按 RFC 6125 通配符规则）。
+		if tlsServerName != "" {
+			if !store.CertCoversDomain(c.Domains, tlsServerName) {
+				return "bad_request", fmt.Sprintf("节点域名 %q 未被所选证书「%s」覆盖（证书域名：%s）", tlsServerName, c.Name, strings.Join(c.Domains, ", "))
+			}
+		}
+		return "", ""
+	}
+
+	// 内联证书（自签或粘贴 PEM）同样校验自定义 TLS 节点域名是否被证书覆盖。
+	if tlsServerName != "" {
+		if certPEM := extractInlineCertPEMForTLS(protocol, settingsJSON); certPEM != "" {
+			domains := store.ExtractCertDomainsFromPEM(certPEM)
+			if !store.CertCoversDomain(domains, tlsServerName) {
+				if len(domains) == 0 {
+					return "bad_request", fmt.Sprintf("节点域名 %q 未被当前证书覆盖（证书未包含有效域名）", tlsServerName)
+				}
+				return "bad_request", fmt.Sprintf("节点域名 %q 未被当前证书覆盖（证书域名：%s）", tlsServerName, strings.Join(domains, ", "))
 			}
 		}
 	}
@@ -158,31 +298,9 @@ func extractRealityCertCheck(protocol, settingsJSON string) (bool, []string) {
 	return false, nil
 }
 
-// certCoversDomain 判断证书 SAN 域名列表是否覆盖目标域名（支持精确匹配与单级通配符 *.example.com）。
+// certCoversDomain 判断证书 SAN 域名列表是否覆盖目标域名（按 RFC 6125 支持精确匹配与单级通配符 *.example.com）。
 func certCoversDomain(certDomains []string, target string) bool {
-	target = strings.ToLower(strings.TrimSpace(target))
-	if target == "" {
-		return false
-	}
-	for _, d := range certDomains {
-		d = strings.ToLower(strings.TrimSpace(d))
-		if d == "" {
-			continue
-		}
-		if d == target {
-			return true
-		}
-		if strings.HasPrefix(d, "*.") {
-			suffix := d[1:] // ".example.com"
-			if strings.HasSuffix(target, suffix) {
-				prefix := strings.TrimSuffix(target, suffix)
-				if prefix != "" && !strings.Contains(prefix, ".") {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return store.CertCoversDomain(certDomains, target)
 }
 
 func applyInboundCertRef(dto *inboundDTO, c store.Certificate, now int64) {

@@ -86,6 +86,8 @@ export interface InboundFormValues {
     certMode: 'library' | 'selfsigned' | 'paste'
     certId: number | null
     serverName: string
+    selfSignedHost: string
+    certDomains: string[]
     certPem: string
     keyPem: string
     alpn: string
@@ -225,7 +227,9 @@ export function createDefaultInboundFormValues(
     tls: {
       certMode: 'selfsigned',
       certId: null,
-      serverName: defaultServerName,
+      serverName: '',
+      selfSignedHost: defaultServerName,
+      certDomains: [],
       certPem: '',
       keyPem: '',
       alpn: '',

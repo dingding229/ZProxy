@@ -2261,6 +2261,7 @@ async function main() {
       await runInteractionUB1UserBatch(authCtx),
       await runInteractionSubNodesAndPlans(authCtx),
       await runInteractionSubNodeCustomName(authCtx),
+      await runInteractionTlsDomainWildcard(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -4228,6 +4229,146 @@ async function runInteractionSubNodeCustomName(context) {
           },
           { id: targetSnId, nameVal: origName },
         )
+        .catch(() => {})
+    }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionTlsDomainWildcard(context) {
+  const name = 'TLSDOMAIN 通配符证书填写节点域名、校验报错与订阅输出验证'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  let createdCertId = 0
+  let createdInboundId = 0
+
+  try {
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 1. 创建一个通配符证书 194211.xyz (*.194211.xyz, 194211.xyz)
+    createdCertId = await page.evaluate(async () => {
+      const r = await fetch('/api/certificates/selfsigned', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({
+          name: '194211.xyz',
+          domains: ['*.194211.xyz', '194211.xyz'],
+          days: 365,
+        }),
+      })
+      if (!r.ok) return 0
+      const d = await r.json()
+      return d.id || 0
+    })
+    if (!createdCertId) {
+      throw new Error('创建测试通配符证书失败')
+    }
+
+    // 刷新页面使证书列表最新
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    // 2. 打开「新建入站」，选择 VLESS + TLS + 从证书库选择 194211.xyz
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.locator('#ib-port').fill('18499')
+    // 切换安全层（Select）为 TLS
+    await dlg.locator('button', { hasText: /^REALITY$/ }).first().click()
+    await page.getByRole('option', { name: /^TLS$/ }).first().click()
+    await dlg.getByRole('button', { name: '从证书库选择' }).click()
+    // 选中通配符证书 194211.xyz
+    const certTrigger = dlg.locator('button', { hasText: /请选择证书/ }).first()
+    await certTrigger.waitFor({ state: 'visible', timeout: 5000 })
+    await certTrigger.click()
+    await page.getByRole('option', { name: /194211\.xyz/ }).first().click()
+
+    const domainInput = dlg.locator('#ib-tls-server-name')
+    await domainInput.waitFor({ state: 'visible', timeout: 5000 })
+
+    // 3. 填写不匹配的多级子域 a.b.194211.xyz，应立即显示校验错误并阻止提交
+    await domainInput.fill('a.b.194211.xyz')
+    await dlg.getByText(/未被当前证书覆盖/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await domainInput.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'tlsdomain-error-light.png'), fullPage: false })
+
+    // 4. 改填合法一级子域 hk.194211.xyz，错误消失并截图
+    await domainInput.fill('hk.194211.xyz')
+    await dlg.getByText(/未被当前证书覆盖/).waitFor({ state: 'hidden', timeout: 5000 })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'tlsdomain-form-light.png'), fullPage: false })
+
+    // 5. 提交保存并验证订阅输出包含 hk.194211.xyz
+    await dlg.getByRole('button', { name: '创建并下发' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 15000 })
+
+    const subCheck = await page.evaluate(async (userId) => {
+      const inbsRes = await fetch('/api/inbounds')
+      const inbsData = await inbsRes.json()
+      const hit = (inbsData.inbounds || []).find((x) => x.port === 18499)
+      if (!hit) return { ok: false, reason: '未找到刚创建的 18499 入站' }
+
+      // 将该入站的直连订阅节点加入种子用户的 active 套餐
+      const [uRes, upRes, snRes] = await Promise.all([
+        fetch(`/api/users/${userId}`),
+        fetch(`/api/users/${userId}/plans`),
+        fetch(`/api/sub-nodes`),
+      ])
+      const u = await uRes.json()
+      const up = await upRes.json()
+      const sn = await snRes.json()
+      const activePlan = (up.user_plans || []).find((p) => p.status === 'active') || (up.user_plans || [])[0]
+      if (!activePlan || !u.sub_token) return { ok: false, reason: '缺少用户套餐或 sub_token', inboundId: hit.id }
+
+      const allSubIds = (sn.sub_nodes || []).map((s) => s.id)
+      await fetch(`/api/plans/${activePlan.plan_id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ sub_node_ids: allSubIds }),
+      })
+
+      const clashRes = await fetch(`/sub/${u.sub_token}?target=clash`)
+      const clashTxt = await clashRes.text()
+      const hasServer = clashTxt.includes('server: hk.194211.xyz')
+      const hasSNI = clashTxt.includes('servername: hk.194211.xyz')
+      return {
+        ok: hasServer && hasSNI,
+        inboundId: hit.id,
+        reason: !hasServer || !hasSNI ? `Clash 订阅缺少 hk.194211.xyz (hasServer=${hasServer}, hasSNI=${hasSNI})` : '',
+      }
+    }, SEED_IDS.user_id || 1)
+
+    if (subCheck.inboundId) createdInboundId = subCheck.inboundId
+    if (!subCheck.ok) {
+      issues.push(subCheck.reason || '订阅输出校验失败')
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    if (createdInboundId > 0) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/inbounds/${id}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, createdInboundId)
+        .catch(() => {})
+    }
+    if (createdCertId > 0) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/certificates/${id}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, createdCertId)
         .catch(() => {})
     }
     await page.close()

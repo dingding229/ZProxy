@@ -25,17 +25,10 @@ func parseHysteria2Node(inb store.Inbound, u store.User, landingNode store.Node,
 		UDP:        s.UDP,
 		Password:   u.UUID, // 见 docs/design/protocol-contract.md §2
 		Security:   "tls",
-		SNI:        meta.SNI,
 		UpMbps:     s.UpMbps,
 		DownMbps:   s.DownMbps,
 	}
-
-	if meta.SelfSigned {
-		n.Insecure = true
-		n.PinSHA256 = meta.PinSHA256
-		n.PubKeySHA256 = meta.PubKeySHA256
-		n.CertPEM = meta.CertPEM
-	}
+	applyTLSMeta(&n, meta, inb.ID, inb.Protocol, nil)
 	if s.ObfsPassword != "" {
 		n.Obfs = "salamander"
 		n.ObfsPassword = s.ObfsPassword

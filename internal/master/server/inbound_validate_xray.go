@@ -41,6 +41,10 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		if cerr != nil {
 			return "", "", 0, "bad_request", cerr.Error()
 		}
+		stripped, tlsServerName, snErr := stripTLSServerName(protocol, stripped)
+		if snErr != nil {
+			return "", "", 0, "bad_request", snErr.Error()
+		}
 		var vs wire.VLESSSettings
 		if err := decodeStrictJSON(stripped, &vs); err != nil {
 			return "", "", 0, "bad_request", fmt.Sprintf("invalid vless settings: %v", err)
@@ -107,12 +111,19 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		if hasCertID && (vs.Security.Type == "tls" || vs.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
 		}
+		if tlsServerName != "" && vs.Security.Type == "tls" {
+			out = injectTLSServerName(protocol, out, tlsServerName)
+		}
 		return tag, listen, port, "", out
 
 	case wire.ProtoTrojan:
 		stripped, certID, hasCertID, cerr := stripCertID(protocol, trimmed)
 		if cerr != nil {
 			return "", "", 0, "bad_request", cerr.Error()
+		}
+		stripped, tlsServerName, snErr := stripTLSServerName(protocol, stripped)
+		if snErr != nil {
+			return "", "", 0, "bad_request", snErr.Error()
 		}
 		var ts wire.TrojanSettings
 		if err := decodeStrictJSON(stripped, &ts); err != nil {
@@ -145,12 +156,19 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		if hasCertID && (ts.Security.Type == "tls" || ts.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
 		}
+		if tlsServerName != "" && ts.Security.Type == "tls" {
+			out = injectTLSServerName(protocol, out, tlsServerName)
+		}
 		return tag, listen, port, "", out
 
 	case wire.ProtoVMess:
 		stripped, certID, hasCertID, cerr := stripCertID(protocol, trimmed)
 		if cerr != nil {
 			return "", "", 0, "bad_request", cerr.Error()
+		}
+		stripped, tlsServerName, snErr := stripTLSServerName(protocol, stripped)
+		if snErr != nil {
+			return "", "", 0, "bad_request", snErr.Error()
 		}
 		var ms wire.VMessSettings
 		if err := decodeStrictJSON(stripped, &ms); err != nil {
@@ -185,6 +203,9 @@ func validateXrayInbound(tag, protocol, listen string, port int, rawSettings jso
 		out := string(normalized)
 		if hasCertID && (ms.Security.Type == "tls" || ms.Security.Type == "reality") {
 			out = injectCertID(protocol, out, certID)
+		}
+		if tlsServerName != "" && ms.Security.Type == "tls" {
+			out = injectTLSServerName(protocol, out, tlsServerName)
 		}
 		return tag, listen, port, "", out
 

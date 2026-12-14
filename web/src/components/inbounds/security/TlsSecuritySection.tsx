@@ -1,5 +1,6 @@
+import { useEffect, useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
-import { RefreshCw, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { useCertificates } from '@/api/certificates'
 import { useGenerateTLSSelfSigned } from '@/api/inbounds'
@@ -13,6 +14,13 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import type { SectionProps } from '../types'
+import {
+  certCoversDomain,
+  hasOnlyWildcardDomains,
+  isValidTlsDomain,
+  normalizeTlsDomain,
+  splitCertDomains,
+} from './tlsDomain'
 
 export function TlsSecuritySection({ form, isEdit }: SectionProps) {
   const selfSignedMut = useGenerateTLSSelfSigned()
@@ -22,6 +30,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
   const certMode = form.watch('tls.certMode')
   const certId = form.watch('tls.certId')
   const serverName = form.watch('tls.serverName')
+  const selfSignedHost = form.watch('tls.selfSignedHost')
   const certPem = form.watch('tls.certPem')
   const keyPem = form.watch('tls.keyPem')
   const certInfo = form.watch('tls.certInfo')
@@ -29,10 +38,64 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
 
   const selectedCert = certId ? certs.find((c) => c.id === certId) : undefined
 
+  const activeCertDomains = useMemo(() => {
+    if (certMode === 'library') {
+      return selectedCert?.domains ?? []
+    }
+    if (certInfo?.sans && certInfo.sans.length > 0) {
+      return certInfo.sans
+    }
+    if (certInfo?.subject_cn) {
+      return [certInfo.subject_cn]
+    }
+    return []
+  }, [certMode, selectedCert?.domains, certInfo?.sans, certInfo?.subject_cn])
+
+  useEffect(() => {
+    const prev = form.getValues('tls.certDomains')
+    if (
+      prev.length !== activeCertDomains.length ||
+      prev.some((d, i) => d !== activeCertDomains[i])
+    ) {
+      form.setValue('tls.certDomains', activeCertDomains, { shouldDirty: false })
+    }
+  }, [activeCertDomains, form])
+
+  const { exact: exactDomains, wildcards: wildcardDomains } = useMemo(
+    () => splitCertDomains(activeCertDomains),
+    [activeCertDomains],
+  )
+  const onlyWildcard = useMemo(
+    () => hasOnlyWildcardDomains(activeCertDomains),
+    [activeCertDomains],
+  )
+
+  const liveDomainError = useMemo(() => {
+    const raw = serverName.trim()
+    if (!raw) return ''
+    if (!isValidTlsDomain(raw)) {
+      return '节点域名格式无效，请填写合法域名（如 hk.example.com）'
+    }
+    if (activeCertDomains.length > 0 && !certCoversDomain(activeCertDomains, raw)) {
+      return `节点域名「${normalizeTlsDomain(raw)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${activeCertDomains.join(', ')}）`
+    }
+    return ''
+  }, [serverName, activeCertDomains])
+
+  const domainPlaceholder = useMemo(() => {
+    if (wildcardDomains.length > 0) {
+      return `例如：hk.${wildcardDomains[0].slice(2)}`
+    }
+    if (exactDomains.length > 0) {
+      return `留空自动使用 ${exactDomains[0]}`
+    }
+    return '留空自动根据证书或节点地址选择'
+  }, [wildcardDomains, exactDomains])
+
   const handleGenSelfSigned = async () => {
-    const sn = serverName.trim()
+    const sn = selfSignedHost.trim()
     if (!sn) {
-      form.setError('tls.serverName', { message: '请输入域名或 IP 地址' })
+      form.setError('tls.selfSignedHost', { message: '请输入域名或 IP 地址' })
       return
     }
     try {
@@ -40,11 +103,11 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
       form.setValue('tls.certPem', res.cert_pem, { shouldDirty: true })
       form.setValue('tls.keyPem', res.key_pem, { shouldDirty: true })
       form.setValue('tls.certInfo', res.cert_info ?? null)
-      form.clearErrors(['tls.serverName', 'tls.certPem', 'tls.keyPem'])
+      form.clearErrors(['tls.selfSignedHost', 'tls.serverName', 'tls.certPem', 'tls.keyPem'])
       toast.success(`已为 ${sn} 生成自签证书`)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '生成自签证书失败'
-      form.setError('tls.serverName', { message: msg })
+      form.setError('tls.selfSignedHost', { message: msg })
       toast.error(msg)
     }
   }
@@ -168,8 +231,11 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
             <Input
               id="ib-anytls-sn"
               className="tabular-mono min-w-[180px] flex-1"
-              value={serverName}
-              onChange={(e) => form.setValue('tls.serverName', e.target.value, { shouldDirty: true })}
+              value={selfSignedHost}
+              onChange={(e) => {
+                form.setValue('tls.selfSignedHost', e.target.value, { shouldDirty: true })
+                form.clearErrors('tls.selfSignedHost')
+              }}
               placeholder="例如：example.com 或节点 IP"
             />
             <Button
@@ -182,8 +248,8 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
               {selfSignedMut.isPending ? '生成中…' : '生成自签证书'}
             </Button>
           </div>
-          {tlsErrors?.serverName?.message && (
-            <p className="text-[12px] text-destructive">{tlsErrors.serverName.message}</p>
+          {tlsErrors?.selfSignedHost?.message && (
+            <p className="text-[12px] text-destructive">{tlsErrors.selfSignedHost.message}</p>
           )}
           {certPem && keyPem ? (
             <p className="text-[12px] text-success">
@@ -245,6 +311,74 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
           </div>
         </div>
       )}
+
+      <div className="flex flex-col gap-1.5 rounded-[6px] border border-border bg-muted/50 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor="ib-tls-server-name">节点域名（选填）</Label>
+          {wildcardDomains.length > 0 && (
+            <span className="tabular-mono text-[11px] text-muted-foreground">
+              {wildcardDomains[0]} → 输入子域名
+            </span>
+          )}
+        </div>
+        <Input
+          id="ib-tls-server-name"
+          className="tabular-mono"
+          value={serverName}
+          onChange={(e) => {
+            form.setValue('tls.serverName', e.target.value, { shouldDirty: true })
+            form.clearErrors('tls.serverName')
+          }}
+          placeholder={domainPlaceholder}
+        />
+        <p className="text-[11.5px] text-muted-foreground">
+          客户端连接与 TLS SNI 使用的域名，需解析到该节点
+        </p>
+
+        {wildcardDomains.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11.5px]">
+            {exactDomains.length > 0 && (
+              <>
+                <span className="text-muted-foreground">快捷填入：</span>
+                {exactDomains.slice(0, 6).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => {
+                      form.setValue('tls.serverName', d, { shouldDirty: true })
+                      form.clearErrors('tls.serverName')
+                    }}
+                    className="tabular-mono cursor-pointer rounded-[5px] border border-border bg-card px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-primary hover:text-primary-ink"
+                  >
+                    {d}
+                  </button>
+                ))}
+              </>
+            )}
+            <span className="text-muted-foreground">
+              通配符 <code className="rounded bg-muted px-1 py-0.5">{wildcardDomains[0]}</code>{' '}
+              支持任意一级子域（如{' '}
+              <code className="rounded bg-muted px-1 py-0.5">hk.{wildcardDomains[0].slice(2)}</code>）
+            </span>
+          </div>
+        )}
+
+        {(tlsErrors?.serverName?.message || liveDomainError) && (
+          <p className="text-[12px] text-destructive">
+            {tlsErrors?.serverName?.message || liveDomainError}
+          </p>
+        )}
+
+        {!serverName.trim() && onlyWildcard && (
+          <div className="mt-0.5 flex items-start gap-2 rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-2 text-[12px] text-warning">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              当前证书仅包含通配符域名（{wildcardDomains.join(', ')}），留空时客户端无法使用通配符作为
+              SNI；建议填写具体一级子域名（如 hk.{wildcardDomains[0].slice(2)}）。
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
