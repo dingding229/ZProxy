@@ -31,10 +31,17 @@ type LogEvent struct {
 	JSON  []byte
 }
 
+type logSub struct {
+	ch           chan LogEvent
+	wantLines    int  // FIX107-B N08：每个订阅者独立请求的历史行数
+	needInitHist bool // 首次历史回放前为 true，收到首批历史块时按 wantLines 截取尾段
+}
+
 type logStream struct {
-	subs map[uint64]chan LogEvent
-	ring []string
-	gen  uint64 // R5-16：单调递增订阅世代，防止旧退订 Follow=false 覆盖新首订阅 Follow=true
+	subs                 map[uint64]*logSub
+	ring                 []string
+	gen                  uint64 // R5-16：单调递增订阅世代，防止旧退订 Follow=false 覆盖新首订阅 Follow=true
+	awaitingResubOverlap bool   // FIX107-B N09：会话接管重派发后的首个回放块做后缀-前缀去重，避免重复回放已看日志
 }
 
 type logStreamCtrl struct {
@@ -107,7 +114,7 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 	if !exists {
 		b.streamGen++
 		st = &logStream{
-			subs: make(map[uint64]chan LogEvent),
+			subs: make(map[uint64]*logSub),
 			gen:  b.streamGen,
 		}
 		b.streams[key] = st
@@ -116,6 +123,7 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 	subID := b.nextID
 	streamGen := st.gen
 
+	needInitHist := true
 	if exists && len(st.ring) > 0 {
 		start := 0
 		if len(st.ring) > lines {
@@ -126,8 +134,13 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 		raw, _ := json.Marshal(chunk)
 		// 在把 ch 注册到 st.subs 之前先写入缓冲的回放日志，避免与 NodeDisconnected 并发关闭 ch 导致 send on closed channel panic。
 		ch <- LogEvent{Chunk: chunk, JSON: raw}
+		needInitHist = false
 	}
-	st.subs[subID] = ch
+	st.subs[subID] = &logSub{
+		ch:           ch,
+		wantLines:    lines,
+		needInitHist: needInitHist,
+	}
 	isFirst := !exists
 	b.mu.Unlock()
 
@@ -154,10 +167,10 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 			b.mu.Lock()
 			if cur, ok := b.streams[key]; ok && cur == st && cur.gen == streamGen {
 				delete(b.streams, key)
-				for id, peerCh := range cur.subs {
+				for id, peer := range cur.subs {
 					delete(cur.subs, id)
 					if id != subID {
-						close(peerCh)
+						close(peer.ch)
 					}
 				}
 			}
@@ -175,9 +188,9 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 			var stopGen uint64
 			b.mu.Lock()
 			if cur, ok := b.streams[key]; ok && cur == st && cur.gen == streamGen {
-				if c, ok := cur.subs[subID]; ok {
+				if sub, ok := cur.subs[subID]; ok {
 					delete(cur.subs, subID)
-					close(c)
+					close(sub.ch)
 				}
 				if len(cur.subs) == 0 {
 					delete(b.streams, key)
@@ -208,7 +221,34 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 	return ch, unsub, nil
 }
 
+// dedupOverlapLines 去除会话接管重派发回放块头部与现有 ring 尾部重叠的日志行（FIX107-B N09）。
+func dedupOverlapLines(ring, incoming []string) []string {
+	if len(ring) == 0 || len(incoming) == 0 {
+		return incoming
+	}
+	maxOverlap := len(incoming)
+	if len(ring) < maxOverlap {
+		maxOverlap = len(ring)
+	}
+	for k := maxOverlap; k > 0; k-- {
+		match := true
+		ringStart := len(ring) - k
+		for i := 0; i < k; i++ {
+			if ring[ringStart+i] != incoming[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return incoming[k:]
+		}
+	}
+	return incoming
+}
+
 // Publish 将 Agent 推送的 LogsChunk 广播给当前所有订阅者。
+// 首次预取的大窗口历史完整缓存进 ring，但每个等待初始回放的订阅者仅收到其自己请求的 wantLines 尾段（FIX107-B N08）；
+// 会话接管重派发后的首个回放块先与 ring 尾部去重，避免重复回放已看过的日志（FIX107-B N09）。
 func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
 	if len(chunk.Lines) == 0 {
 		return
@@ -221,26 +261,72 @@ func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
 		b.mu.Unlock()
 		return
 	}
-	st.ring = append(st.ring, chunk.Lines...)
+	incoming := chunk.Lines
+	if st.awaitingResubOverlap {
+		st.awaitingResubOverlap = false
+		incoming = dedupOverlapLines(st.ring, incoming)
+		if len(incoming) == 0 {
+			b.mu.Unlock()
+			return
+		}
+	}
+	st.ring = append(st.ring, incoming...)
 	if len(st.ring) > logRingMaxLines {
 		trimmed := make([]string, logRingMaxLines)
 		copy(trimmed, st.ring[len(st.ring)-logRingMaxLines:])
 		st.ring = trimmed
 	}
-	linesCopy := append([]string(nil), chunk.Lines...)
-	cp := wire.LogsChunk{Source: chunk.Source, Lines: linesCopy}
-	raw, _ := json.Marshal(cp)
-	ev := LogEvent{Chunk: cp, JSON: raw}
-	for _, ch := range st.subs {
+
+	var fullEv LogEvent
+	var fullEncoded bool
+	var slicedCache map[int]LogEvent
+	for _, sub := range st.subs {
+		var ev LogEvent
+		if sub.needInitHist {
+			sub.needInitHist = false
+			if len(incoming) > sub.wantLines {
+				if slicedCache == nil {
+					slicedCache = make(map[int]LogEvent)
+				}
+				if cached, hit := slicedCache[sub.wantLines]; hit {
+					ev = cached
+				} else {
+					tail := append([]string(nil), incoming[len(incoming)-sub.wantLines:]...)
+					cp := wire.LogsChunk{Source: chunk.Source, Lines: tail}
+					raw, _ := json.Marshal(cp)
+					ev = LogEvent{Chunk: cp, JSON: raw}
+					slicedCache[sub.wantLines] = ev
+				}
+			} else {
+				if !fullEncoded {
+					linesCopy := append([]string(nil), incoming...)
+					cp := wire.LogsChunk{Source: chunk.Source, Lines: linesCopy}
+					raw, _ := json.Marshal(cp)
+					fullEv = LogEvent{Chunk: cp, JSON: raw}
+					fullEncoded = true
+				}
+				ev = fullEv
+			}
+		} else {
+			if !fullEncoded {
+				linesCopy := append([]string(nil), incoming...)
+				cp := wire.LogsChunk{Source: chunk.Source, Lines: linesCopy}
+				raw, _ := json.Marshal(cp)
+				fullEv = LogEvent{Chunk: cp, JSON: raw}
+				fullEncoded = true
+			}
+			ev = fullEv
+		}
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
 		}
 	}
 	b.mu.Unlock()
 }
 
-// ResubscribeNode 在新 Agent 会话替换旧会话（如平滑升级）时，把该节点所有活跃日志订阅重新派发给新会话（B07）。
+// ResubscribeNode 在新 Agent 会话替换旧会话（如平滑升级）时，把该节点所有活跃日志订阅重新派发给新会话（B07 / FIX107-B N09）。
+// 重派发失败时立即关闭对应流通知前端重连；成功时标记去重边界，避免向存量观察者重复回放已看过的日志。
 func (b *LogBroker) ResubscribeNode(nodeID int64) {
 	if b.sendTail == nil {
 		return
@@ -268,11 +354,24 @@ func (b *LogBroker) ResubscribeNode(nodeID int64) {
 		stillActive := ok && cur == item.st && cur.gen == item.gen && len(cur.subs) > 0
 		b.mu.Unlock()
 		if stillActive {
-			_ = b.sendTail(nodeID, wire.LogsTail{
+			err := b.sendTail(nodeID, wire.LogsTail{
 				Source: item.key.source,
 				Lines:  resubscribeTailLines,
 				Follow: true,
 			})
+			b.mu.Lock()
+			if cur2, ok2 := b.streams[item.key]; ok2 && cur2 == item.st && cur2.gen == item.gen {
+				if err != nil {
+					delete(b.streams, item.key)
+					for subID, sub := range cur2.subs {
+						delete(cur2.subs, subID)
+						close(sub.ch)
+					}
+				} else {
+					cur2.awaitingResubOverlap = true
+				}
+			}
+			b.mu.Unlock()
 		}
 		ctrl.mu.Unlock()
 	}
@@ -285,9 +384,9 @@ func (b *LogBroker) NodeDisconnected(nodeID int64) {
 		if key.nodeID != nodeID {
 			continue
 		}
-		for subID, ch := range st.subs {
+		for subID, sub := range st.subs {
 			delete(st.subs, subID)
-			close(ch)
+			close(sub.ch)
 		}
 		delete(b.streams, key)
 	}
@@ -298,9 +397,9 @@ func (b *LogBroker) NodeDisconnected(nodeID int64) {
 func (b *LogBroker) CloseAll() {
 	b.mu.Lock()
 	for key, st := range b.streams {
-		for subID, ch := range st.subs {
+		for subID, sub := range st.subs {
 			delete(st.subs, subID)
-			close(ch)
+			close(sub.ch)
 		}
 		delete(b.streams, key)
 	}

@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	ctxRequestID ctxKey = 100
-	ctxErrLogged ctxKey = 101
-	ctxAdminSlot ctxKey = 102
+	ctxRequestID    ctxKey = 100
+	ctxErrLogged    ctxKey = 101
+	ctxAdminSlot    ctxKey = 102
+	ctxRedactedPath ctxKey = 103
 )
 
 // StatusClientClosedRequest 表示客户端中途断开连接（非服务端故障，不计 5xx、不入问题库）。
@@ -107,7 +108,7 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 				"op", op,
 				"request_id", RequestID(r),
 				"method", r.Method,
-				"path", s.redactRequestLogPath(r.URL.RequestURI()),
+				"path", s.requestRedactedPath(r),
 				"err", err,
 			)
 		}
@@ -134,7 +135,7 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 			args = append(args, "admin", admin)
 		}
 		if r != nil {
-			args = append(args, "method", r.Method, "path", s.redactRequestLogPath(r.URL.RequestURI()))
+			args = append(args, "method", r.Method, "path", s.requestRedactedPath(r))
 		}
 		if err != nil {
 			args = append(args, "err", err)
@@ -167,7 +168,7 @@ func (s *Server) withRecover(next http.Handler) http.Handler {
 					"request_id", RequestID(r),
 					"admin", adminNameFromRequest(r),
 					"method", r.Method,
-					"path", redactPath(r.URL.RequestURI()),
+					"path", s.requestRedactedPath(r),
 					"panic", fmt.Sprint(rv),
 					"stack", stack,
 				)

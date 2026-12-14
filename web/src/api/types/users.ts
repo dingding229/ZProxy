@@ -168,6 +168,7 @@ export const userAccessEntrySchema = z.object({
   destination: z.string().optional().default(''),
   dest_ip: z.string().optional().default(''),
   network: z.string().optional().default('tcp'),
+  protocol: z.string().optional().default(''),
   up: z.number().int().optional().default(0),
   down: z.number().int().optional().default(0),
   duration_ms: z.number().int().optional().default(0),
