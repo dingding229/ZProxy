@@ -38,6 +38,11 @@ const SubSecuritySection = lazy(() =>
     default: m.SubSecuritySection,
   })),
 )
+const ExtSubSettingsCard = lazy(() =>
+  import('@/components/settings/ExtSubSettingsCard').then((m) => ({
+    default: m.ExtSubSettingsCard,
+  })),
+)
 const StatusPageSection = lazy(() =>
   import('@/components/settings/StatusPageSection').then((m) => ({
     default: m.StatusPageSection,
@@ -118,6 +123,9 @@ export function SettingsPage() {
       {activeTab === 'subscription' && (
         <div className="flex flex-col gap-4">
           <SettingsBasicFormCard section="subscription" />
+          <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+            <ExtSubSettingsCard />
+          </Suspense>
           <Suspense fallback={<Skeleton className="h-40 w-full" />}>
             <SubSecuritySection />
           </Suspense>

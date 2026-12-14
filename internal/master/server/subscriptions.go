@@ -291,7 +291,7 @@ func (s *Server) servePublicSubscription(w http.ResponseWriter, r *http.Request,
 	}
 
 	target := subscription.DetectTarget(r.URL.Query().Get("target"), r.URL.Query().Get("flag"), r.UserAgent())
-	nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
+	nodes, err := s.buildUserNodesWithExternal(ctx, user)
 	if err != nil {
 		releaseSubRead()
 		s.serverError(w, r, "servePublicSubscription", err)
@@ -401,7 +401,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 				target = parsed
 			}
 		}
-		nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
+		nodes, err := s.buildUserNodesWithExternal(ctx, user)
 		if err != nil {
 			s.serverError(w, r, "handleGetUserSubscription", err)
 			return

@@ -22,6 +22,11 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'portal.sub_token_reset': '门户重置订阅',
   'portal.totp_enabled': '门户开启 2FA',
   'portal.totp_disabled': '门户关闭 2FA',
+  'portal.ext_settings_update': '门户更新外部订阅设置',
+  'portal.ext_source_create': '门户新增外部订阅',
+  'portal.ext_source_update': '门户更新外部订阅',
+  'portal.ext_source_delete': '门户删除外部订阅',
+  'portal.ext_source_reorder': '门户调整外部订阅排序',
   // 节点与 Agent
   'agent.connect': 'Agent 上线',
   'agent.disconnect': 'Agent 离线',

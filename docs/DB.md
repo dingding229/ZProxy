@@ -171,3 +171,14 @@ user_plans (1) ──< user_plan_usage (N)          [ON DELETE CASCADE]
 
 > **无外键历史表**（故意不加外键约束，避免删除用户/入站/节点时误删历史账单与审计）：
 > `traffic_hourly`、`traffic_daily`、`node_traffic_daily`、`user_ip_daily`、`traffic_peak_hourly`、`node_peak_hourly`、`audit_logs`、`events`。
+
+---
+
+## 迁移 00009：用户外部代理来源与缓存（`00009_user_ext_sources.sql`）
+
+- **`user_ext_sources`**：存储用户门户配置的外部代理来源（`id`, `user_id` FK `ON DELETE CASCADE`, `kind` `'url'|'manual'`, `name`, `url_enc`, `content_enc`, `ua_mode`, `enabled`, `sort`, `options_json`, `refresh_interval_min`, `last_fetch_at`, `last_status`, `last_error`, `node_count`, `skipped_count`, `created_at`, `updated_at`）。其中 `url_enc` 与 `content_enc` 使用主控 `secret.key` 派生子密钥（`ext-sources`）经 AES-256-GCM 加密。索引 `idx_user_ext_sources_user_sort (user_id, sort ASC, id ASC)`。
+- **`user_ext_cache`**：`source_id` 为主键（FK `user_ext_sources(id) ON DELETE CASCADE`），存储 `fetched_at`、`parsed_json_enc`（加密后的解析节点与跳过节点 JSON）与 `etag`。
+- **`users` 新增列**：
+  - `ext_sources_allowed TEXT NOT NULL DEFAULT 'inherit'`（`inherit` / `allow` / `deny`）
+  - `ext_merge_enabled INTEGER NOT NULL DEFAULT 0`
+  - `ext_merge_position TEXT NOT NULL DEFAULT 'after'`（`before` / `after`）

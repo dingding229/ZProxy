@@ -40,6 +40,11 @@ const UserPortalConfigCard = lazy(() =>
     default: m.UserPortalConfigCard,
   })),
 )
+const UserExtSourcesCard = lazy(() =>
+  import('@/components/users/UserExtSourcesCard').then((m) => ({
+    default: m.UserExtSourcesCard,
+  })),
+)
 const UserAccessLogTab = lazy(() =>
   import('@/components/users/UserAccessLogTab').then((m) => ({ default: m.UserAccessLogTab })),
 )
@@ -337,6 +342,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
           />
           <UserCredentialsCard user={user} onRequestReset={() => setResetCredOpen(true)} />
           <UserPortalConfigCard user={user} />
+          <UserExtSourcesCard user={user} />
         </Suspense>
       )}
 

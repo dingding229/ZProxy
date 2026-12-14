@@ -185,6 +185,10 @@ var capabilityMatrix = map[ProtoCombo]map[ClientProfile]capEntry{
 	// Socks5（TCP + UDP）
 	ComboSocks5: allSupported(),
 
+	// HTTP / HTTPS 代理（外部订阅节点）
+	ComboHTTP:  allSupported(),
+	ComboHTTPS: allSupported(),
+
 	// Snell v4（无通用 URI 标准；Surge / mihomo / Stash / sing-box / Loon / Egern 支持；QX 不支持）
 	ComboSnellV4: {
 		ClientMihomo:       {supported: true},
@@ -321,4 +325,19 @@ func targetSupportsInfoNode(eff Target) bool {
 	default:
 		return false
 	}
+}
+
+// SupportedTargetsForNode 返回支持指定节点的全部已实现订阅目标名称列表。
+func SupportedTargetsForNode(n Node) []string {
+	all := AllTargets()
+	out := make([]string, 0, len(all))
+	for _, t := range all {
+		if !t.Implemented {
+			continue
+		}
+		if ok, _ := CheckNodeSupport(Target(t.Name), n); ok {
+			out = append(out, t.Name)
+		}
+	}
+	return out
 }

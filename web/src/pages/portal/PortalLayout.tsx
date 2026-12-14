@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Download,
   KeyRound,
+  Layers,
   LayoutGrid,
   LogOut,
   Moon,
@@ -77,6 +78,7 @@ export function PortalLayout({
   const navItems: PortalNavItem[] = [
     { id: 'overview', label: '概览', mobileLabel: '概览', icon: LayoutGrid },
     { id: 'subscription', label: '订阅', mobileLabel: '订阅', icon: Download },
+    { id: 'ext-sources', label: '外部订阅', mobileLabel: '外部', icon: Layers },
     {
       id: 'usage',
       label: '用量与设备',

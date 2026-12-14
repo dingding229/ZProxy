@@ -265,3 +265,13 @@ ZProxy/
 | M6 Snell | 子进程托管、nftables 按端口计数 | Surge 实测连通 |
 | M7 订阅 | 四种格式和协议支持表 | 各客户端都能成功导入 |
 | M8 日志与安装 | 审计日志、实时日志、安装和升级脚本、反代示例 | 在一台全新 VPS 上从零装好并跑通 |
+
+---
+
+## 14. 外部代理来源与订阅合并（EXTSUB）
+
+- **模块位置**：`internal/master/extsub`（自研实现，基于公开协议与客户端格式规范，未引入或改写任何 AGPL 代码）。
+- **核心链路**：
+  1. 门户用户提交外部订阅 URL 或手动节点，敏感内容经 `secret.key` 派生子密钥 AES-256-GCM 加密后落库（`user_ext_sources` / `user_ext_cache`）。
+  2. 拉取与解析在后台受控执行（全局 4-worker 并发池、同一用户串行、watchdog 任务 `extsub_refresh` 定时巡检）；订阅请求 `/sub/<token>` 只读缓存，绝不触发实时拉取。
+  3. 解析器自动识别 Base64/纯文本 URI、Clash/Mihomo YAML、sing-box JSON 与 Surge/Loon `[Proxy]`，映射为 `subscription.Node`（标记 `Source = external`）并执行固定流水线（正则过滤 → 重命名 → 前后缀 → UDP 覆盖 → 去重），复用全部 11 种客户端渲染器与能力矩阵。

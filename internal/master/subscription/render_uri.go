@@ -13,6 +13,7 @@ type uriRenderer func(target Target, n Node) (string, bool)
 
 var uriRenderers = map[string]uriRenderer{
 	wire.ProtoSocks5:      renderSocks5URI,
+	ProtoHTTP:             renderHTTPURI,
 	wire.ProtoSS2022:      renderSS2022URI,
 	wire.ProtoShadowsocks: renderShadowsocksURI,
 	wire.ProtoVLESS:       renderVLESSURI,

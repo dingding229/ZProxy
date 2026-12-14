@@ -16,6 +16,9 @@ const PortalSecurityTab = lazy(() =>
 const PortalSubscriptionTab = lazy(() =>
   import('./PortalSubscriptionTab').then((m) => ({ default: m.PortalSubscriptionTab })),
 )
+const PortalExtSourcesTab = lazy(() =>
+  import('./PortalExtSourcesTab').then((m) => ({ default: m.PortalExtSourcesTab })),
+)
 const PortalUsageTab = lazy(() =>
   import('./PortalUsageTab').then((m) => ({ default: m.PortalUsageTab })),
 )
@@ -134,6 +137,11 @@ export function PortalPage() {
       {tab === 'subscription' && (
         <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <PortalSubscriptionTab />
+        </Suspense>
+      )}
+      {tab === 'ext-sources' && (
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <PortalExtSourcesTab />
         </Suspense>
       )}
       {tab === 'usage' && (

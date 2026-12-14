@@ -10,6 +10,7 @@ type singboxRenderer func(target Target, n Node) (map[string]any, bool)
 
 var singboxRenderers = map[string]singboxRenderer{
 	wire.ProtoSocks5:      renderSocks5SingBox,
+	ProtoHTTP:             renderHTTPSingBox,
 	wire.ProtoSS2022:      renderSS2022SingBox,
 	wire.ProtoShadowsocks: renderShadowsocksSingBox,
 	wire.ProtoVLESS:       renderVLESSSingBox,

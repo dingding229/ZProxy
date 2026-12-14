@@ -12,6 +12,7 @@ type loonRenderer func(n Node) (string, bool)
 
 var loonRenderers = map[string]loonRenderer{
 	wire.ProtoSocks5:      renderSocks5Loon,
+	ProtoHTTP:             renderHTTPLoon,
 	wire.ProtoSS2022:      renderSS2022Loon,
 	wire.ProtoShadowsocks: renderShadowsocksLoon,
 	wire.ProtoVLESS:       renderVLESSLoon,

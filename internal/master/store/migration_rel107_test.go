@@ -69,9 +69,9 @@ func TestMigrationUpgradeFrom106ToRel107(t *testing.T) {
 		_ = st1.Close()
 		t.Fatalf("query goose_db_version: %v", err)
 	}
-	if maxVer != 8 {
+	if maxVer < 8 {
 		_ = st1.Close()
-		t.Fatalf("expected goose_db_version MAX=8 after rel107 upgrade, got %d", maxVer)
+		t.Fatalf("expected goose_db_version MAX>=8 after rel107 upgrade, got %d", maxVer)
 	}
 
 	// 校验 00006 默认审计规则已写入
@@ -118,4 +118,97 @@ func TestMigrationUpgradeFrom106ToRel107(t *testing.T) {
 	if rulesAfterRestart != defaultRules {
 		t.Fatalf("expected idempotent access_rules count %d after restart, got %d", defaultRules, rulesAfterRestart)
 	}
+}
+
+// TestMigrationUpgradeFrom106ToExtSub00009 验证从 1.0.6 -> rel107 -> 00009_user_ext_sources.sql 升级：
+// 1. users 新增 ext_sources_allowed/ext_merge_enabled/ext_merge_position 默认值正确；
+// 2. user_ext_sources 与 user_ext_cache 读写正常，删除用户时级联清理；
+// 3. 重复重启幂等。
+func TestMigrationUpgradeFrom106ToExtSub00009(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "upgrade_106_to_00009.db")
+
+	sub, err := fs.Sub(migrations.SQLite, "sqlite")
+	if err != nil {
+		t.Fatalf("fs.Sub sqlite: %v", err)
+	}
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open 1.0.6 db: %v", err)
+	}
+	prov, err := goose.NewProvider(goose.DialectSQLite3, rawDB, sub, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("new goose provider: %v", err)
+	}
+	if _, err := prov.UpTo(ctx, 5); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("goose up to v5: %v", err)
+	}
+	now := Now()
+	if _, err := rawDB.ExecContext(ctx,
+		`INSERT INTO users (name, enabled, sub_token, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, created_at, updated_at)
+		 VALUES ('legacy-u1', 1, 'tok-legacy', 'uuid-legacy', 'ss', 'at', 'su', 'sp', 'psk', ?, ?)`,
+		now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed legacy user: %v", err)
+	}
+	_ = rawDB.Close()
+
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open upgrade to 00009: %v", err)
+	}
+	var maxVer int64
+	if err := st.DB.QueryRowContext(ctx, `SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&maxVer); err != nil {
+		_ = st.Close()
+		t.Fatalf("query max version: %v", err)
+	}
+	if maxVer != 9 {
+		_ = st.Close()
+		t.Fatalf("expected MAX(version_id)=9, got %d", maxVer)
+	}
+
+	u, err := st.GetUserBySubToken(ctx, "tok-legacy")
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("load legacy user after upgrade: %v", err)
+	}
+	if u.ExtSourcesAllowed != ExtSourcesAllowedInherit || u.ExtMergeEnabled || u.ExtMergePosition != ExtMergePositionAfter {
+		_ = st.Close()
+		t.Fatalf("unexpected default ext columns on legacy user: allowed=%q merge=%v pos=%q",
+			u.ExtSourcesAllowed, u.ExtMergeEnabled, u.ExtMergePosition)
+	}
+
+	src, err := st.CreateUserExtSource(ctx, UserExtSource{
+		UserID: u.ID, Kind: ExtSourceKindManual, Name: "m1", ContentEnc: "enc", Enabled: true, RefreshIntervalMin: 360,
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("create ext source: %v", err)
+	}
+	if err := st.SaveExtSourceFetchSuccess(ctx, src.ID, now, "cache-enc", "etag1", 2, 0); err != nil {
+		_ = st.Close()
+		t.Fatalf("save cache: %v", err)
+	}
+	if err := st.DeleteUser(ctx, u.ID); err != nil {
+		_ = st.Close()
+		t.Fatalf("delete user: %v", err)
+	}
+	var srcCnt, cacheCnt int
+	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ext_sources`).Scan(&srcCnt)
+	_ = st.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ext_cache`).Scan(&cacheCnt)
+	if srcCnt != 0 || cacheCnt != 0 {
+		_ = st.Close()
+		t.Fatalf("expected cascade delete on user deletion, got sources=%d cache=%d", srcCnt, cacheCnt)
+	}
+	_ = st.Close()
+
+	// 二次启动幂等
+	st2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("second Open failed: %v", err)
+	}
+	_ = st2.Close()
 }

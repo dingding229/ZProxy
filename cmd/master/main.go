@@ -26,6 +26,7 @@ import (
 	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/errlog"
+	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -387,6 +388,7 @@ func run(cfgPath string) error {
 	wd.Register("ip_list_refresh", "IP 名单刷新", 1*time.Minute, 5*time.Minute)
 	wd.Register("config_reconcile", "配置自愈", 30*time.Second, 2*time.Minute)
 	wd.Register(cfips.WatchdogJobName, "Cloudflare 回源 IP 更新", 1*time.Hour, 5*time.Minute)
+	wd.Register(extsub.WatchdogJobName, "外部订阅刷新", 1*time.Minute, 5*time.Minute)
 	watchdog.SetDefault(wd)
 	defer watchdog.SetDefault(nil)
 	wd.Start(ctx)

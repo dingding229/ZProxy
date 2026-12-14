@@ -12,6 +12,7 @@ type quanxRenderer func(n Node, tag string) (string, bool)
 
 var quanxRenderers = map[string]quanxRenderer{
 	wire.ProtoSocks5:      renderSocks5QuanX,
+	ProtoHTTP:             renderHTTPQuanX,
 	wire.ProtoSS2022:      renderSS2022QuanX,
 	wire.ProtoShadowsocks: renderShadowsocksQuanX,
 	wire.ProtoVLESS:       renderVLESSQuanX,
