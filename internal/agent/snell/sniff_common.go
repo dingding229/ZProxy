@@ -41,8 +41,8 @@ const (
 	snellSniffUDPIdleTimeout = 60 * time.Second
 	snellSniffUDPBlockedTTL  = 10 * time.Second
 	snellSniffUDPMaxSessions = 4096
-	// snellSniffUDPReplyBufSize 池化 UDP 回包缓冲区大小（8 KiB，兼顾常规/巨帧 UDP 与低内存预算，N07）。
-	snellSniffUDPReplyBufSize = 8192
+	// snellSniffUDPReplyBufSize 池化 UDP 回包缓冲区大小（64 KiB，避免 >8 KiB 正常数据报被截断，并配合 MSG_TRUNC 检查，C04）。
+	snellSniffUDPReplyBufSize = 65536
 
 	tproxyOwnedMarkerFile = "snell_tproxy_owned.json"
 )
@@ -54,12 +54,14 @@ var snellUDPReplyBufPool = sync.Pool{
 	},
 }
 
-// computeSnellUDPMaxSessions 按节点总内存分档计算 UDP 透明会话上限（N07），避免低内存 OpenWrt OOM。
+// computeSnellUDPMaxSessions 按节点总内存分档计算 UDP 透明会话上限（N07/C04），避免低内存 OpenWrt OOM。
 func computeSnellUDPMaxSessions(memTotalBytes uint64) int {
 	const mib = 1024 * 1024
 	switch {
 	case memTotalBytes == 0:
 		return 1024
+	case memTotalBytes <= 128*mib:
+		return 128
 	case memTotalBytes <= 256*mib:
 		return 256
 	case memTotalBytes <= 512*mib:
@@ -393,6 +395,8 @@ type snellSniffDecision struct {
 }
 
 // evalSnellSniffRules 结合 DNS 缓存域名、嗅探域名与嗅探协议评估用户生效的访问控制规则。
+// NT04：与自研内核 internal/core/router/tcp.go (evalTCPAccessRules / M26) 保持完全一致的判定语义：
+// 原始 DNS 域名与嗅探域名分开保留、独立检查；任一身份命中 block 均拦截。
 func evalSnellSniffRules(
 	ar *router.CompiledAccessRules,
 	userID int64,
@@ -402,13 +406,13 @@ func evalSnellSniffRules(
 	sniffedDomain string,
 ) snellSniffDecision {
 	ipStr := origDst.Addr().Unmap().String()
-	dom := sniffedDomain
-	if dom == "" {
-		dom = cachedDomain
+	matchDom := cachedDomain
+	if matchDom == "" && sniffedDomain != "" {
+		matchDom = sniffedDomain
 	}
 	destText := net.JoinHostPort(ipStr, strconv.Itoa(int(origDst.Port())))
-	if dom != "" {
-		destText = net.JoinHostPort(dom, strconv.Itoa(int(origDst.Port())))
+	if matchDom != "" {
+		destText = net.JoinHostPort(matchDom, strconv.Itoa(int(origDst.Port())))
 	}
 	dec := snellSniffDecision{
 		DestText: destText,
@@ -418,9 +422,15 @@ func evalSnellSniffRules(
 	if ar == nil {
 		return dec
 	}
-	rule, hit := ar.Match(userID, dom, ipStr, origDst.Port(), sniffedProto)
-	if !hit && cachedDomain != "" && cachedDomain != dom {
-		rule, hit = ar.Match(userID, cachedDomain, ipStr, origDst.Port(), sniffedProto)
+	rule, hit := ar.Match(userID, matchDom, ipStr, origDst.Port(), sniffedProto)
+	if sniffedDomain != "" && !strings.EqualFold(sniffedDomain, matchDom) && (!hit || rule.Action != wire.AccessRuleActionBlock) {
+		if sRule, sHit := ar.Match(userID, sniffedDomain, ipStr, origDst.Port(), sniffedProto); sHit {
+			if !hit || sRule.Action == wire.AccessRuleActionBlock {
+				rule = sRule
+				hit = true
+				dec.DestText = net.JoinHostPort(sniffedDomain, strconv.Itoa(int(origDst.Port())))
+			}
+		}
 	}
 	if !hit {
 		return dec

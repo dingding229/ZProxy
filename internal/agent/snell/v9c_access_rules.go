@@ -109,7 +109,7 @@ func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessR
 		}
 	}
 
-	nftRules := c.buildAuditNFTRulesWithLocked(c.bindings, apply, targetPorts)
+	nftRules := c.buildAuditNFTRulesWithLocked(c.bindings, c.dnsProxies, apply, targetPorts)
 	c.mu.Unlock()
 
 	// N02：先提交 nft，失败时保留上一份完整可用状态并回滚本次新建的 sniffer
@@ -273,13 +273,14 @@ func dedupSortedStrings(in []string) []string {
 
 func (c *AuditController) buildAuditNFTRulesWithLocked(
 	bindings map[uint32]auditUserBinding,
+	proxies map[uint32]*UserDNSProxy,
 	rawRules wire.AccessRulesApply,
 	portsCfg auditNFTSniffConfig,
 ) []auditNFTRule {
 	out := make([]auditNFTRule, 0, len(bindings))
 	for slot, b := range bindings {
 		fbPort := 0
-		if p := c.dnsProxies[slot]; p != nil {
+		if p := proxies[slot]; p != nil {
 			fbPort = p.FallbackPort()
 		}
 		var v4CIDRs, v6CIDRs, ports []string

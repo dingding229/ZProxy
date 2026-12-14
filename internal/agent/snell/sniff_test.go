@@ -185,8 +185,11 @@ func TestTProxyOwnershipConflictParsers(t *testing.T) {
 
 func TestComputeSnellUDPMaxSessionsMemoryTiers(t *testing.T) {
 	const mib = 1024 * 1024
-	if got := computeSnellUDPMaxSessions(128 * mib); got != 256 {
-		t.Fatalf("128MiB: got %d, want 256", got)
+	if got := computeSnellUDPMaxSessions(128 * mib); got != 128 {
+		t.Fatalf("128MiB: got %d, want 128", got)
+	}
+	if got := computeSnellUDPMaxSessions(256 * mib); got != 256 {
+		t.Fatalf("256MiB: got %d, want 256", got)
 	}
 	if got := computeSnellUDPMaxSessions(512 * mib); got != 512 {
 		t.Fatalf("512MiB: got %d, want 512", got)
@@ -196,6 +199,38 @@ func TestComputeSnellUDPMaxSessionsMemoryTiers(t *testing.T) {
 	}
 	if got := computeSnellUDPMaxSessions(4096 * mib); got != snellSniffUDPMaxSessions {
 		t.Fatalf("4096MiB: got %d, want %d", got, snellSniffUDPMaxSessions)
+	}
+}
+
+// NT04：验证 evalSnellSniffRules 与自研内核 core/router/tcp.go (evalTCPAccessRules / M26) 语义一致：
+// DNS 缓存域名与嗅探域名独立检查，任一命中 block 均拦截（即使另一身份先命中了 log 规则）。
+func TestEvalSnellSniffRulesNT04DualIdentityParity(t *testing.T) {
+	apply := wire.AccessRulesApply{
+		Revision: 1,
+		Rules: []wire.AccessRuleSpec{
+			{ID: 1, Name: "Log DNS", MatchType: wire.AccessRuleMatchDomain, Pattern: "cdn.example.com", Action: wire.AccessRuleActionLog, Priority: 10, AllUsers: true},
+			{ID: 2, Name: "Block SNI", MatchType: wire.AccessRuleMatchDomain, Pattern: "blocked.example.com", Action: wire.AccessRuleActionBlock, Priority: 20, AllUsers: true},
+		},
+	}
+	compiled := router.CompileAccessRules(apply)
+	dst := netip.MustParseAddrPort("198.51.100.8:443")
+
+	// 场景 1：cachedDomain 命中 log，sniffedDomain 命中 block -> 必须拦截（与 core/router/tcp.go 一致）
+	dec1 := evalSnellSniffRules(compiled, 10, dst, "cdn.example.com", wire.SniffTLS, "blocked.example.com")
+	if !dec1.Blocked || dec1.Rule.ID != 2 || dec1.DestText != "blocked.example.com:443" {
+		t.Fatalf("expected block when cached=log and sniffed=block, got %+v", dec1)
+	}
+
+	// 场景 2：cachedDomain 命中 block，sniffedDomain 命中 log -> 必须拦截
+	dec2 := evalSnellSniffRules(compiled, 10, dst, "blocked.example.com", wire.SniffTLS, "cdn.example.com")
+	if !dec2.Blocked || dec2.Rule.ID != 2 {
+		t.Fatalf("expected block when cached=block and sniffed=log, got %+v", dec2)
+	}
+
+	// 场景 3：cachedDomain 为空，仅 sniffedDomain 命中 block -> 必须拦截
+	dec3 := evalSnellSniffRules(compiled, 10, dst, "", wire.SniffTLS, "blocked.example.com")
+	if !dec3.Blocked || dec3.Rule.ID != 2 {
+		t.Fatalf("expected block when cached empty and sniffed=block, got %+v", dec3)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -91,7 +92,15 @@ func ProbeSnellSniffCapabilities(log *slog.Logger) (tcpOK bool, udpOK bool) {
 		return tcpOK, false
 	}
 	routeOut, rErr := exec.CommandContext(ctx, "ip", "-4", "route", "show", "table", strconv.Itoa(snellSniffTProxyTable)).CombinedOutput()
-	if rErr == nil {
+	if rErr != nil {
+		if !isIPTableEmptyErr(string(routeOut)) {
+			if log != nil {
+				log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing",
+					"reason", fmt.Sprintf("ip route show table %d failed: %v (%s)", snellSniffTProxyTable, rErr, strings.TrimSpace(string(routeOut))))
+			}
+			return tcpOK, false
+		}
+	} else {
 		if _, conflict := inspectTProxyRoutesOutput(string(routeOut), false); conflict != "" {
 			if log != nil {
 				log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing", "reason", conflict)
@@ -396,14 +405,35 @@ func tproxyLocalPrefix(isV6 bool) string {
 	return "0.0.0.0/0"
 }
 
-func ensureFamilyTProxyRoute(ctx context.Context, isV6 bool) (tproxyFamilyOwnership, error) {
+func isIPTableEmptyErr(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "fib table does not exist") ||
+		strings.Contains(low, "does not exist") ||
+		strings.Contains(low, "no such file or directory")
+}
+
+func isIPNotFoundErr(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "no such process") ||
+		strings.Contains(low, "no such file or directory") ||
+		strings.Contains(low, "does not exist") ||
+		strings.Contains(low, "not found") ||
+		strings.Contains(low, "enoent")
+}
+
+// ensureFamilyTProxyRoute 按地址族执行三阶段策略路由配置（CS01 / C01 / N03）：
+// - 仅认本实例实际创建或 prevOwned（来自持久化所有权标记）精确记录的资源；
+// - 预存但无标记的匹配规则/路由一律视为冲突，不声明所有权、不覆盖、保守降级；
+// - 读取路由表失败（非表不存在）时保守降级；
+// - route 添加失败时使用独立 context 回滚刚添加的 rule，若回滚失败返回部分所有权供持久化重试。
+func ensureFamilyTProxyRoute(ctx context.Context, isV6 bool, prevOwned tproxyFamilyOwnership) (tproxyFamilyOwnership, error) {
 	fam := ipFamilyFlag(isV6)
 	markSpec := fmt.Sprintf("0x%08x", snellSniffTProxyMark)
 	tblSpec := strconv.Itoa(snellSniffTProxyTable)
 	prefSpec := strconv.Itoa(snellSniffTProxyPriority)
 	prefix := tproxyLocalPrefix(isV6)
 
-	// 1. 检查规则冲突（NS01）
+	// 1. 检查规则冲突（CS01）
 	ruleOut, err := runIPCmdFn(ctx, fam, "rule", "show")
 	if err != nil {
 		return tproxyFamilyOwnership{}, fmt.Errorf("ip %s rule show: %w (%s)", fam, err, strings.TrimSpace(string(ruleOut)))
@@ -412,15 +442,25 @@ func ensureFamilyTProxyRoute(ctx context.Context, isV6 bool) (tproxyFamilyOwners
 	if ruleConflict != "" {
 		return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy rule conflict: %s", fam, ruleConflict)
 	}
+	if ruleExists && !prevOwned.RuleOwned {
+		return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy rule pre-exists without ownership marker; refusing to claim", fam)
+	}
 
-	// 2. 检查路由表冲突（NS01）
+	// 2. 检查路由表冲突（CS01：读取失败非「表不存在」时保守降级）
 	routeOut, rErr := runIPCmdFn(ctx, fam, "route", "show", "table", tblSpec)
 	routeExists := false
-	if rErr == nil {
+	if rErr != nil {
+		if !isIPTableEmptyErr(string(routeOut)) {
+			return tproxyFamilyOwnership{}, fmt.Errorf("ip %s route show table %s: %w (%s)", fam, tblSpec, rErr, strings.TrimSpace(string(routeOut)))
+		}
+	} else {
 		var routeConflict string
 		routeExists, routeConflict = inspectTProxyRoutesOutput(string(routeOut), isV6)
 		if routeConflict != "" {
 			return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy route conflict: %s", fam, routeConflict)
+		}
+		if routeExists && !prevOwned.RouteOwned {
+			return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy route pre-exists without ownership marker; refusing to claim", fam)
 		}
 	}
 
@@ -431,26 +471,37 @@ func ensureFamilyTProxyRoute(ctx context.Context, isV6 bool) (tproxyFamilyOwners
 			return tproxyFamilyOwnership{}, fmt.Errorf("ip %s rule add: %w (%s)", fam, err, strings.TrimSpace(string(out)))
 		}
 		addedRule = true
+		own.RuleOwned = true
+	} else {
+		own.RuleOwned = prevOwned.RuleOwned
 	}
-	own.RuleOwned = true
 
 	if !routeExists {
 		if out, err := runIPCmdFn(ctx, fam, "route", "add", "local", prefix, "dev", "lo", "table", tblSpec); err != nil {
-			// N03：route 失败时回滚刚刚添加的 rule
+			// N03：使用独立未过期 context 回滚刚添加的 rule，并检查回滚错误
 			if addedRule {
-				_, _ = runIPCmdFn(ctx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				rbOut, rbErr := runIPCmdFn(rbCtx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+				rbCancel()
+				if rbErr != nil && !isIPNotFoundErr(string(rbOut)) {
+					return tproxyFamilyOwnership{RuleOwned: true}, fmt.Errorf("ip %s route add: %w (%s); rollback rule del failed: %v (%s)",
+						fam, err, strings.TrimSpace(string(out)), rbErr, strings.TrimSpace(string(rbOut)))
+				}
 			}
 			return tproxyFamilyOwnership{}, fmt.Errorf("ip %s route add: %w (%s)", fam, err, strings.TrimSpace(string(out)))
 		}
+		own.RouteOwned = true
+	} else {
+		own.RouteOwned = prevOwned.RouteOwned
 	}
-	own.RouteOwned = true
 	return own, nil
 }
 
-// cleanupFamilyTProxyRoute 仅删除由本项目拥有的精确规则与精确路由，绝不执行 route flush table（NS01）。
-func cleanupFamilyTProxyRoute(ctx context.Context, isV6 bool, own tproxyFamilyOwnership) {
+// cleanupFamilyTProxyRoute 仅删除由本项目拥有的精确规则与精确路由，绝不执行 route flush table（CS01/C01）。
+// 返回尚未成功清理的剩余所有权与错误，调用方据此保留标记以便后续重试。
+func cleanupFamilyTProxyRoute(ctx context.Context, isV6 bool, own tproxyFamilyOwnership) (tproxyFamilyOwnership, error) {
 	if !own.Any() {
-		return
+		return tproxyFamilyOwnership{}, nil
 	}
 	fam := ipFamilyFlag(isV6)
 	markSpec := fmt.Sprintf("0x%08x", snellSniffTProxyMark)
@@ -458,27 +509,62 @@ func cleanupFamilyTProxyRoute(ctx context.Context, isV6 bool, own tproxyFamilyOw
 	prefSpec := strconv.Itoa(snellSniffTProxyPriority)
 	prefix := tproxyLocalPrefix(isV6)
 
+	rem := own
+	var errs []string
 	if own.RouteOwned {
-		_, _ = runIPCmdFn(ctx, fam, "route", "del", "local", prefix, "dev", "lo", "table", tblSpec)
+		out, err := runIPCmdFn(ctx, fam, "route", "del", "local", prefix, "dev", "lo", "table", tblSpec)
+		if err == nil || isIPNotFoundErr(string(out)) {
+			rem.RouteOwned = false
+		} else {
+			errs = append(errs, fmt.Sprintf("ip %s route del: %v (%s)", fam, err, strings.TrimSpace(string(out))))
+		}
 	}
 	if own.RuleOwned {
-		_, _ = runIPCmdFn(ctx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+		out, err := runIPCmdFn(ctx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+		if err == nil || isIPNotFoundErr(string(out)) {
+			rem.RuleOwned = false
+		} else {
+			errs = append(errs, fmt.Sprintf("ip %s rule del: %v (%s)", fam, err, strings.TrimSpace(string(out))))
+		}
 	}
+	if len(errs) > 0 {
+		return rem, errors.New(strings.Join(errs, "; "))
+	}
+	return rem, nil
 }
 
-func cleanupOwnedTProxyRoutes(ctx context.Context, st tproxyRouteState, dataDir string) {
+// cleanupOwnedTProxyRoutes 精确清理策略路由（C01）：仅当全部清理成功时才删除标记文件；
+// 若部分失败，保留剩余所有权标记供下次重试。
+func cleanupOwnedTProxyRoutes(ctx context.Context, st tproxyRouteState, dataDir string) (tproxyRouteState, error) {
+	var rem tproxyRouteState
+	var errs []string
 	if st.V4.Any() {
-		cleanupFamilyTProxyRoute(ctx, false, st.V4)
+		r4, err4 := cleanupFamilyTProxyRoute(ctx, false, st.V4)
+		rem.V4 = r4
+		if err4 != nil {
+			errs = append(errs, err4.Error())
+		}
 	}
 	if st.V6.Any() {
-		cleanupFamilyTProxyRoute(ctx, true, st.V6)
+		r6, err6 := cleanupFamilyTProxyRoute(ctx, true, st.V6)
+		rem.V6 = r6
+		if err6 != nil {
+			errs = append(errs, err6.Error())
+		}
 	}
-	_ = removeTProxyOwnedMarker(dataDir)
+	if rem.Any() {
+		_ = saveTProxyOwnedMarker(dataDir, rem)
+		return rem, errors.New(strings.Join(errs, "; "))
+	}
+	if err := removeTProxyOwnedMarker(dataDir); err != nil {
+		return rem, err
+	}
+	return rem, nil
 }
 
-// reconcileOrphanedTProxyRoutes 启动/空载对账（NT01）：
+// reconcileOrphanedTProxyRoutes 启动/空载对账（C01/NT01）：
 // 仅当持久化所有权标记文件存在（说明上一代实例曾实际创建过策略路由，例如 kill -9 残留）时，
-// 才精确清理本项目的规则与路由；从未启用过识别的节点绝不执行任何 ip 命令。
+// 才精确清理本项目的规则与路由；若清理失败则保留标记供下次重试。
 func reconcileOrphanedTProxyRoutes(ctx context.Context, dataDir string, log *slog.Logger) {
 	st, ok := loadTProxyOwnedMarker(dataDir)
 	if !ok || !st.Any() {
@@ -488,7 +574,10 @@ func reconcileOrphanedTProxyRoutes(ctx context.Context, dataDir string, log *slo
 		log.Info("reconciling orphaned snell tproxy policy routes from previous generation",
 			"v4_owned", st.V4.Any(), "v6_owned", st.V6.Any())
 	}
-	cleanupOwnedTProxyRoutes(ctx, st, dataDir)
+	if rem, err := cleanupOwnedTProxyRoutes(ctx, st, dataDir); err != nil && log != nil {
+		log.Warn("reconcile orphaned snell tproxy policy routes incomplete; retaining marker for retry",
+			"v4_remaining", rem.V4.Any(), "v6_remaining", rem.V6.Any(), "err", err)
+	}
 }
 
 func listenUDPTProxy(network, addr string, isV6 bool) (*net.UDPConn, error) {
@@ -681,7 +770,7 @@ type snellSniffer struct {
 	dataDir    string
 	ctx        context.Context
 	cancel     context.CancelFunc
-	localAddrs map[netip.Addr]struct{}
+	localAddrs atomic.Pointer[map[netip.Addr]struct{}] // C05：定期原子刷新本机网卡地址集合
 
 	readWG  sync.WaitGroup // TCP accept + UDP read + UDP reap 生产者协程
 	replyWG sync.WaitGroup // UDP 上游回包协程
@@ -728,32 +817,39 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	initAddrs := collectHostLocalAddrs()
 	s := &snellSniffer{
-		ctrl:       ctrl,
-		log:        log.With("component", "snell-sniff"),
-		dataDir:    dataDir,
-		ctx:        ctx,
-		cancel:     cancel,
-		localAddrs: collectHostLocalAddrs(),
-		activeTCP:  make(map[*trackedTCPPair]struct{}),
-		tcpV4Ln:    ln4,
-		tcpV4Port:  tcpV4Port,
-		tcpV6Ln:    ln6,
-		tcpV6Port:  tcpV6Port,
+		ctrl:      ctrl,
+		log:       log.With("component", "snell-sniff"),
+		dataDir:   dataDir,
+		ctx:       ctx,
+		cancel:    cancel,
+		activeTCP: make(map[*trackedTCPPair]struct{}),
+		tcpV4Ln:   ln4,
+		tcpV4Port: tcpV4Port,
+		tcpV6Ln:   ln6,
+		tcpV6Port: tcpV6Port,
 	}
+	s.localAddrs.Store(&initAddrs)
 
 	if enableUDP {
 		var degradeReasons []string
+		// CS01：仅当持久化所有权标记中明确记录过，才允许接管已存在的规则/路由
+		prevOwned, _ := loadTProxyOwnedMarker(dataDir)
+		var partialPersist tproxyRouteState
 
 		// N03：IPv4 三阶段独立初始化（监听 -> rule -> route），任一阶段失败回滚该族
 		if uv4, err4 := listenUDPTProxy("udp4", "127.0.0.1:0", false); err4 != nil {
 			degradeReasons = append(degradeReasons, "ipv4 listen: "+err4.Error())
 		} else {
 			rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
-			own4, rErr := ensureFamilyTProxyRoute(rCtx, false)
+			own4, rErr := ensureFamilyTProxyRoute(rCtx, false, prevOwned.V4)
 			rCancel()
 			if rErr != nil {
 				_ = uv4.Close()
+				if own4.Any() {
+					partialPersist.V4 = own4
+				}
 				degradeReasons = append(degradeReasons, "ipv4 route: "+rErr.Error())
 			} else {
 				s.udpV4 = uv4
@@ -767,10 +863,13 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 			degradeReasons = append(degradeReasons, "ipv6 listen: "+err6.Error())
 		} else {
 			rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
-			own6, rErr := ensureFamilyTProxyRoute(rCtx, true)
+			own6, rErr := ensureFamilyTProxyRoute(rCtx, true, prevOwned.V6)
 			rCancel()
 			if rErr != nil {
 				_ = uv6.Close()
+				if own6.Any() {
+					partialPersist.V6 = own6
+				}
 				degradeReasons = append(degradeReasons, "ipv6 route: "+rErr.Error())
 			} else {
 				s.udpV6 = uv6
@@ -779,12 +878,37 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 			}
 		}
 
+		// C01：初始化后写所有权标记失败必须视为 UDP 初始化失败并回滚新建的路由与监听
 		if s.routeState.Any() {
-			if err := saveTProxyOwnedMarker(dataDir, s.routeState); err != nil {
-				s.log.Warn("save snell tproxy ownership marker failed", "err", err)
+			saveState := s.routeState
+			if partialPersist.V4.Any() && !saveState.V4.Any() {
+				saveState.V4 = partialPersist.V4
 			}
-			maxSess := computeSnellUDPMaxSessions(readMemTotalBytes())
-			s.udpSessions = newSnellUDPSessionTable(maxSess, snellSniffUDPIdleTimeout, s.logUDPSessionComplete)
+			if partialPersist.V6.Any() && !saveState.V6.Any() {
+				saveState.V6 = partialPersist.V6
+			}
+			if err := saveTProxyOwnedMarker(dataDir, saveState); err != nil {
+				degradeReasons = append(degradeReasons, "save ownership marker: "+err.Error())
+				if s.udpV4 != nil {
+					_ = s.udpV4.Close()
+					s.udpV4 = nil
+					s.udpV4Port = 0
+				}
+				if s.udpV6 != nil {
+					_ = s.udpV6.Close()
+					s.udpV6 = nil
+					s.udpV6Port = 0
+				}
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = cleanupOwnedTProxyRoutes(rbCtx, s.routeState, dataDir)
+				rbCancel()
+				s.routeState = tproxyRouteState{}
+			} else {
+				maxSess := computeSnellUDPMaxSessions(readMemTotalBytes())
+				s.udpSessions = newSnellUDPSessionTable(maxSess, snellSniffUDPIdleTimeout, s.logUDPSessionComplete)
+			}
+		} else if partialPersist.Any() {
+			_ = saveTProxyOwnedMarker(dataDir, partialPersist)
 		}
 		if len(degradeReasons) > 0 {
 			s.udpDegradeReason = strings.Join(degradeReasons, "; ")
@@ -795,6 +919,9 @@ func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, lo
 			}
 		}
 	}
+
+	s.readWG.Add(1)
+	go s.refreshLocalAddrsLoop()
 
 	s.readWG.Add(1)
 	go s.acceptTCPLoop(s.tcpV4Ln)
@@ -912,10 +1039,13 @@ func (s *snellSniffer) Close(ctx context.Context, cleanupShared bool) {
 			forceCancel()
 		}
 
-		// 5. 仅非 Detach 且确实拥有路由时精确清理（N01 / NS01）
+		// 5. 仅非 Detach 且确实拥有路由时精确清理（N01 / CS01 / C01）
 		if cleanupShared && s.routeState.Any() {
 			rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			cleanupOwnedTProxyRoutes(rCtx, s.routeState, s.dataDir)
+			if rem, err := cleanupOwnedTProxyRoutes(rCtx, s.routeState, s.dataDir); err != nil {
+				s.log.Warn("snell sniffer route cleanup incomplete; retaining marker for retry",
+					"v4_remaining", rem.V4.Any(), "v6_remaining", rem.V6.Any(), "err", err)
+			}
 			rCancel()
 		}
 	})
@@ -978,7 +1108,8 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 			srcAddr = netip.AddrPortFrom(ip.Unmap(), uint16(ra.Port))
 		}
 	}
-	if !srcAddr.IsValid() || !isLocalOriginAddr(srcAddr.Addr(), s.localAddrs) {
+	localAddrs := s.currentLocalAddrs()
+	if !srcAddr.IsValid() || !isLocalOriginAddr(srcAddr.Addr(), localAddrs) {
 		s.log.Warn("snell sniff tcp rejected non-local origin", "remote", conn.RemoteAddr())
 		return
 	}
@@ -988,7 +1119,7 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 		s.log.Debug("snell sniff tcp getOriginalDst failed", "err", err)
 		return
 	}
-	if isSnellAntiLoopDest(origDst, s.localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
+	if isSnellAntiLoopDest(origDst, localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
 		s.log.Debug("snell sniff tcp anti-loop dropped", "dst", origDst.String())
 		return
 	}
@@ -1122,15 +1253,16 @@ func (s *snellSniffer) readUDPLoop(conn *net.UDPConn) {
 		if n <= 0 {
 			continue
 		}
-		// NS03：仅接受来自本机地址的 TPROXY 重定向报文
-		if !isLocalOriginAddr(srcAddr.Addr(), s.localAddrs) {
+		// NS03 + C05：仅接受来自最新本机地址集合的 TPROXY 重定向报文
+		localAddrs := s.currentLocalAddrs()
+		if !isLocalOriginAddr(srcAddr.Addr(), localAddrs) {
 			continue
 		}
 		origDst, err := parseUDPOrigDstOOB(oob[:oobn])
 		if err != nil {
 			continue
 		}
-		if isSnellAntiLoopDest(origDst, s.localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
+		if isSnellAntiLoopDest(origDst, localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
 			continue
 		}
 		s.handleUDPPacket(srcAddr, origDst, buf[:n])
@@ -1143,69 +1275,94 @@ func (s *snellSniffer) handleUDPPacket(srcAddr, origDst netip.AddrPort, payload 
 	curPolicyGen := s.ctrl.policyGen.Load()
 
 	if sess, ok := s.udpSessions.Get(key, now); ok {
-		if sess.blocked {
+		// C03 / NS04：校验会话（含阻断缓存与放行会话）的 bindingGen；绑定变化或撤销则失效并重新评估
+		staleBinding := false
+		if sess.attributed {
+			curB, exists := s.ctrl.bindingByUID(sess.binding.Slot.UID)
+			if !exists || curB.Gen != sess.bindingGen || curB.UserID != sess.binding.UserID {
+				staleBinding = true
+			}
+		}
+		if staleBinding {
+			s.udpSessions.DeleteIf(key, sess)
+			// fall through to fresh lookup/eval
+		} else if sess.blocked {
+			// C03：策略代次变化时失效阻断缓存，重新评估新规则
+			if sess.attributed && sess.policyGen.Load() != curPolicyGen {
+				s.udpSessions.DeleteIf(key, sess)
+				// fall through to fresh eval
+			} else {
+				return
+			}
+		} else {
+			// C03 / NS04：放行会话在策略更新后重新评估；不再命中规则时清空旧 ruleID/action
+			if sess.attributed && sess.policyGen.Load() != curPolicyGen {
+				cachedDomain := s.ctrl.dnsCache.Lookup(sess.binding.Slot.Slot, origDst.Addr().Unmap().String())
+				ar := s.ctrl.accessRules.Load()
+				proto, domain := router.SniffUDPPayload(payload)
+				if proto == "" {
+					proto = sess.proto
+				}
+				dec := evalSnellSniffRules(ar, sess.binding.UserID, origDst, cachedDomain, proto, domain)
+				if dec.Blocked {
+					s.udpSessions.DeleteIf(key, sess)
+					blockedSess := &snellUDPSession{
+						key:        key,
+						blocked:    true,
+						blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
+						binding:    sess.binding,
+						bindingGen: sess.bindingGen,
+						attributed: true,
+					}
+					blockedSess.policyGen.Store(curPolicyGen)
+					_, _ = s.udpSessions.Put(key, blockedSess, now)
+					s.ctrl.emitHit(wire.AccessRuleHit{
+						RuleID:      dec.Rule.ID,
+						RuleName:    dec.Rule.Name,
+						UserID:      sess.binding.UserID,
+						Inbound:     sess.binding.Tag,
+						Destination: dec.DestText,
+						DestIP:      dec.DestIP,
+						Action:      dec.Rule.Action,
+						Time:        now.Unix(),
+					})
+					s.logAccessRecord(accesslog.Record{
+						Time:        now.Format(time.RFC3339),
+						Inbound:     sess.binding.Tag,
+						UserID:      sess.binding.UserID,
+						Destination: dec.DestText,
+						DestIP:      dec.DestIP,
+						Network:     "udp",
+						RuleID:      dec.Rule.ID,
+						Action:      wire.AccessRuleActionBlock,
+						Protocol:    dec.Protocol,
+					})
+					return
+				}
+				sess.policyGen.Store(curPolicyGen)
+				if dec.Hit {
+					sess.ruleID.Store(dec.Rule.ID)
+					sess.ruleAction.Store(dec.Rule.Action)
+				} else {
+					sess.ruleID.Store(0)
+					sess.ruleAction.Store("")
+				}
+			}
+			if sess.upstream != nil {
+				n, err := sess.upstream.Write(payload)
+				if err != nil {
+					// N06：上游写入出现终止性错误时条件删除失效会话，下个包可立即重建
+					if !isTransientUDPErr(err) {
+						s.udpSessions.DeleteIf(key, sess)
+					}
+					return
+				}
+				if n > 0 {
+					sess.upBytes.Add(uint64(n))
+				}
+			}
 			return
 		}
-		// NS04：规则更新后，存量会话下一个包重新评估
-		if sess.attributed && sess.policyGen.Load() != curPolicyGen {
-			cachedDomain := s.ctrl.dnsCache.Lookup(sess.binding.Slot.Slot, origDst.Addr().Unmap().String())
-			ar := s.ctrl.accessRules.Load()
-			proto, domain := router.SniffUDPPayload(payload)
-			if proto == "" {
-				proto = sess.proto
-			}
-			dec := evalSnellSniffRules(ar, sess.binding.UserID, origDst, cachedDomain, proto, domain)
-			if dec.Blocked {
-				s.udpSessions.DeleteIf(key, sess)
-				blockedSess := &snellUDPSession{
-					key:        key,
-					blocked:    true,
-					blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
-				}
-				_, _ = s.udpSessions.Put(key, blockedSess, now)
-				s.ctrl.emitHit(wire.AccessRuleHit{
-					RuleID:      dec.Rule.ID,
-					RuleName:    dec.Rule.Name,
-					UserID:      sess.binding.UserID,
-					Inbound:     sess.binding.Tag,
-					Destination: dec.DestText,
-					DestIP:      dec.DestIP,
-					Action:      dec.Rule.Action,
-					Time:        now.Unix(),
-				})
-				s.logAccessRecord(accesslog.Record{
-					Time:        now.Format(time.RFC3339),
-					Inbound:     sess.binding.Tag,
-					UserID:      sess.binding.UserID,
-					Destination: dec.DestText,
-					DestIP:      dec.DestIP,
-					Network:     "udp",
-					RuleID:      dec.Rule.ID,
-					Action:      wire.AccessRuleActionBlock,
-					Protocol:    dec.Protocol,
-				})
-				return
-			}
-			sess.policyGen.Store(curPolicyGen)
-			if dec.Hit {
-				sess.ruleID.Store(dec.Rule.ID)
-				sess.ruleAction.Store(dec.Rule.Action)
-			}
-		}
-		if sess.upstream != nil {
-			n, err := sess.upstream.Write(payload)
-			if err != nil {
-				// N06：上游写入出现终止性错误时条件删除失效会话，下个包可立即重建
-				if !isTransientUDPErr(err) {
-					s.udpSessions.DeleteIf(key, sess)
-				}
-				return
-			}
-			if n > 0 {
-				sess.upBytes.Add(uint64(n))
-			}
-		}
-		return
 	}
 
 	// NS02：唯一可验证的用户归属；无法确认时安全放行但不记归属
@@ -1235,7 +1392,11 @@ func (s *snellSniffer) handleUDPPacket(srcAddr, origDst netip.AddrPort, payload 
 				key:        key,
 				blocked:    true,
 				blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
+				binding:    binding,
+				bindingGen: binding.Gen,
+				attributed: true,
 			}
+			blockedSess.policyGen.Store(curPolicyGen)
 			_, _ = s.udpSessions.Put(key, blockedSess, now)
 			s.logAccessRecord(accesslog.Record{
 				Time:        now.Format(time.RFC3339),
@@ -1308,13 +1469,13 @@ func (s *snellSniffer) handleUDPPacket(srcAddr, origDst netip.AddrPort, payload 
 
 func (s *snellSniffer) pumpUDPReply(sess *snellUDPSession) {
 	defer s.replyWG.Done()
-	// N07：池化 8 KiB 回包缓冲区，减少低内存节点常驻内存与 GC 压力
+	// C04：池化 64 KiB 回包缓冲 + ReadMsgUDPAddrPort 检查 MSG_TRUNC，杜绝 >8 KiB 正常数据报被静默截断
 	bufPtr := snellUDPReplyBufPool.Get().(*[]byte)
 	buf := *bufPtr
 	defer snellUDPReplyBufPool.Put(bufPtr)
 
 	for {
-		n, err := sess.upstream.Read(buf)
+		n, _, flags, _, err := sess.upstream.ReadMsgUDPAddrPort(buf, nil)
 		if err != nil {
 			if isTransientUDPErr(err) && s.ctx.Err() == nil {
 				continue
@@ -1322,6 +1483,15 @@ func (s *snellSniffer) pumpUDPReply(sess *snellUDPSession) {
 			// N06：终止性读取错误时按会话实例条件删除，避免后续包继续命中无回包协程的僵尸会话
 			s.udpSessions.DeleteIf(sess.key, sess)
 			return
+		}
+		if flags&syscall.MSG_TRUNC != 0 {
+			if s.ctrl != nil {
+				s.ctrl.udpTruncatedCount.Add(1)
+			}
+			if s.log != nil {
+				s.log.Warn("snell sniff udp reply truncated; dropping packet", "dst", sess.key.Dst.String(), "read_bytes", n)
+			}
+			continue
 		}
 		if n <= 0 {
 			continue
@@ -1332,6 +1502,30 @@ func (s *snellSniffer) pumpUDPReply(sess *snellUDPSession) {
 			if !isTransientUDPErr(werr) {
 				s.udpSessions.DeleteIf(sess.key, sess)
 				return
+			}
+		}
+	}
+}
+
+func (s *snellSniffer) currentLocalAddrs() map[netip.Addr]struct{} {
+	if ptr := s.localAddrs.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// refreshLocalAddrsLoop 定期原子刷新本机网卡地址集合（C05），采集失败/为空时保留上次快照。
+func (s *snellSniffer) refreshLocalAddrsLoop() {
+	defer s.readWG.Done()
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			if fresh := collectHostLocalAddrs(); len(fresh) > 0 {
+				s.localAddrs.Store(&fresh)
 			}
 		}
 	}

@@ -224,12 +224,23 @@ do_uninstall() {
         nft delete table inet zproxy_audit 2>/dev/null || true
     fi
 
-    # 精确清理 ZProxy Snell UDP TPROXY 策略路由（固定 priority 15850 + fwmark 0x5a500002 + table 158，绝不 flush 整表）
-    if command -v ip >/dev/null 2>&1; then
-        ip -4 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true
-        ip -4 route del local 0.0.0.0/0 dev lo table 158 2>/dev/null || true
-        ip -6 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true
-        ip -6 route del local ::/0 dev lo table 158 2>/dev/null || true
+    # CS01：先读取所有权标记文件，仅清理标记中明确记录由 ZProxy 创建的 Snell UDP TPROXY 策略路由
+    TPROXY_MARKER="${DATA_DIR}/snell_tproxy_owned.json"
+    if [ -f "$TPROXY_MARKER" ] && command -v ip >/dev/null 2>&1; then
+        M_CONTENT="$(tr -d ' \t\r\n' < "$TPROXY_MARKER" 2>/dev/null || true)"
+        case "$M_CONTENT" in
+            *'"v4":{"rule_owned":true'*|*'"v4":{"route_owned":true'*)
+                case "$M_CONTENT" in *'"v4":{'*'"route_owned":true'*) ip -4 route del local 0.0.0.0/0 dev lo table 158 2>/dev/null || true ;; esac
+                case "$M_CONTENT" in *'"v4":{'*'"rule_owned":true'*) ip -4 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true ;; esac
+                ;;
+        esac
+        case "$M_CONTENT" in
+            *'"v6":{"rule_owned":true'*|*'"v6":{"route_owned":true'*)
+                case "$M_CONTENT" in *'"v6":{'*'"route_owned":true'*) ip -6 route del local ::/0 dev lo table 158 2>/dev/null || true ;; esac
+                case "$M_CONTENT" in *'"v6":{'*'"rule_owned":true'*) ip -6 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true ;; esac
+                ;;
+        esac
+        rm -f "$TPROXY_MARKER" 2>/dev/null || true
     fi
 
     rm -f "$BIN_PATH" "${BIN_PATH}.prev" "${BIN_PATH}.prev.pre-upgrade"
