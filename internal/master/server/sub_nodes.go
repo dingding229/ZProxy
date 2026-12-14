@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/subscription"
 )
 
 func (s *Server) registerSubNodeRoutes(mux *http.ServeMux) {
@@ -63,7 +65,19 @@ func (s *Server) handleListSubNodes(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleListSubNodes", err)
 		return
 	}
+	s.populateSubNodeNames(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"sub_nodes": items})
+}
+
+func (s *Server) populateSubNodeNames(ctx context.Context, items []store.SubNode) {
+	if len(items) == 0 {
+		return
+	}
+	directTmpl, _ := s.store.GetSetting(ctx, subscription.SettingNameTemplateDirect)
+	relayTmpl, _ := s.store.GetSetting(ctx, subscription.SettingNameTemplateRelay)
+	for i := range items {
+		items[i].DefaultName, items[i].DisplayName = subscription.RenderSubNodeNames(items[i], directTmpl, relayTmpl)
+	}
 }
 
 func (s *Server) handleUpdateSubNode(w http.ResponseWriter, r *http.Request) {
@@ -74,35 +88,53 @@ func (s *Server) handleUpdateSubNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Visible *bool `json:"visible"`
-		Sort    *int  `json:"sort"`
+		Visible *bool   `json:"visible"`
+		Sort    *int    `json:"sort"`
+		Name    *string `json:"name"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if req.Visible == nil && req.Sort == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "visible or sort is required")
+	if req.Visible == nil && req.Sort == nil && req.Name == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "visible, sort, or name is required")
 		return
 	}
+	if req.Name != nil {
+		validated, err := store.ValidateSubNodeName(*req.Name)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", strings.TrimPrefix(err.Error(), store.ErrInvalidSubNodeName.Error()+": "))
+			return
+		}
+		req.Name = &validated
+	}
 
-	updated, err := s.store.UpdateSubNode(r.Context(), id, req.Visible, req.Sort)
+	updated, err := s.store.UpdateSubNode(r.Context(), id, req.Visible, req.Sort, req.Name)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "sub_node not found")
 			return
 		}
+		if errors.Is(err, store.ErrInvalidSubNodeName) {
+			writeError(w, http.StatusBadRequest, "bad_request", strings.TrimPrefix(err.Error(), store.ErrInvalidSubNodeName.Error()+": "))
+			return
+		}
 		s.serverError(w, r, "handleUpdateSubNode", err)
 		return
 	}
+	items := []store.SubNode{updated}
+	s.populateSubNodeNames(r.Context(), items)
+	updated = items[0]
 
-	s.audit(r.Context(), admin.Username, "sub_node.update", strconv.FormatInt(id, 10), map[string]any{
+	auditDetail := map[string]any{
 		"sub_node_id": id,
 		"kind":        updated.Kind,
 		"inbound_id":  updated.InboundID,
 		"visible":     updated.Visible,
 		"sort":        updated.Sort,
-	}, clientIPString(r))
+		"name":        updated.Name,
+	}
+	s.audit(r.Context(), admin.Username, "sub_node.update", strconv.FormatInt(id, 10), auditDetail, clientIPString(r))
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -195,5 +227,6 @@ func (s *Server) handleListUserSubNodes(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
+	s.populateSubNodeNames(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"sub_nodes": items})
 }

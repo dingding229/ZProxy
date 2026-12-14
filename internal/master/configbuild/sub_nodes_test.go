@@ -71,7 +71,7 @@ func TestBuildForNodeSubNodeConsistency(t *testing.T) {
 
 	// 套餐只勾中转节点，且直连节点全局隐藏 -> 落地 Agent 必须有 u1，没有 u2
 	hide := false
-	if _, err := st.UpdateSubNode(ctx, directSN.ID, &hide, nil); err != nil {
+	if _, err := st.UpdateSubNode(ctx, directSN.ID, &hide, nil, nil); err != nil {
 		t.Fatalf("hide direct: %v", err)
 	}
 	p, err := st.CreatePlan(ctx, store.Plan{Name: "RelayOnly", PeriodKind: store.PeriodNone, CountMode: store.CountModeBoth, Multiplier: 1, SubNodeIDs: []int64{relaySN.ID}})

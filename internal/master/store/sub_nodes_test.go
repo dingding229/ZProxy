@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,7 +175,7 @@ func TestSubNodesLifecycleAndAuthorization(t *testing.T) {
 
 	// 隐藏直连节点：订阅中不再出现直连，但落地 Agent 仍保留凭据（因为有 relay）
 	hide := false
-	if _, err := st.UpdateSubNode(ctx, directSN.ID, &hide, nil); err != nil {
+	if _, err := st.UpdateSubNode(ctx, directSN.ID, &hide, nil, nil); err != nil {
 		t.Fatalf("hide direct: %v", err)
 	}
 	vis, err = st.ListVisibleSubNodesForUser(ctx, u1.ID)
@@ -372,10 +374,82 @@ func TestSubNodesConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			vis := idx%2 == 0
 			sortVal := idx * 10
-			_, _ = st.UpdateSubNode(ctx, snID, &vis, &sortVal)
+			_, _ = st.UpdateSubNode(ctx, snID, &vis, &sortVal, nil)
 			_, _ = st.ListSubNodes(ctx, SubNodeFilter{})
 			_ = st.ReorderSubNodes(ctx, []SubNodeSortItem{{ID: snID, Sort: sortVal}})
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestSubNodeCustomName(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStoreForSubNodes(t)
+	n, err := st.CreateNode(ctx, "BageVM SG", "1.1.1.1", "h")
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	inb, err := st.CreateInbound(ctx, Inbound{
+		NodeID: n.ID, Tag: "s5-sg", Name: "SG S5", Protocol: wire.ProtoSocks5,
+		Listen: "::", Port: 18082, SettingsJSON: `{}`, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create inbound: %v", err)
+	}
+	sns, err := st.ListSubNodes(ctx, SubNodeFilter{InboundID: inb.ID})
+	if err != nil || len(sns) != 1 {
+		t.Fatalf("list sub_nodes: %v, len=%d", err, len(sns))
+	}
+	snID := sns[0].ID
+	if sns[0].Name != "" {
+		t.Fatalf("expected empty initial name, got %q", sns[0].Name)
+	}
+
+	// 改名（自动去除首尾空白）
+	custom := "  狮城专线 {protocol}  "
+	updated, err := st.UpdateSubNode(ctx, snID, nil, nil, &custom)
+	if err != nil {
+		t.Fatalf("update name: %v", err)
+	}
+	if updated.Name != "狮城专线 {protocol}" {
+		t.Fatalf("expected trimmed name, got %q", updated.Name)
+	}
+
+	// 只改 visible 不应清空自定义名
+	hide := false
+	updated, err = st.UpdateSubNode(ctx, snID, &hide, nil, nil)
+	if err != nil {
+		t.Fatalf("update visible: %v", err)
+	}
+	if updated.Name != "狮城专线 {protocol}" || updated.Visible {
+		t.Fatalf("expected name preserved and visible=false, got %+v", updated)
+	}
+
+	// 64 个 Unicode 字符允许，65 个拒绝
+	exact64 := strings.Repeat("中", MaxSubNodeNameLen)
+	if _, err := st.UpdateSubNode(ctx, snID, nil, nil, &exact64); err != nil {
+		t.Fatalf("expected 64-rune name allowed, got %v", err)
+	}
+	tooLong := strings.Repeat("中", MaxSubNodeNameLen+1)
+	if _, err := st.UpdateSubNode(ctx, snID, nil, nil, &tooLong); !errors.Is(err, ErrInvalidSubNodeName) {
+		t.Fatalf("expected ErrInvalidSubNodeName for 65 runes, got %v", err)
+	}
+
+	// 换行与控制字符拒绝
+	for _, bad := range []string{"line1\nline2", "line1\rline2", "null\x00byte", "ctrl\x1fchar", "del\x7fchar", "tab\tchar"} {
+		b := bad
+		if _, err := st.UpdateSubNode(ctx, snID, nil, nil, &b); !errors.Is(err, ErrInvalidSubNodeName) {
+			t.Fatalf("expected ErrInvalidSubNodeName for %q, got %v", bad, err)
+		}
+	}
+
+	// 空字符串 / 纯空白恢复默认
+	blank := "   "
+	updated, err = st.UpdateSubNode(ctx, snID, nil, nil, &blank)
+	if err != nil {
+		t.Fatalf("reset name: %v", err)
+	}
+	if updated.Name != "" {
+		t.Fatalf("expected empty name after reset, got %q", updated.Name)
+	}
 }

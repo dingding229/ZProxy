@@ -2260,6 +2260,7 @@ async function main() {
       await runInteractionUIPolish1(authCtx),
       await runInteractionUB1UserBatch(authCtx),
       await runInteractionSubNodesAndPlans(authCtx),
+      await runInteractionSubNodeCustomName(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -4090,6 +4091,145 @@ async function runInteractionDiscardConfirmFix(context) {
     await page.evaluate(() => {
       document.documentElement.classList.remove('dark')
     }).catch(() => {})
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionSubNodeCustomName(context) {
+  const name = 'SUBNAME 订阅节点行内改名与恢复默认（含订阅输出验证与截图）'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  let targetSnId = 0
+  let origName = ''
+
+  try {
+    await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 查出种子用户的 sub_token 及一个归属于其 active 套餐的可见订阅节点
+    const info = await page.evaluate(async (userId) => {
+      const [uRes, usnRes] = await Promise.all([
+        fetch(`/api/users/${userId}`),
+        fetch(`/api/users/${userId}/sub-nodes`),
+      ])
+      if (!uRes.ok || !usnRes.ok) return null
+      const u = await uRes.json()
+      const usn = await usnRes.json()
+      const hit = (usn.sub_nodes || []).find((x) => x.visible)
+      if (!hit || !u.sub_token) return null
+      return {
+        subToken: u.sub_token,
+        snId: hit.id,
+        origName: hit.name || '',
+        defaultName: hit.default_name || '',
+      }
+    }, SEED_IDS.user_id || 1)
+
+    if (!info) {
+      throw new Error('未找到可用于验证改名的可见用户订阅节点')
+    }
+    targetSnId = info.snId
+    origName = info.origName
+
+    // 点击该节点名称按钮进入行内编辑
+    const nameBtn = page.locator(`button[data-subnode-name-btn]`, {
+      hasText: info.defaultName,
+    }).first()
+    await nameBtn.waitFor({ state: 'visible', timeout: 8000 })
+    await nameBtn.click()
+
+    const editInput = page.locator(`input[aria-label="编辑订阅节点 ${targetSnId} 名称"]`)
+    await editInput.waitFor({ state: 'visible', timeout: 5000 })
+    const placeholder = await editInput.getAttribute('placeholder')
+    if (info.defaultName && placeholder !== info.defaultName) {
+      issues.push(`输入框占位符应为 default_name(${info.defaultName})，实际为 ${placeholder}`)
+    }
+
+    // 亮色截图 1：行内编辑状态
+    await editInput.fill('自定义专线-{protocol}')
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'subname-inline-edit-light.png'), fullPage: false })
+
+    // Enter 保存并确认显示渲染后的名称（不含原始 {protocol}）、「已自定义」与「恢复默认」
+    await editInput.press('Enter')
+    await editInput.waitFor({ state: 'hidden', timeout: 8000 })
+    await page.getByText('已自定义', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
+    const resetBtn = page.getByRole('button', { name: '恢复默认' }).first()
+    await resetBtn.waitFor({ state: 'visible', timeout: 5000 })
+
+    // 校验列表展示的是渲染后的名称而非原始 {protocol}，且 title 悬停提示包含原始模板
+    const renderedBtn = page.locator('button[data-subnode-name-btn]', { hasText: '自定义专线-' }).first()
+    await renderedBtn.waitFor({ state: 'visible', timeout: 5000 })
+    const renderedText = (await renderedBtn.innerText()).trim()
+    if (renderedText.includes('{protocol}')) {
+      issues.push(`已自定义节点列表应展示渲染后的名称，实际仍显示原始占位符：${renderedText}`)
+    }
+    const renderedTitle = (await renderedBtn.getAttribute('title')) || ''
+    if (!renderedTitle.includes('自定义专线-{protocol}')) {
+      issues.push(`含占位符的自定义节点 title 应提示原始模板，实际为 ${JSON.stringify(renderedTitle)}`)
+    }
+
+    // 等待 sonner 400ms 入场动画完成，校验保存成功 toast 位于顶栏下方，不遮挡顶栏
+    await page.waitForTimeout(450)
+    const toastCheck = await page.evaluate(() => {
+      const header = document.querySelector('header')
+      const toastEl = document.querySelector('[data-sonner-toast]')
+      if (!header || !toastEl) return { ok: true, missing: true }
+      const hr = header.getBoundingClientRect()
+      const tr = toastEl.getBoundingClientRect()
+      return { ok: tr.top >= hr.bottom - 1, headerBottom: hr.bottom, toastTop: tr.top }
+    })
+    if (!toastCheck.ok) {
+      issues.push(`toast(top=${toastCheck.toastTop}) 遮挡了顶栏(bottom=${toastCheck.headerBottom})`)
+    }
+
+    // 亮色截图 2：已自定义状态（含位于顶栏下方的保存成功 toast）
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'subname-customized-light.png'), fullPage: false })
+
+    // 验证真实订阅输出包含新自定义名（占位符已渲染）
+    const subRenamed = await page.evaluate(async (tok) => {
+      const r = await fetch(`/sub/${tok}?target=clash`)
+      return r.ok ? r.text() : ''
+    }, info.subToken)
+    if (!subRenamed.includes('自定义专线-')) {
+      issues.push('改名后 Clash 订阅输出未包含「自定义专线-」')
+    }
+
+    // 点击「恢复默认」后确认「已自定义」消失且订阅恢复为模板名
+    await resetBtn.click()
+    await page.getByText('已自定义', { exact: true }).waitFor({ state: 'hidden', timeout: 8000 })
+    const subReset = await page.evaluate(async (tok) => {
+      const r = await fetch(`/sub/${tok}?target=clash`)
+      return r.ok ? r.text() : ''
+    }, info.subToken)
+    if (subReset.includes('自定义专线-')) {
+      issues.push('恢复默认后 Clash 订阅输出仍残留旧自定义名')
+    }
+    if (info.defaultName && !subReset.includes(info.defaultName)) {
+      issues.push(`恢复默认后 Clash 订阅输出未恢复为默认模板名 ${info.defaultName}`)
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    if (targetSnId > 0) {
+      await page
+        .evaluate(
+          async ({ id, nameVal }) => {
+            await fetch(`/api/sub-nodes/${id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+              body: JSON.stringify({ name: nameVal }),
+            }).catch(() => {})
+          },
+          { id: targetSnId, nameVal: origName },
+        )
+        .catch(() => {})
+    }
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

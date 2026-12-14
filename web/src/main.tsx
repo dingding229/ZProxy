@@ -31,7 +31,15 @@ const queryClient = new QueryClient({
 
 function AppToaster() {
   const { resolved } = useTheme()
-  return <Toaster theme={resolved} position="top-right" richColors />
+  return (
+    <Toaster
+      theme={resolved}
+      position="top-right"
+      offset={{ top: 60, right: 16 }}
+      mobileOffset={{ top: 60, right: 12, left: 12 }}
+      richColors
+    />
+  )
 }
 
 createRoot(document.getElementById('root')!).render(

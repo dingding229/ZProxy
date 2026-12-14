@@ -244,7 +244,7 @@ func ExpandNodes(in ExpandInput) []Node {
 			if okDirect {
 				direct := base
 				direct.Entry = EntryDirect
-				direct.Name = renderNodeName(directTmpl, direct)
+				direct.Name = renderSubNodeName(sn.Name, directTmpl, direct)
 				ranked = append(ranked, rankedNode{node: direct, subNodeSort: sn.Sort, subNodeID: sn.ID})
 			}
 		}
@@ -292,7 +292,7 @@ func ExpandNodes(in ExpandInput) []Node {
 						relay.Combo = ComboHysteria2
 					}
 				}
-				relay.Name = renderNodeName(relayTmpl, relay)
+				relay.Name = renderSubNodeName(sn.Name, relayTmpl, relay)
 				ranked = append(ranked, rankedNode{node: relay, forwardID: re.ForwardID, subNodeSort: sn.Sort, subNodeID: sn.ID})
 			}
 		}
@@ -393,6 +393,76 @@ func collapseSpaces(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func renderSubNodeName(customName, fallbackTmpl string, n Node) string {
+	if custom := strings.TrimSpace(customName); custom != "" {
+		if rendered := renderNodeName(custom, n); rendered != "" {
+			return rendered
+		}
+	}
+	return renderNodeName(fallbackTmpl, n)
+}
+
+// RenderSubNodeNames 按当前全局模板渲染单个 SubNode 的默认名称（defaultName）与最终展示名称（displayName）。
+// displayName 优先使用自定义名（支持相同占位符），渲染结果与订阅输出保持一致。
+func RenderSubNodeNames(sn store.SubNode, directTmpl, relayTmpl string) (defaultName, displayName string) {
+	dTmpl := strings.TrimSpace(directTmpl)
+	if dTmpl == "" {
+		dTmpl = DefaultNameTemplateDirect
+	}
+	rTmpl := strings.TrimSpace(relayTmpl)
+	if rTmpl == "" {
+		rTmpl = DefaultNameTemplateRelay
+	}
+
+	protoLabel := ProtocolDisplayName(sn.InboundProtocol, sn.InboundSettings)
+	inboundName := strings.TrimSpace(sn.InboundName)
+	if inboundName == "" {
+		if sn.LandingNodeName != "" && protoLabel != "" {
+			inboundName = sn.LandingNodeName + " | " + protoLabel
+		} else if sn.InboundTag != "" {
+			inboundName = sn.InboundTag
+		}
+	}
+
+	n := Node{
+		Entry:       EntryDirect,
+		LandingNode: sn.LandingNodeName,
+		LandingFlag: ipgeo.CountryFlagEmoji(sn.LandingNodeCountryCode),
+		EntryNode:   sn.LandingNodeName,
+		NodeID:      sn.LandingNodeID,
+		InboundID:   sn.InboundID,
+		InboundTag:  sn.InboundTag,
+		InboundName: inboundName,
+		Protocol:    sn.InboundProtocol,
+		ProtoLabel:  protoLabel,
+		Port:        sn.InboundPort,
+	}
+	if sn.UserPort > 0 {
+		n.Port = sn.UserPort
+	}
+	tmpl := dTmpl
+	if sn.Kind == store.SubNodeKindRelay {
+		n.Entry = EntryRelay
+		n.RelayNode = sn.RelayNodeName
+		n.EntryNode = sn.RelayNodeName
+		if sn.MappedPort > 0 {
+			n.Port = sn.MappedPort
+		} else if sn.ForwardPort > 0 {
+			n.Port = sn.ForwardPort
+		}
+		tmpl = rTmpl
+	}
+	defaultName = renderNodeName(tmpl, n)
+	displayName = renderSubNodeName(sn.Name, tmpl, n)
+	return defaultName, displayName
+}
+
+// RenderSubNodeDefaultName 按当前全局模板渲染单个 SubNode 的默认展示名称（供管理界面显示与占位）。
+func RenderSubNodeDefaultName(sn store.SubNode, directTmpl, relayTmpl string) string {
+	defaultName, _ := RenderSubNodeNames(sn, directTmpl, relayTmpl)
+	return defaultName
 }
 
 func renderNodeName(tmpl string, n Node) string {

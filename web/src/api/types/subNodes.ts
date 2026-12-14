@@ -8,6 +8,9 @@ const rawSubNodeSchema = z.object({
   kind: subNodeKindSchema,
   inbound_id: z.number().int(),
   forward_id: z.number().int().nullish(),
+  name: z.string().optional().default(''),
+  default_name: z.string().optional().default(''),
+  display_name: z.string().optional().default(''),
   visible: z.boolean().default(true),
   sort: z.number().int().default(0),
   created_at: z.number().int().default(0),
@@ -48,6 +51,9 @@ export const subNodeSchema = rawSubNodeSchema.transform((v) => ({
   kind: v.kind,
   inbound_id: v.inbound_id,
   forward_id: v.forward_id,
+  name: v.name,
+  default_name: v.default_name,
+  display_name: v.display_name,
   visible: v.visible,
   sort: v.sort,
   created_at: v.created_at,
@@ -93,6 +99,7 @@ export interface ListSubNodesParams {
 export interface UpdateSubNodeInput {
   visible?: boolean
   sort?: number
+  name?: string
 }
 
 export interface SubNodeSortItem {

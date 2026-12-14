@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   ArrowDown,
@@ -7,8 +7,11 @@ import {
   EyeOff,
   GripVertical,
   ListTree,
+  Pencil,
+  RotateCcw,
   Search,
   Server,
+  X,
 } from 'lucide-react'
 import {
   useBatchSubNodesVisible,
@@ -66,6 +69,10 @@ export function SubNodesPage() {
   const [keyword, setKeyword] = useState('')
   const [dragId, setDragId] = useState<number | null>(null)
   const [dragOverId, setDragOverId] = useState<number | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editingValue, setEditingValue] = useState('')
+  const [savingNameId, setSavingNameId] = useState<number | null>(null)
+  const cancelEditRef = useRef(false)
 
   const planNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -85,6 +92,9 @@ export function SubNodesPage() {
       if (visibleFilter === 'hidden' && sn.visible) return false
       if (kw) {
         const hay = [
+          sn.name,
+          sn.default_name,
+          sn.display_name,
           sn.node_name,
           sn.inbound_name,
           sn.inbound_tag,
@@ -133,6 +143,58 @@ export function SubNodesPage() {
       toast.success(visible ? '已设为在订阅中显示' : '已隐藏（所有用户订阅均不再输出此节点）')
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '更新显示状态失败')
+    }
+  }
+
+  const startEditName = (sn: SubNode) => {
+    cancelEditRef.current = false
+    setEditingId(sn.id)
+    setEditingValue(sn.name)
+  }
+
+  const cancelEditName = () => {
+    cancelEditRef.current = true
+    setEditingId(null)
+    setEditingValue('')
+  }
+
+  const commitEditName = async (sn: SubNode) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false
+      return
+    }
+    if (savingNameId === sn.id || editingId !== sn.id) return
+    const trimmed = editingValue.trim()
+    if (trimmed === sn.name) {
+      setEditingId(null)
+      return
+    }
+    setSavingNameId(sn.id)
+    try {
+      await updateMut.mutateAsync({ id: sn.id, name: trimmed })
+      setEditingId(null)
+      toast.success(trimmed ? '订阅节点名称已更新' : '已恢复默认名称')
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '保存名称失败')
+    } finally {
+      setSavingNameId(null)
+    }
+  }
+
+  const handleResetName = async (sn: SubNode) => {
+    if (savingNameId === sn.id) return
+    setSavingNameId(sn.id)
+    try {
+      await updateMut.mutateAsync({ id: sn.id, name: '' })
+      if (editingId === sn.id) {
+        setEditingId(null)
+        setEditingValue('')
+      }
+      toast.success('已恢复默认名称')
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '恢复默认名称失败')
+    } finally {
+      setSavingNameId(null)
     }
   }
 
@@ -193,7 +255,12 @@ export function SubNodesPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">订阅节点</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            每个入站的直连入口与每条中转转发各为一个订阅节点；支持全局隐藏、排序与按套餐分配。
+            每个入站的直连入口与每条中转转发各为一个订阅节点；支持点击名称自定义（可使用与命名模板相同的占位符，如{' '}
+            <code className="rounded bg-muted px-1 py-0.5 text-[11.5px]">{'{flag}'}</code>、
+            <code className="rounded bg-muted px-1 py-0.5 text-[11.5px]">{'{entry}'}</code>、
+            <code className="rounded bg-muted px-1 py-0.5 text-[11.5px]">{'{landing}'}</code>、
+            <code className="rounded bg-muted px-1 py-0.5 text-[11.5px]">{'{protocol}'}</code>
+            ）、全局隐藏、排序与按套餐分配。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
@@ -336,10 +403,19 @@ export function SubNodesPage() {
                     const globalIdx = allSubNodes.findIndex((x) => x.id === sn.id)
                     const isDragging = dragId === sn.id
                     const isOver = dragOverId === sn.id && dragId !== sn.id
+                    const isEditing = editingId === sn.id
+                    const isSavingName = savingNameId === sn.id
+                    const fallbackName =
+                      sn.default_name || sn.inbound_name || sn.inbound_tag || `#${sn.inbound_id}`
+                    const displayName = sn.display_name || sn.name || fallbackName
+                    const nameTitle =
+                      sn.name && sn.name !== displayName
+                        ? `原始模板：${sn.name}（点击修改）`
+                        : '点击修改订阅节点名称'
                     return (
                       <div
                         key={sn.id}
-                        draggable={!hasFilter && !reorderMut.isPending}
+                        draggable={!hasFilter && !reorderMut.isPending && !isEditing}
                         onDragStart={() => setDragId(sn.id)}
                         onDragOver={(e) => {
                           if (hasFilter) return
@@ -382,9 +458,76 @@ export function SubNodesPage() {
                           <ProtocolBadge protocol={sn.protocol} />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate font-medium text-foreground">
-                                {sn.inbound_name || sn.inbound_tag || `#${sn.inbound_id}`}
-                              </span>
+                              {isEditing ? (
+                                <div className="flex w-full max-w-[360px] items-center gap-1 sm:w-auto sm:min-w-[240px]">
+                                  <Input
+                                    autoFocus
+                                    value={editingValue}
+                                    maxLength={64}
+                                    disabled={isSavingName}
+                                    placeholder={fallbackName}
+                                    aria-label={`编辑订阅节点 ${sn.id} 名称`}
+                                    className="h-7 text-[12.5px]"
+                                    onChange={(e) => setEditingValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault()
+                                        void commitEditName(sn)
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault()
+                                        cancelEditName()
+                                      }
+                                    }}
+                                    onBlur={() => void commitEditName(sn)}
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={isSavingName}
+                                    title="取消编辑 (Esc)"
+                                    aria-label="取消编辑"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault()
+                                      cancelEditName()
+                                    }}
+                                  >
+                                    <X className="size-3.5" />
+                                  </Button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-subnode-name-btn=""
+                                  onClick={() => startEditName(sn)}
+                                  title={nameTitle}
+                                  className="group inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-[5px] px-1 py-0.5 text-left transition-colors hover:bg-muted/70"
+                                >
+                                  <span className="truncate font-medium text-foreground">
+                                    {displayName}
+                                  </span>
+                                  <Pencil className="size-3 shrink-0 text-muted-foreground opacity-70 transition-opacity group-hover:text-foreground group-hover:opacity-100" />
+                                </button>
+                              )}
+                              {sn.name && !isEditing && (
+                                <>
+                                  <Badge variant="teal" className="text-[10px]">
+                                    已自定义
+                                  </Badge>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={isSavingName}
+                                    onClick={() => void handleResetName(sn)}
+                                    className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                                    title={`恢复默认名称：${fallbackName}`}
+                                  >
+                                    <RotateCcw className="size-3" />
+                                    恢复默认
+                                  </Button>
+                                </>
+                              )}
                               {sn.kind === 'relay' && (
                                 <span className="text-[11.5px] text-muted-foreground">
                                   经 {sn.relay_node_name || `节点 #${sn.relay_node_id}`}

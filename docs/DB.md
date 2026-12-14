@@ -28,7 +28,7 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 | `nodes` | 00001, 00002 | `id` | 被控端节点信息、令牌哈希、配置版本（revision/applied_rev）、中转专用地址（`relay_address`）、手工出口 IP（`egress_ips`）、检测到的出口 IP（`reported_ipv4`/`reported_ipv6`）、路由方案、服务器流量额度与网卡计数状态 |
 | `inbounds` | 00001, 00002, 00003 | `id` | 节点上的代理入站配置（protocol、listen、port、对外映射端口 `public_port`、settings_json、cert_id） |
 | `users` | 00001 | `id` | 代理用户凭据（UUID、ss_key、anytls_pass、socks、snell_psk）、订阅令牌与活跃时间 |
-| `sub_nodes` | 00003 | `id` | 订阅节点实体：每个入站对应 1 条 `direct` 记录，每条中转转发对应 1 条 `relay` 记录（解析至最终落地 `inbound_id`），含 `visible` 与 `sort` |
+| `sub_nodes` | 00003 / 00005 | `id` | 订阅节点实体：每个入站对应 1 条 `direct` 记录，每条中转转发对应 1 条 `relay` 记录（解析至最终落地 `inbound_id`），含 `name`（自定义名称，空表示使用全局模板，迁移 `00005` 新增）、`visible` 与 `sort` |
 | `user_ports` | 00001 | `(inbound_id, user_id)` | 独占端口协议（Snell、SS2022 chacha20）按 `(node_id, port)` 唯一分配的用户端口 |
 | `inbound_xhttp_splits` | 00017 | `inbound_id` | `#12` XHTTP 上下行分离绑定关系（明文 XHTTP 入站 → 下行 REALITY 入站） |
 

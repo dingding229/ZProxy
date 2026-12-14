@@ -330,11 +330,11 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/sub-nodes` | 列出全部订阅节点（按 `sort ASC, id ASC`），支持 `?node_id=&inbound_id=&kind=direct\|relay&visible=true\|false` 筛选，返回落地/中转元数据与关联 `plan_ids`。 |
-| `PUT /api/sub-nodes/{id}` | 更新单个订阅节点的显示开关 `visible` 和/或排序值 `sort`（`visible=false` 对所有用户隐藏订阅输出，但只要套餐包含该入站任一订阅节点，落地节点仍保留用户凭据）。 |
+| `GET /api/sub-nodes` | 列出全部订阅节点（按 `sort ASC, id ASC`），支持 `?node_id=&inbound_id=&kind=direct\|relay&visible=true\|false` 筛选，返回落地/中转元数据、自定义名 `name`、按当前全局模板渲染的 `default_name`、最终展示名 `display_name`（自定义名优先并展开占位符）与关联 `plan_ids`。 |
+| `PUT /api/sub-nodes/{id}` | 更新单个订阅节点的显示开关 `visible`、排序值 `sort` 和/或自定义名称 `name`（自动去首尾空白，上限 64 字符，禁止换行与控制字符，空字符串表示恢复默认模板；支持与命名模板相同的占位符；返回包含 `default_name` 与 `display_name`；`visible=false` 对所有用户隐藏订阅输出，但只要套餐包含该入站任一订阅节点，落地节点仍保留用户凭据）。 |
 | `PUT /api/sub-nodes/reorder` | 批量更新订阅节点排序：`{"items": [{"id": 1, "sort": 10}, ...]}`。 |
 | `PUT /api/sub-nodes/batch-visible` | 批量设置订阅节点显示开关：`{"ids": [1, 2], "visible": false}`。 |
-| `GET /api/users/{id}/sub-nodes` | 列出指定用户所有 `active` 套餐勾选的订阅节点并集（含全局隐藏状态，供管理端详情展示）。 |
+| `GET /api/users/{id}/sub-nodes` | 列出指定用户所有 `active` 套餐勾选的订阅节点并集（含 `name`、`default_name`、`display_name` 与全局隐藏状态，供管理端详情展示）。 |
 
 ### 8.2 用户套餐 `/api/users/{id}/plans` & `/api/user-plans/{id}`
 

@@ -219,6 +219,26 @@ assert len(proxy_lines) == 1, f'expected exactly 1 proxy in clash yaml, got {len
 RESP="$(socks_probe "$RELAY_AGENT" 28101 "$SOCKS_USER" "$SOCKS_PASS")" || fail "socks5 via relay-a failed"
 [ "$RESP" = "SUBN1_OK" ] || fail "unexpected socks5 response: $RESP"
 
+# SUBNAME：手动修改 relay-a 订阅节点名称并验证订阅输出，再恢复默认
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"name\":\"专线-{entry}=>{landing}\"}' $BASE_URL/api/sub-nodes/$RELAY_A_SN_ID >/dev/null"
+SUB_RENAMED="$(remote "curl -fsS '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_RENAMED" | python3 -c "
+import sys
+txt = sys.stdin.read()
+assert '专线-subn1-relay=>subn1-landing' in txt, f'expected renamed proxy in clash sub, got:\n{txt}'
+" || fail "renamed sub_node name not reflected in clash subscription"
+
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"name\":\"\"}' $BASE_URL/api/sub-nodes/$RELAY_A_SN_ID >/dev/null"
+SUB_RESET="$(remote "curl -fsS '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_RESET" | python3 -c "
+import sys
+txt = sys.stdin.read()
+assert '专线-subn1-relay=>subn1-landing' not in txt, f'expected custom name removed after reset:\n{txt}'
+assert 'subn1-relay -> subn1-landing | Socks5' in txt, f'expected default template name after reset, got:\n{txt}'
+" || fail "reset sub_node name did not restore default template"
+
 echo "[7/7] Unbinding plan: verify subscription becomes empty and connection fails..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE $BASE_URL/api/user-plans/$UP_ID >/dev/null"
 wait_applied "$LANDING_ID" || fail "landing config not applied after unbind"

@@ -6,29 +6,58 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	SubNodeKindDirect = "direct"
 	SubNodeKindRelay  = "relay"
+
+	MaxSubNodeNameLen = 64
 )
+
+// ErrInvalidSubNodeName 表示订阅节点自定义名称不符合长度或字符校验规则。
+var ErrInvalidSubNodeName = errors.New("store: invalid sub_node name")
+
+// ValidateSubNodeName 规范化并校验订阅节点自定义名称：
+// 去掉首尾空白；空字符串表示恢复默认模板；非空时长度不超过 64 字符，且禁止换行与控制字符。
+func ValidateSubNodeName(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(s) > MaxSubNodeNameLen {
+		return "", fmt.Errorf("%w: 名称长度不能超过 %d 个字符", ErrInvalidSubNodeName, MaxSubNodeNameLen)
+	}
+	for _, r := range s {
+		if r == '\n' || r == '\r' || unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: 名称不能包含换行或控制字符", ErrInvalidSubNodeName)
+		}
+	}
+	return s, nil
+}
 
 // SubNode 表示一个订阅节点实体：每个入站的直连节点（kind=direct）以及每条中转转发对应的中转节点（kind=relay）。
 type SubNode struct {
-	ID        int64  `json:"id"`
-	Kind      string `json:"kind"` // direct | relay
-	InboundID int64  `json:"inbound_id"`
-	ForwardID *int64 `json:"forward_id,omitempty"`
-	Visible   bool   `json:"visible"`
-	Sort      int    `json:"sort"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	ID          int64  `json:"id"`
+	Kind        string `json:"kind"` // direct | relay
+	InboundID   int64  `json:"inbound_id"`
+	ForwardID   *int64 `json:"forward_id,omitempty"`
+	Name        string `json:"name"`         // 自定义名称（空表示使用全局模板）
+	DefaultName string `json:"default_name"` // 按当前全局模板渲染出的默认名称（非落库）
+	DisplayName string `json:"display_name"` // 最终展示名称（按自定义名优先于全局模板渲染，非落库）
+	Visible     bool   `json:"visible"`
+	Sort        int    `json:"sort"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 
 	// 关联展示字段（JOIN 填充）
-	LandingNodeID      int64   `json:"landing_node_id"`
-	LandingNodeName    string  `json:"landing_node_name"`
-	LandingNodeAddress string  `json:"landing_node_address"`
-	LandingNodeEnabled bool    `json:"landing_node_enabled"`
+	LandingNodeID          int64   `json:"landing_node_id"`
+	LandingNodeName        string  `json:"landing_node_name"`
+	LandingNodeCountryCode string  `json:"-"`
+	LandingNodeAddress     string  `json:"landing_node_address"`
+	LandingNodeEnabled     bool    `json:"landing_node_enabled"`
 	InboundTag         string  `json:"inbound_tag"`
 	InboundName        string  `json:"inbound_name"`
 	InboundProtocol    string  `json:"inbound_protocol"`
@@ -64,8 +93,8 @@ type SubNodeSortItem struct {
 }
 
 const subNodeSelectSQL = `
-SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.visible, sn.sort, sn.created_at, sn.updated_at,
-       ln.id, ln.name, ln.address, ln.enabled,
+SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.name, sn.visible, sn.sort, sn.created_at, sn.updated_at,
+       ln.id, ln.name, COALESCE(ln.country_code, ''), ln.address, ln.enabled,
        i.tag, i.name, i.protocol, i.port, i.settings_json, i.enabled,
        COALESCE(rn.id, 0), COALESCE(rn.name, ''), COALESCE(rn.address, ''), COALESCE(rn.enabled, 0),
        COALESCE(f.name, ''), COALESCE(f.port, 0), COALESCE(f.port_span, 1), COALESCE(f.enabled, 0)
@@ -81,8 +110,8 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 	var visible, lnEnabled, inbEnabled, rnEnabled, fwdEnabled int
 	var fwdSpan int
 	err := scan(
-		&sn.ID, &sn.Kind, &sn.InboundID, &fwdID, &visible, &sn.Sort, &sn.CreatedAt, &sn.UpdatedAt,
-		&sn.LandingNodeID, &sn.LandingNodeName, &sn.LandingNodeAddress, &lnEnabled,
+		&sn.ID, &sn.Kind, &sn.InboundID, &fwdID, &sn.Name, &visible, &sn.Sort, &sn.CreatedAt, &sn.UpdatedAt,
+		&sn.LandingNodeID, &sn.LandingNodeName, &sn.LandingNodeCountryCode, &sn.LandingNodeAddress, &lnEnabled,
 		&sn.InboundTag, &sn.InboundName, &sn.InboundProtocol, &sn.InboundPort, &sn.InboundSettings, &inbEnabled,
 		&sn.RelayNodeID, &sn.RelayNodeName, &sn.RelayNodeAddress, &rnEnabled,
 		&sn.ForwardName, &sn.ForwardPort, &fwdSpan, &fwdEnabled,
@@ -363,8 +392,8 @@ func (s *Store) ListAuthorizedSubNodesForUser(ctx context.Context, userID int64)
 	return out, rows.Err()
 }
 
-// UpdateSubNode 更新单个订阅节点的显示开关与排序值。
-func (s *Store) UpdateSubNode(ctx context.Context, id int64, visible *bool, sortVal *int) (SubNode, error) {
+// UpdateSubNode 更新单个订阅节点的显示开关、排序值与自定义名称（nil 表示保持不变，空字符串表示恢复默认）。
+func (s *Store) UpdateSubNode(ctx context.Context, id int64, visible *bool, sortVal *int, name *string) (SubNode, error) {
 	cur, err := s.GetSubNode(ctx, id)
 	if err != nil {
 		return SubNode{}, err
@@ -377,14 +406,22 @@ func (s *Store) UpdateSubNode(ctx context.Context, id int64, visible *bool, sort
 	if sortVal != nil {
 		sv = *sortVal
 	}
+	nm := cur.Name
+	if name != nil {
+		validated, err := ValidateSubNodeName(*name)
+		if err != nil {
+			return SubNode{}, err
+		}
+		nm = validated
+	}
 	visInt := 0
 	if vis {
 		visInt = 1
 	}
 	now := Now()
 	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE sub_nodes SET visible = ?, sort = ?, updated_at = ? WHERE id = ?`,
-		visInt, sv, now, id,
+		`UPDATE sub_nodes SET visible = ?, sort = ?, name = ?, updated_at = ? WHERE id = ?`,
+		visInt, sv, nm, now, id,
 	); err != nil {
 		return SubNode{}, fmt.Errorf("store: update sub_node %d: %w", id, err)
 	}
