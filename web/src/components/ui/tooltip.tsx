@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
+import { useFloatingPosition } from './use-floating-position'
 
 export function Tooltip({
   content,
@@ -12,25 +14,53 @@ export function Tooltip({
   side?: 'top' | 'right' | 'bottom'
   className?: string
 }) {
-  const pos =
-    side === 'right'
-      ? 'left-full top-1/2 ml-2 -translate-y-1/2'
-      : side === 'bottom'
-        ? 'left-1/2 top-full mt-1.5 -translate-x-1/2'
-        : 'bottom-full left-1/2 mb-1.5 -translate-x-1/2'
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLSpanElement>(null)
+  const tipRef = useRef<HTMLSpanElement>(null)
+  const tipId = useId()
+
+  const handleClose = useCallback(() => {
+    setOpen(false)
+  }, [])
+
+  const floating = useFloatingPosition({
+    open,
+    triggerRef,
+    floatingRef: tipRef,
+    preferredSide: side,
+    align: 'center',
+    offset: 6,
+    viewportPadding: 8,
+    maxHeight: 0,
+    matchTriggerWidth: false,
+    onTriggerOutOfView: handleClose,
+  })
 
   return (
-    <span className={cn('group/tip relative inline-flex', className)}>
+    <span
+      ref={triggerRef}
+      aria-describedby={open ? tipId : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      className={cn('inline-flex', className)}
+    >
       {children}
-      <span
-        role="tooltip"
-        className={cn(
-          'pointer-events-none invisible absolute z-50 w-max max-w-[260px] whitespace-normal rounded-[6px] bg-foreground px-2.5 py-1 text-center text-[12px] font-medium text-card opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/tip:visible group-hover/tip:opacity-100 group-focus-within/tip:visible group-focus-within/tip:opacity-100',
-          pos,
+      {open &&
+        createPortal(
+          <span
+            ref={tipRef}
+            id={tipId}
+            role="tooltip"
+            data-side={floating.side}
+            style={floating.style}
+            className="pointer-events-none z-[70] w-max max-w-[260px] whitespace-normal rounded-[6px] bg-foreground px-2.5 py-1 text-center text-[12px] font-medium text-card shadow-[var(--shadow-popover)]"
+          >
+            {content}
+          </span>,
+          document.body,
         )}
-      >
-        {content}
-      </span>
     </span>
   )
 }

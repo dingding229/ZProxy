@@ -131,17 +131,22 @@ export function CertAlertBadges({
 
 export function CertDomainsCell({ domains }: { domains: string[] }) {
   const [expanded, setExpanded] = useState(false)
+  const validDomains = (domains ?? []).map((d) => d.trim()).filter(Boolean)
 
-  if (!domains || domains.length === 0) {
+  if (validDomains.length === 0) {
     return <span className="text-[12px] text-muted-subtle">—</span>
   }
-  const primary = domains[0]
-  const rest = domains.slice(1)
+  const primary = validDomains[0]
+  const rest = validDomains.slice(1)
+  const allTitle = validDomains.join(', ')
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex items-center gap-1.5">
-        <span className="tabular-mono truncate text-[12.5px] font-medium text-foreground" title={primary}>
+      <div className="flex min-w-0 items-center gap-1.5" title={allTitle}>
+        <span
+          className="font-mono tabular-mono min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground"
+          title={allTitle}
+        >
           {primary}
         </span>
         {rest.length > 0 && (
@@ -152,7 +157,7 @@ export function CertDomainsCell({ domains }: { domains: string[] }) {
               setExpanded((v) => !v)
             }}
             className="tabular-mono inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground cursor-pointer"
-            title={expanded ? '收起其余域名' : `展开其余 ${rest.length} 个域名`}
+            title={expanded ? '收起其余域名' : `展开其余 ${rest.length} 个域名（${rest.join(', ')}）`}
           >
             +{rest.length}
             {expanded ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
@@ -164,7 +169,7 @@ export function CertDomainsCell({ domains }: { domains: string[] }) {
           {rest.map((d) => (
             <span
               key={d}
-              className="tabular-mono rounded-[4px] border border-border bg-muted px-1.5 py-0.5 text-[11px] text-foreground-secondary"
+              className="font-mono tabular-mono rounded-[4px] border border-border bg-muted px-1.5 py-0.5 text-[11px] text-foreground-secondary"
             >
               {d}
             </span>
