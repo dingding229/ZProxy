@@ -352,6 +352,16 @@ func run(cfgPath string) error {
 	}
 	defer st.Close()
 
+	if recRes, rerr := st.ReconcileAllRangeInboundUserPorts(ctx); rerr != nil {
+		log.Warn("reconcile range inbound user_ports on startup failed", "err", rerr)
+	} else if recRes.Reclaimed > 0 || recRes.Allocated > 0 {
+		log.Info("reconciled range inbound user_ports on startup",
+			"reclaimed", recRes.Reclaimed,
+			"allocated", recRes.Allocated,
+			"bumped_nodes", len(recRes.AffectedNodes),
+		)
+	}
+
 	errCol := errlog.New(st)
 	errCol.Start(ctx)
 	defer errCol.Close()

@@ -206,6 +206,16 @@ func (s *Store) hydrateInbounds(ctx context.Context, out []Inbound) error {
 			   FROM user_ports up
 			   JOIN users u ON u.id = up.user_id
 			  WHERE up.inbound_id IN (`+placeholders+`)
+			    AND u.enabled = 1
+			    AND EXISTS (
+			          SELECT 1
+			            FROM user_plans upl
+			            JOIN plan_sub_nodes psn ON psn.plan_id = upl.plan_id
+			            JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			           WHERE upl.user_id = up.user_id
+			             AND upl.status = 'active'
+			             AND sn.inbound_id = up.inbound_id
+			        )
 			  ORDER BY up.inbound_id ASC, up.port ASC`,
 			args...,
 		)

@@ -259,4 +259,24 @@ check_http_via_socks 10805 || fail "Snell v5 new connection failed after user ki
 check_http_via_socks 10806 || fail "Snell v6 new connection failed after user kill"
 echo "  user kill disconnected all Snell streams and restarted listeners cleanly OK!"
 
+echo "[7/7] Unbinding user plan: verifying user_ports reclaimed and Snell v5/v6 ports reject connections..."
+UP_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/plans'" | python3 -c 'import json,sys; ups=json.load(sys.stdin).get("user_plans",[]); print(ups[0]["id"] if ups else 0)')"
+[ "$UP_ID" -gt 0 ] || fail "failed to locate user_plan id for user $USER_ID"
+REV_BEFORE_UNBIND="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("revision",0))')"
+remote "curl -fsS -X DELETE -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' '$BASE_URL/api/user-plans/$UP_ID' >/dev/null"
+wait_applied "$NODE_ID" "$((REV_BEFORE_UNBIND + 1))" || fail "agent did not apply config after unbinding plan"
+
+for INB_CHECK_ID in "$V5_INB_ID" "$V6_INB_ID"; do
+  UP_CNT="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/inbounds/$INB_CHECK_ID'" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("user_ports") or []))')"
+  [ "$UP_CNT" = "0" ] || fail "expected 0 user_ports on inbound $INB_CHECK_ID after unbind, got $UP_CNT"
+done
+
+if check_http_via_socks 10805 >/dev/null 2>&1; then
+  fail "Snell v5 port should NOT accept connection after plan unbind"
+fi
+if check_http_via_socks 10806 >/dev/null 2>&1; then
+  fail "Snell v6 port should NOT accept connection after plan unbind"
+fi
+echo "  plan unbind reclaimed user_ports and closed Snell v5/v6 user ports OK!"
+
 echo "PASS"
