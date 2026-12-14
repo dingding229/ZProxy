@@ -107,7 +107,7 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 				"op", op,
 				"request_id", RequestID(r),
 				"method", r.Method,
-				"path", redactPath(r.URL.RequestURI()),
+				"path", s.redactRequestLogPath(r.URL.RequestURI()),
 				"err", err,
 			)
 		}
@@ -134,7 +134,7 @@ func (s *Server) serverErrorWithCode(w http.ResponseWriter, r *http.Request, sta
 			args = append(args, "admin", admin)
 		}
 		if r != nil {
-			args = append(args, "method", r.Method, "path", redactPath(r.URL.RequestURI()))
+			args = append(args, "method", r.Method, "path", s.redactRequestLogPath(r.URL.RequestURI()))
 		}
 		if err != nil {
 			args = append(args, "err", err)

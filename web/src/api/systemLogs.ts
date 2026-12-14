@@ -16,12 +16,15 @@ export interface ErrorLogItem {
   last_request_id: string
   detail: string
   resolved_at: number
+  master_version?: string
+  occurred_in_old_version?: string
 }
 
 export interface ErrorLogsResponse {
   items: ErrorLogItem[]
   total: number
   unresolved_errors: number
+  filtered_unresolved?: number
 }
 
 export interface ErrorLogsSummaryResponse {

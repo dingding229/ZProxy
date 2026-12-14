@@ -47,6 +47,16 @@ func (c *Client) runOnce(ctx context.Context) (bool, connOutcome, error) {
 		"heartbeat_sec", welcome.HeartbeatIntervalSec,
 		"traffic_sec", welcome.TrafficIntervalSec,
 	)
+	if c.reconnectTracker != nil {
+		if recovered, offlineDur, dialRetries := c.reconnectTracker.MarkConnected(); recovered {
+			c.log.Info("master connection recovered",
+				"node_id", welcome.NodeID,
+				"node", welcome.NodeName,
+				"offline_sec", int(offlineDur.Seconds()),
+				"dial_retries", dialRetries,
+			)
+		}
+	}
 	if c.cfg != nil && c.cfg.DataDir != "" {
 		_ = os.WriteFile(filepath.Join(c.cfg.DataDir, "connected"), []byte(strconv.FormatInt(time.Now().Unix(), 10)+"\n"), 0o600)
 	}

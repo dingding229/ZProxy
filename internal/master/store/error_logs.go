@@ -298,6 +298,17 @@ func (s *Store) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int6
 	return n, nil
 }
 
+// CountUnresolvedErrorLogs 返回符合筛选条件的未解决问题总数（与 ResolveAllErrorLogs 共用 WHERE 语义，FIX107-B11）。
+func (s *Store) CountUnresolvedErrorLogs(ctx context.Context, f ErrorLogFilter) (int, error) {
+	f.Resolved = "unresolved"
+	where, args := buildErrorLogWhere(f, "")
+	var n int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("error_logs: count filtered unresolved: %w", err)
+	}
+	return n, nil
+}
+
 // CountUnresolvedErrors 返回未解决的 error 级问题数（用于侧栏红点徽章）。
 func (s *Store) CountUnresolvedErrors(ctx context.Context) (int, error) {
 	var n int
@@ -307,15 +318,18 @@ func (s *Store) CountUnresolvedErrors(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// LoadErrorLogAutoResolveDays 读取「N 天未再出现自动标记为已解决」天数（默认 7，0 表示关闭）。
+// LoadErrorLogAutoResolveDays 读取「N 天未再出现自动标记为已解决」天数（默认 7，0 表示关闭，上限不超过保留天数 ErrorLogRetentionDays）。
 func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
 	raw, err := s.GetSetting(ctx, SettingErrorLogAutoResolveDays)
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return DefaultErrorLogAutoResolveDays
 	}
 	v, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || v < 0 || v > 365 {
+	if err != nil || v < 0 {
 		return DefaultErrorLogAutoResolveDays
+	}
+	if v > ErrorLogRetentionDays {
+		return ErrorLogRetentionDays
 	}
 	return v
 }

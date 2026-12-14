@@ -310,9 +310,6 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if connected {
 			backoff = c.minBackoff
-			if c.reconnectTracker != nil {
-				c.reconnectTracker.MarkConnected()
-			}
 		}
 
 		var wait time.Duration
@@ -325,11 +322,11 @@ func (c *Client) Run(ctx context.Context) error {
 			if isGracefulWSClose(err) {
 				c.log.Info("master connection closed gracefully, reconnecting", "err", err, "retry_in", wait.String())
 			} else if c.reconnectTracker != nil {
-				warn, msg, count1h := c.reconnectTracker.RecordDisconnect(err)
+				warn, msg, count1h, dialRetries := c.reconnectTracker.RecordDisconnect(connected, err)
 				if warn {
-					c.log.Warn(msg, "reconnect_count_1h", count1h, "last_reason", errString(err), "retry_in", wait.String())
+					c.log.Warn(msg, "reconnect_count_1h", count1h, "dial_retries", dialRetries, "last_reason", errString(err), "retry_in", wait.String())
 				} else {
-					c.log.Info("master connection lost, reconnecting", "err", err, "reconnect_count_1h", count1h, "retry_in", wait.String())
+					c.log.Info("master connection lost, reconnecting", "err", err, "reconnect_count_1h", count1h, "dial_retries", dialRetries, "retry_in", wait.String())
 				}
 			} else {
 				c.log.Info("master connection lost, reconnecting", "err", err, "retry_in", wait.String())

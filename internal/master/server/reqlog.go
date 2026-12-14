@@ -176,6 +176,37 @@ func (s *Server) normalizeRequestLogPath(rawPath string) string {
 	return rawPath
 }
 
+// redactRequestLogPath 在请求日志写入时即将自定义管理路径与门户路径前缀规范化为固定占位符（/<admin>、/<portal>），
+// 并对订阅令牌与敏感查询参数脱敏，避免历史隐藏入口路径落盘进入 master.log 或问题库详情（FIX107-S01）。
+func (s *Server) redactRequestLogPath(rawURI string) string {
+	if rawURI == "" {
+		return ""
+	}
+	pathPart := rawURI
+	queryPart := ""
+	hasQuery := false
+	if idx := strings.IndexByte(rawURI, '?'); idx >= 0 {
+		pathPart = rawURI[:idx]
+		queryPart = rawURI[idx+1:]
+		hasQuery = true
+	}
+	if s != nil {
+		ap := s.AdminPath()
+		pp := s.PortalPath()
+		switch {
+		case ap != "" && ap != "/" && (pathPart == ap || strings.HasPrefix(pathPart, ap+"/")):
+			pathPart = "/<admin>" + pathPart[len(ap):]
+		case pp != "" && pp != "/" && pp != ap && (pathPart == pp || strings.HasPrefix(pathPart, pp+"/")):
+			pathPart = "/<portal>" + pathPart[len(pp):]
+		}
+	}
+	pathPart = redactSubPath(pathPart)
+	if !hasQuery {
+		return pathPart
+	}
+	return pathPart + "?" + redactQuery(queryPart)
+}
+
 func isNodeRPCRoute(normPath string) bool {
 	for _, rule := range nodeRPCSlowRouteRules {
 		if rule.exact != "" {
@@ -248,7 +279,7 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		}
 		dur := nowFn().Sub(start)
 		durMs := float64(dur.Microseconds()) / 1000.0
-		redacted := redactPath(r.URL.RequestURI())
+		redacted := s.redactRequestLogPath(r.URL.RequestURI())
 		normPath := s.normalizeRequestLogPath(r.URL.Path)
 		slowThreshold, skipSlow := slowRequestPolicy(normPath)
 

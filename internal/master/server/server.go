@@ -116,6 +116,7 @@ type Server struct {
 	sseLimiter           *sseConnLimiter
 	connListNodeTimeout  time.Duration
 	connListTotalTimeout time.Duration
+	sseAuthCheckInterval time.Duration
 	reqLogNow            func() time.Time // 仅测试用：覆盖 withRequestLog 计时时钟
 }
 
@@ -129,6 +130,15 @@ func WithConnListTimeout(perNode, total time.Duration) Option {
 		}
 		if total > 0 {
 			s.connListTotalTimeout = total
+		}
+	}
+}
+
+// WithSSEAuthCheckInterval 设置 SSE 实时日志流周期性复核管理员会话的间隔（默认 30s，FIX107-T05）。
+func WithSSEAuthCheckInterval(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.sseAuthCheckInterval = d
 		}
 	}
 }

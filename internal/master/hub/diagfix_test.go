@@ -171,3 +171,47 @@ func TestDiagfixB1_MasterWSDisconnectClassification(t *testing.T) {
 		t.Fatalf("7th disconnect within 1h should escalate to WARN with count and reason, got: %s", out)
 	}
 }
+
+func TestFix107_B16_SustainedOfflineEscalatesAndCancelsOnReconnect(t *testing.T) {
+	var logBuf lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	h := &Hub{
+		log:              logger,
+		now:              func() time.Time { return now },
+		baseCtx:          context.Background(),
+		sendQueueSize:    16,
+		offlineWarnDelay: 60 * time.Millisecond,
+		sessions:         make(map[int64]*session),
+		states:           make(map[int64]*nodeState),
+		onlineUsers:      make(map[int64]nodeOnlineEntry),
+		nodeAuthGen:      make(map[int64]uint64),
+	}
+
+	// 1. 单次非优雅断线后持续离线超过阈值 -> 延迟复核触发 WARN
+	s1 := newSession(h, 20, "node-offline", "1.2.3.4", "", "", nil, now)
+	h.logWSDisconnect(s1, "read", errors.New("EOF"))
+	if strings.Contains(logBuf.String(), "level=WARN") {
+		t.Fatalf("immediate single disconnect should be INFO, got: %s", logBuf.String())
+	}
+	time.Sleep(110 * time.Millisecond)
+	out := logBuf.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "agent offline for") || !strings.Contains(out, "EOF") {
+		t.Fatalf("sustained offline after single disconnect must escalate to WARN, got: %s", out)
+	}
+
+	// 2. 单次非优雅断线后在阈值内重连 -> 取消定时器，不触发 WARN
+	logBuf.Reset()
+	s2 := newSession(h, 21, "node-quick-reconnect", "1.2.3.5", "", "", nil, now)
+	h.logWSDisconnect(s2, "read", errors.New("connection reset by peer"))
+	time.Sleep(15 * time.Millisecond)
+	s2New := newSession(h, 21, "node-quick-reconnect", "1.2.3.5", "", "", nil, now)
+	if !h.registerSession(s2New) {
+		t.Fatalf("registerSession failed")
+	}
+	time.Sleep(110 * time.Millisecond)
+	if strings.Contains(logBuf.String(), "level=WARN") {
+		t.Fatalf("reconnected node must cancel offline warn timer, got: %s", logBuf.String())
+	}
+}

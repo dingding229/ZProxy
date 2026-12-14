@@ -82,49 +82,191 @@ func isSensitiveSettingKey(k string) bool {
 }
 
 var (
-	diagIPv4Re = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
-	diagIPv6Re = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b`)
+	// diagHistoricalPathRe 匹配历史日志或错误详情中残留的自定义管理/门户路径结构：/<任意前缀>/api/...（FIX107-S01）。
+	diagHistoricalPathRe = regexp.MustCompile(`(^|[\s"'=:(]|https?://[^/\s"'?&#]+)(/[A-Za-z0-9._~-]{1,64})(/api/(?:portal/)?)`)
 )
 
-// redactIPsInText 将文本中的完整 IPv4/IPv6 地址脱敏为保留前缀形式（保留回环与 0.0.0.0 便于排障）（DIAGFIX-E）。
-func redactIPsInText(s string) string {
-	s = diagIPv4Re.ReplaceAllStringFunc(s, func(tok string) string {
-		addr, err := netip.ParseAddr(tok)
-		if err != nil || !addr.Is4() {
-			return tok
+func maskNetIPAddr(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	if addr.Is4In6() {
+		v4 := addr.Unmap()
+		if v4.IsLoopback() || v4.IsUnspecified() {
+			return addr.String()
 		}
-		if addr.IsLoopback() || addr.IsUnspecified() {
-			return tok
-		}
+		b := v4.As4()
+		return fmt.Sprintf("::ffff:%d.%d.*.*", b[0], b[1])
+	}
+	if addr.IsLoopback() || addr.IsUnspecified() {
+		return addr.String()
+	}
+	if addr.Is4() {
 		b := addr.As4()
 		return fmt.Sprintf("%d.%d.*.*", b[0], b[1])
-	})
-	s = diagIPv6Re.ReplaceAllStringFunc(s, func(tok string) string {
-		if !strings.Contains(tok, ":") {
-			return tok
-		}
-		addr, err := netip.ParseAddr(tok)
-		if err != nil || !addr.Is6() || addr.Is4In6() {
-			return tok
-		}
-		if addr.IsLoopback() || addr.IsUnspecified() {
-			return tok
-		}
-		b := addr.As16()
-		h0 := uint16(b[0])<<8 | uint16(b[1])
-		h1 := uint16(b[2])<<8 | uint16(b[3])
-		return fmt.Sprintf("%x:%x::*", h0, h1)
-	})
-	return s
+	}
+	b := addr.As16()
+	h0 := uint16(b[0])<<8 | uint16(b[1])
+	h1 := uint16(b[2])<<8 | uint16(b[3])
+	return fmt.Sprintf("%x:%x::*", h0, h1)
 }
 
+// redactIPToken 尝试将单个分词（裸 IP、IP:port、[IPv6]:port、CIDR、带 %zone 的 IPv6 或 URL 中的 IP 主机）脱敏为前缀（FIX107-S02）。
+func redactIPToken(tok string) string {
+	if tok == "" {
+		return tok
+	}
+	// 处理 URL（如 http://[2001:db8::1]:8443/path 或 https://203.0.113.42:443/api）
+	for _, scheme := range []string{"https://", "http://", "wss://", "ws://"} {
+		if strings.HasPrefix(strings.ToLower(tok), scheme) {
+			rest := tok[len(scheme):]
+			slash := strings.IndexAny(rest, "/?#")
+			hostPart := rest
+			tail := ""
+			if slash >= 0 {
+				hostPart = rest[:slash]
+				tail = rest[slash:]
+			}
+			// 跳过 userinfo@
+			userPrefix := ""
+			if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
+				userPrefix = hostPart[:at+1]
+				hostPart = hostPart[at+1:]
+			}
+			if masked := redactIPToken(hostPart); masked != hostPart {
+				return tok[:len(scheme)] + userPrefix + masked + tail
+			}
+			return tok
+		}
+	}
+
+	// 剥离尾部标点（保留方括号、斜杠、冒号供下方解析）
+	trimmed := tok
+	trailing := ""
+	for len(trimmed) > 0 {
+		last := trimmed[len(trimmed)-1]
+		if last == '.' || last == ',' || last == ';' || last == '!' || last == '?' {
+			trailing = string(last) + trailing
+			trimmed = trimmed[:len(trimmed)-1]
+		} else {
+			break
+		}
+	}
+	if trimmed == "" {
+		return tok
+	}
+
+	// 1. 方括号形式：[ipv6]、[ipv6]:port、[ipv6%zone]:port、[ipv6]/cidr
+	if strings.HasPrefix(trimmed, "[") {
+		if closeIdx := strings.IndexByte(trimmed, ']'); closeIdx > 1 {
+			inner := trimmed[1:closeIdx]
+			rest := trimmed[closeIdx+1:]
+			ipOnly := inner
+			if pct := strings.IndexByte(ipOnly, '%'); pct >= 0 {
+				ipOnly = ipOnly[:pct]
+			}
+			if addr, err := netip.ParseAddr(ipOnly); err == nil {
+				return "[" + maskNetIPAddr(addr) + "]" + rest + trailing
+			}
+		}
+	}
+
+	// 2. CIDR 形式：ip/prefix 或 ip%zone/prefix
+	if slash := strings.LastIndexByte(trimmed, '/'); slash > 0 && slash < len(trimmed)-1 {
+		ipPart := trimmed[:slash]
+		maskPart := trimmed[slash+1:]
+		allDigits := len(maskPart) > 0 && len(maskPart) <= 3
+		for i := 0; i < len(maskPart); i++ {
+			if maskPart[i] < '0' || maskPart[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			ipOnly := ipPart
+			if pct := strings.IndexByte(ipOnly, '%'); pct >= 0 {
+				ipOnly = ipOnly[:pct]
+			}
+			if addr, err := netip.ParseAddr(ipOnly); err == nil {
+				return maskNetIPAddr(addr) + "/" + maskPart + trailing
+			}
+		}
+	}
+
+	// 3. IPv4:port（恰好 1 个冒号）
+	if strings.Count(trimmed, ":") == 1 {
+		if ap, err := netip.ParseAddrPort(trimmed); err == nil {
+			return fmt.Sprintf("%s:%d", maskNetIPAddr(ap.Addr()), ap.Port()) + trailing
+		}
+	}
+
+	// 4. 裸 IPv4 / IPv6（含压缩写法 ::、2001:db8::、::ffff:1.2.3.4 及 %zone）
+	ipOnly := trimmed
+	if pct := strings.IndexByte(ipOnly, '%'); pct >= 0 {
+		ipOnly = ipOnly[:pct]
+	}
+	if addr, err := netip.ParseAddr(ipOnly); err == nil {
+		return maskNetIPAddr(addr) + trailing
+	}
+
+	return tok
+}
+
+func isIPTokenDelimiter(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', ',', ';', '(', ')', '{', '}', '<', '>', '=', '|':
+		return true
+	}
+	return false
+}
+
+// redactIPsInText 按完整地址分词并经 netip 校验，将文本中的完整 IPv4/IPv6（含压缩写法、方括号+端口、CIDR、zone）脱敏为前缀（DIAGFIX-E / FIX107-S02）。
+func redactIPsInText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	i := 0
+	for i < n {
+		if isIPTokenDelimiter(s[i]) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		start := i
+		for i < n && !isIPTokenDelimiter(s[i]) {
+			i++
+		}
+		b.WriteString(redactIPToken(s[start:i]))
+	}
+	return b.String()
+}
+
+// redactDiagnosticsPaths 脱敏当前与历史自定义管理/门户路径（FIX107-S01）：
+// 1. 替换当前配置的 admin_path / portal_path 为 /<admin> / /<portal>；
+// 2. 对存量日志与错误详情中的历史路径（/<任意前缀>/api/...）按结构脱敏为 /<admin>/api/ 或 /<portal>/api/portal/。
 func redactDiagnosticsPaths(s, adminPath, portalPath string) string {
 	if adminPath != "" && adminPath != "/" {
-		s = strings.ReplaceAll(s, adminPath, "/***")
+		s = strings.ReplaceAll(s, adminPath, "/<admin>")
 	}
 	if portalPath != "" && portalPath != "/" && portalPath != adminPath {
-		s = strings.ReplaceAll(s, portalPath, "/***")
+		s = strings.ReplaceAll(s, portalPath, "/<portal>")
 	}
+	s = diagHistoricalPathRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagHistoricalPathRe.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		lead, seg, apiTail := sub[1], sub[2], sub[3]
+		switch strings.ToLower(seg) {
+		case "/<admin>", "/<portal>", "/api", "/sub", "/s", "/dl", "/status", "/assets":
+			return m
+		}
+		placeholder := "/<admin>"
+		if strings.EqualFold(apiTail, "/api/portal/") {
+			placeholder = "/<portal>"
+		}
+		return lead + placeholder + apiTail
+	})
 	return s
 }
 
@@ -346,12 +488,6 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 			_ = addRedacted("master.log", []byte("failed to read master.log: "+err.Error()+"\n"))
 		} else if len(lines) > 0 {
 			content := strings.Join(lines, "\n") + "\n"
-			if ap := s.AdminPath(); ap != "" && ap != "/" {
-				content = strings.ReplaceAll(content, ap, "/***")
-			}
-			if pp := s.PortalPath(); pp != "" && pp != "/" && pp != s.AdminPath() {
-				content = strings.ReplaceAll(content, pp, "/***")
-			}
 			_ = addRedacted("master.log", []byte(content))
 		}
 	}

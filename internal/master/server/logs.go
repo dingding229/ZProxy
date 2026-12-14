@@ -148,10 +148,31 @@ func (s *Server) handleNodeLogsSSE(w http.ResponseWriter, r *http.Request) {
 	keepalive := time.NewTicker(15 * time.Second)
 	defer keepalive.Stop()
 
+	// FIX107-T05：周期性复核管理员会话有效性（注销、改密、撤销或自然过期后及时终止存量 SSE 日志流）。
+	authCheckInterval := s.sseAuthCheckInterval
+	if authCheckInterval <= 0 {
+		authCheckInterval = 30 * time.Second
+	}
+	var sessionToken string
+	if c, cerr := r.Cookie(auth.SessionCookieName); cerr == nil && c != nil {
+		sessionToken = c.Value
+	}
+	var authCheckCh <-chan time.Time
+	if s.auth != nil && sessionToken != "" {
+		authTicker := time.NewTicker(authCheckInterval)
+		defer authTicker.Stop()
+		authCheckCh = authTicker.C
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-authCheckCh:
+			if _, _, aerr := s.auth.Authenticate(r.Context(), sessionToken); aerr != nil {
+				_ = writeSSE("event: close\ndata: {\"reason\":\"session_expired\"}\n\n")
+				return
+			}
 		case <-keepalive.C:
 			if err := writeSSE(": keepalive\n\n"); err != nil {
 				return

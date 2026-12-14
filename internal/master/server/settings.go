@@ -30,44 +30,44 @@ import (
 )
 
 type settingsDTO struct {
-	PanelURL                     string                     `json:"panel_url"`
-	AdminPath                    string                     `json:"admin_path"`
-	PortalPath                   string                     `json:"portal_path"`
-	StatusPageEnabled            bool                       `json:"status_page_enabled"`
-	StatusPageTitle              string                     `json:"status_page_title"`
-	StatusPageSubtitle           string                     `json:"status_page_subtitle"`
-	StatusPageNodes              []store.StatusPageNodeItem `json:"status_page_nodes"`
-	StatusPageFields             store.StatusPageFields     `json:"status_page_fields"`
-	SubURL                       string                     `json:"sub_url"`
-	SubNameTemplateDirect        string                     `json:"sub_name_template_direct"`
-	SubNameTemplateRelay         string                     `json:"sub_name_template_relay"`
-	SubShowPlanInfo              bool                       `json:"sub_show_plan_info"`
-	TrustedProxies               []string                   `json:"trusted_proxies"`
-	TrustedProxiesAuto           bool                       `json:"trusted_proxies_auto"`
-	TrustedProxiesCloudflare     bool                       `json:"trusted_proxies_cloudflare"`
-	TrustedProxiesDetected       []config.DetectedProxy     `json:"trusted_proxies_detected"`
-	CloudflareIPs                *cfips.Status              `json:"cloudflare_ips,omitempty"`
-	Timezone                     string                     `json:"timezone"`
-	BackupEnabled                bool                       `json:"backup_enabled"`
-	BackupTime                   string                     `json:"backup_time"`
-	BackupKeep                   int                        `json:"backup_keep"`
-	IPGeoAutoUpdate              bool                       `json:"ipgeo_auto_update"`
-	TrafficHourlyKeepDays        int                        `json:"traffic_hourly_keep_days"`
-	TrafficDailyKeepDays         int                        `json:"traffic_daily_keep_days"`
-	UserIPDailyKeepDays          int                        `json:"user_ip_daily_keep_days"`
-	EventsRetentionDays          int                        `json:"events_retention_days"`
+	PanelURL                  string                     `json:"panel_url"`
+	AdminPath                 string                     `json:"admin_path"`
+	PortalPath                string                     `json:"portal_path"`
+	StatusPageEnabled         bool                       `json:"status_page_enabled"`
+	StatusPageTitle           string                     `json:"status_page_title"`
+	StatusPageSubtitle        string                     `json:"status_page_subtitle"`
+	StatusPageNodes           []store.StatusPageNodeItem `json:"status_page_nodes"`
+	StatusPageFields          store.StatusPageFields     `json:"status_page_fields"`
+	SubURL                    string                     `json:"sub_url"`
+	SubNameTemplateDirect     string                     `json:"sub_name_template_direct"`
+	SubNameTemplateRelay      string                     `json:"sub_name_template_relay"`
+	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
+	TrustedProxies            []string                   `json:"trusted_proxies"`
+	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
+	TrustedProxiesCloudflare  bool                       `json:"trusted_proxies_cloudflare"`
+	TrustedProxiesDetected    []config.DetectedProxy     `json:"trusted_proxies_detected"`
+	CloudflareIPs             *cfips.Status              `json:"cloudflare_ips,omitempty"`
+	Timezone                  string                     `json:"timezone"`
+	BackupEnabled             bool                       `json:"backup_enabled"`
+	BackupTime                string                     `json:"backup_time"`
+	BackupKeep                int                        `json:"backup_keep"`
+	IPGeoAutoUpdate           bool                       `json:"ipgeo_auto_update"`
+	TrafficHourlyKeepDays     int                        `json:"traffic_hourly_keep_days"`
+	TrafficDailyKeepDays      int                        `json:"traffic_daily_keep_days"`
+	UserIPDailyKeepDays       int                        `json:"user_ip_daily_keep_days"`
+	EventsRetentionDays       int                        `json:"events_retention_days"`
 	ErrorLogsAutoResolveDays  int                        `json:"error_logs_auto_resolve_days"`
-	AccessLogKeepDays            int                        `json:"access_log_keep_days"`
-	AccessLogTotalBytes          uint64                     `json:"access_log_total_bytes"`
-	AccessLogNodesReporting      int                        `json:"access_log_nodes_reporting"`
-	ConfigHistoryMaxPerObject    int                        `json:"config_history_max_per_object"`
-	ConfigHistoryMaxDays         int                        `json:"config_history_max_days"`
-	SubLeakWindowHours           int                        `json:"sub_leak_window_hours"`
-	SubLeakIPThreshold           int                        `json:"sub_leak_ip_threshold"`
-	SubLeakCountryThreshold      int                        `json:"sub_leak_country_threshold"`
-	AgentReleaseProxy            string                     `json:"agent_release_proxy"`
-	MasterUpdateCheckEnabled     bool                       `json:"master_update_check_enabled"`
-	OnlineIPWindowSec            int                        `json:"online_ip_window_sec"`
+	AccessLogKeepDays         int                        `json:"access_log_keep_days"`
+	AccessLogTotalBytes       uint64                     `json:"access_log_total_bytes"`
+	AccessLogNodesReporting   int                        `json:"access_log_nodes_reporting"`
+	ConfigHistoryMaxPerObject int                        `json:"config_history_max_per_object"`
+	ConfigHistoryMaxDays      int                        `json:"config_history_max_days"`
+	SubLeakWindowHours        int                        `json:"sub_leak_window_hours"`
+	SubLeakIPThreshold        int                        `json:"sub_leak_ip_threshold"`
+	SubLeakCountryThreshold   int                        `json:"sub_leak_country_threshold"`
+	AgentReleaseProxy         string                     `json:"agent_release_proxy"`
+	MasterUpdateCheckEnabled  bool                       `json:"master_update_check_enabled"`
+	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
 	AccessControlMode         string                     `json:"access_control_mode"`
 	AccessControlUnknownNodes []string                   `json:"access_control_unknown_nodes,omitempty"`
 	RestartRequired           bool                       `json:"restart_required,omitempty"`
@@ -206,43 +206,43 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		cfStatus = &st
 	}
 	return settingsDTO{
-		PanelURL:                     panelURL,
-		AdminPath:                    s.AdminPath(),
-		PortalPath:                   s.PortalPath(),
-		StatusPageEnabled:            spCfg.Enabled,
-		StatusPageTitle:              spCfg.Title,
-		StatusPageSubtitle:           spCfg.Subtitle,
-		StatusPageNodes:              spCfg.Nodes,
-		StatusPageFields:             spCfg.Fields,
-		SubURL:                       subURL,
-		SubNameTemplateDirect:        subTmplDirect,
-		SubNameTemplateRelay:         subTmplRelay,
-		SubShowPlanInfo:              strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
-		TrustedProxies:               proxies,
-		TrustedProxiesAuto:           trustedProxiesAuto,
-		TrustedProxiesCloudflare:     trustedProxiesCF,
-		TrustedProxiesDetected:       detected,
-		CloudflareIPs:                cfStatus,
-		Timezone:                     tz,
-		BackupEnabled:                bcfg.Enabled,
-		BackupTime:                   bcfg.Time,
-		BackupKeep:                   bcfg.Keep,
-		IPGeoAutoUpdate:              ipgeoAutoRaw == "true",
-		TrafficHourlyKeepDays:        retCfg.HourlyKeepDays,
-		TrafficDailyKeepDays:         retCfg.DailyKeepDays,
-		UserIPDailyKeepDays:          retCfg.UserIPDailyKeepDays,
-		EventsRetentionDays:          eventsKeepDays,
+		PanelURL:                  panelURL,
+		AdminPath:                 s.AdminPath(),
+		PortalPath:                s.PortalPath(),
+		StatusPageEnabled:         spCfg.Enabled,
+		StatusPageTitle:           spCfg.Title,
+		StatusPageSubtitle:        spCfg.Subtitle,
+		StatusPageNodes:           spCfg.Nodes,
+		StatusPageFields:          spCfg.Fields,
+		SubURL:                    subURL,
+		SubNameTemplateDirect:     subTmplDirect,
+		SubNameTemplateRelay:      subTmplRelay,
+		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		TrustedProxies:            proxies,
+		TrustedProxiesAuto:        trustedProxiesAuto,
+		TrustedProxiesCloudflare:  trustedProxiesCF,
+		TrustedProxiesDetected:    detected,
+		CloudflareIPs:             cfStatus,
+		Timezone:                  tz,
+		BackupEnabled:             bcfg.Enabled,
+		BackupTime:                bcfg.Time,
+		BackupKeep:                bcfg.Keep,
+		IPGeoAutoUpdate:           ipgeoAutoRaw == "true",
+		TrafficHourlyKeepDays:     retCfg.HourlyKeepDays,
+		TrafficDailyKeepDays:      retCfg.DailyKeepDays,
+		UserIPDailyKeepDays:       retCfg.UserIPDailyKeepDays,
+		EventsRetentionDays:       eventsKeepDays,
 		ErrorLogsAutoResolveDays:  s.store.LoadErrorLogAutoResolveDays(ctx),
-		AccessLogKeepDays:            loadAccessLogKeepDays(ctx, s.store),
-		AccessLogTotalBytes:          accessLogBytes,
-		AccessLogNodesReporting:      accessLogNodes,
-		ConfigHistoryMaxPerObject:    histRet.MaxPerObject,
-		ConfigHistoryMaxDays:         histRet.MaxDays,
-		SubLeakWindowHours:           subLeakCfg.WindowHours,
-		SubLeakIPThreshold:           subLeakCfg.IPThreshold,
-		SubLeakCountryThreshold:      subLeakCfg.CountryThreshold,
-		AgentReleaseProxy:            relProxy,
-		MasterUpdateCheckEnabled:     s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
+		AccessLogKeepDays:         loadAccessLogKeepDays(ctx, s.store),
+		AccessLogTotalBytes:       accessLogBytes,
+		AccessLogNodesReporting:   accessLogNodes,
+		ConfigHistoryMaxPerObject: histRet.MaxPerObject,
+		ConfigHistoryMaxDays:      histRet.MaxDays,
+		SubLeakWindowHours:        subLeakCfg.WindowHours,
+		SubLeakIPThreshold:        subLeakCfg.IPThreshold,
+		SubLeakCountryThreshold:   subLeakCfg.CountryThreshold,
+		AgentReleaseProxy:         relProxy,
+		MasterUpdateCheckEnabled:  s.updateCheck == nil || s.updateCheck.IsEnabled(ctx),
 		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
 		AccessControlMode:         acMode,
 		AccessControlUnknownNodes: unknownNodes,
@@ -487,8 +487,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ErrorLogsAutoResolveDays != nil {
 		v := *req.ErrorLogsAutoResolveDays
-		if v < 0 || v > 365 {
-			writeError(w, http.StatusBadRequest, "bad_request", "error_logs_auto_resolve_days must be between 0 and 365")
+		if v < 0 || v > store.ErrorLogRetentionDays {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("error_logs_auto_resolve_days must be between 0 and %d (cannot exceed retention period)", store.ErrorLogRetentionDays))
 			return
 		}
 		updates[store.SettingErrorLogAutoResolveDays] = strconv.Itoa(v)

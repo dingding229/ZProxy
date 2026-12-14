@@ -95,9 +95,20 @@ type nodeState struct {
 	peakRx           uint64
 	peakTx           uint64
 	disconnectTimes  []time.Time // DIAGFIX-B1：过去 1 小时内非优雅断线时间点，用于频繁断线告警分级
+	disconnectGen    uint64      // FIX107-B16：会话/断线代次，用于取消过期延迟离线复核
+	offlineTimer     *time.Timer // FIX107-B16：单次非优雅断线后 60s 持续离线复核定时器
 }
 
 type Option func(*Hub)
+
+// WithOfflineWarnDelay 设置单次非优雅断线后持续离线升级为 Warn 的延迟阈值（默认 60s，FIX107-B16）。
+func WithOfflineWarnDelay(d time.Duration) Option {
+	return func(h *Hub) {
+		if d > 0 {
+			h.offlineWarnDelay = d
+		}
+	}
+}
 
 func WithNow(fn func() time.Time) Option {
 	return func(h *Hub) {
@@ -189,6 +200,7 @@ type Hub struct {
 	pingInterval           time.Duration
 	onlineTimeout          time.Duration
 	onlineUserTimeout      time.Duration
+	offlineWarnDelay       time.Duration
 	heartbeatSec           int
 	trafficSec             int
 	configSelfHealInterval time.Duration
@@ -400,6 +412,9 @@ func (h *Hub) Close() {
 		return
 	}
 	h.closed = true
+	for _, st := range h.states {
+		cancelOfflineTimerLocked(st)
+	}
 	sessions := make([]*session, 0, len(h.sessions))
 	for _, s := range h.sessions {
 		sessions = append(sessions, s)
@@ -688,6 +703,9 @@ func (h *Hub) registerSession(sess *session) bool {
 		return false
 	}
 	h.sessions[sess.nodeID] = sess
+	if st := h.states[sess.nodeID]; st != nil {
+		cancelOfflineTimerLocked(st)
+	}
 	// X07.1：替换旧会话时同步清理按节点的在线态，避免新 Agent 空载跳过空包导致旧在线用户残留。
 	if old != nil {
 		delete(h.onlineUsers, sess.nodeID)

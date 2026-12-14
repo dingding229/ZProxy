@@ -117,7 +117,7 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 		_ = s.errCollector.FlushNow(r.Context())
 	}
 
-	items, total, err := s.store.ListErrorLogs(r.Context(), store.ErrorLogFilter{
+	filter := store.ErrorLogFilter{
 		Source:   q.Get("source"),
 		Level:    q.Get("level"),
 		NodeID:   nodeID,
@@ -125,22 +125,30 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 		Query:    searchQ,
 		Limit:    limit,
 		Offset:   offset,
-	})
+	}
+	items, total, err := s.store.ListErrorLogs(r.Context(), filter)
 	if err != nil {
 		s.serverError(w, r, "handleListErrorLogs", err)
 		return
 	}
 	curVer := strings.TrimSpace(buildinfo.Version)
 	for i := range items {
-		if items[i].Source == store.ErrorSourceMaster && items[i].MasterVersion != "" && curVer != "" && items[i].MasterVersion != curVer {
-			items[i].OccurredInOldVersion = items[i].MasterVersion
+		if items[i].Source == store.ErrorSourceMaster {
+			if items[i].MasterVersion == "" {
+				// FIX107-B12：迁移前历史记录无 master_version，标记为升级前记录而非伪造版本号。
+				items[i].OccurredInOldVersion = "pre_upgrade"
+			} else if curVer != "" && items[i].MasterVersion != curVer {
+				items[i].OccurredInOldVersion = items[i].MasterVersion
+			}
 		}
 	}
 	unresolved, _ := s.store.CountUnresolvedErrors(r.Context())
+	filteredUnresolved, _ := s.store.CountUnresolvedErrorLogs(r.Context(), filter)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":             items,
-		"total":             total,
-		"unresolved_errors": unresolved,
+		"items":               items,
+		"total":               total,
+		"unresolved_errors":   unresolved,
+		"filtered_unresolved": filteredUnresolved,
 	})
 }
 
