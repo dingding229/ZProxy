@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -47,12 +48,86 @@ const (
 	MaxCIDRCount      = 200
 
 	defaultHTTPTimeout  = 15 * time.Second
+	defaultMaxRedirects = 3
 	defaultRetryCount   = 2
 	defaultRetryBackoff = 1 * time.Second
 	defaultTickInterval = 1 * time.Hour
 	defaultInitialDelay = 2 * time.Minute
 	maxBodyBytes        = 256 << 10 // 256 KiB
 )
+
+// allowedHosts 限定 Cloudflare 回源 IP 拉取及重定向仅允许访问官方域名（T04）。
+var defaultAllowedHosts = map[string]struct{}{
+	"www.cloudflare.com": {},
+	"api.cloudflare.com": {},
+}
+
+func isAllowedHost(host string, allow map[string]struct{}) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	_, ok := allow[h]
+	return ok
+}
+
+func validateDownloadURL(rawURL string, allow map[string]struct{}) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid url %s: %w", safehttp.RedactURL(rawURL), err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("%w: cloudflare ips download requires https (%s)", safehttp.ErrInvalidScheme, safehttp.RedactURL(rawURL))
+	}
+	if !isAllowedHost(u.Hostname(), allow) {
+		return fmt.Errorf("cloudflare ips host %q is not allowed", u.Hostname())
+	}
+	return nil
+}
+
+type policyRoundTripper struct {
+	base         http.RoundTripper
+	allowedHosts map[string]struct{}
+}
+
+func (p *policyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("cfips: nil request URL")
+	}
+	if err := validateDownloadURL(req.URL.String(), p.allowedHosts); err != nil {
+		return nil, err
+	}
+	return p.base.RoundTrip(req)
+}
+
+func applyDownloadPolicy(cli *http.Client, timeout time.Duration, maxRedirects int, allow map[string]struct{}) {
+	if cli == nil {
+		return
+	}
+	if timeout > 0 {
+		cli.Timeout = timeout
+	}
+	if maxRedirects <= 0 {
+		maxRedirects = defaultMaxRedirects
+	}
+	base := cli.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	cli.Transport = &policyRoundTripper{
+		base:         base,
+		allowedHosts: allow,
+	}
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("cfips: %w (max %d)", safehttp.ErrTooManyRedirects, maxRedirects)
+		}
+		if err := validateDownloadURL(req.URL.String(), allow); err != nil {
+			return fmt.Errorf("cfips redirect rejected: %w", err)
+		}
+		return nil
+	}
+}
 
 // MinCIDRCount 要求有效网段总数不得少于内置列表的一半，防止远端返回截断列表导致信任范围异常缩水。
 var MinCIDRCount = len(config.CloudflareCIDRs) / 2
@@ -641,16 +716,24 @@ func (s *Service) buildHTTPClient(ctx context.Context) (*http.Client, func(), er
 		}
 	}
 	if proxyRaw != "" {
-		return releasesync.BuildProxyHTTPClient(proxyRaw, s.httpTimeout)
+		cli, cleanup, err := releasesync.BuildProxyHTTPClient(proxyRaw, s.httpTimeout)
+		if err != nil {
+			return nil, nil, err
+		}
+		// T04：代理路径与直连路径强制执行完全一致的下载安全策略（仅 HTTPS、重定向上限、官方主机白名单、超时）。
+		applyDownloadPolicy(cli, s.httpTimeout, defaultMaxRedirects, defaultAllowedHosts)
+		return cli, cleanup, nil
 	}
 	cli := safehttp.NewClient(safehttp.Options{
 		Timeout:      s.httpTimeout,
-		MaxRedirects: 3,
+		MaxRedirects: defaultMaxRedirects,
 		RequireHTTPS: true,
 	})
+	baseTr, _ := cli.Transport.(*http.Transport)
+	applyDownloadPolicy(cli, s.httpTimeout, defaultMaxRedirects, defaultAllowedHosts)
 	cleanup := func() {
-		if tr, ok := cli.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+		if baseTr != nil {
+			baseTr.CloseIdleConnections()
 		}
 	}
 	return cli, cleanup, nil
