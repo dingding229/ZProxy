@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/outbound/bindlog"
 )
 
 const (
@@ -66,7 +67,9 @@ type Config struct {
 	DisableIPv6    bool
 	BlockPrivateIP bool
 	DNS            []string
-	SendThrough    string // 本机出口 IP（可选）
+	SendThrough    string // 本机出口 IP（旧单字段兼容）
+	SendThroughV4  string // 本机 IPv4 出口源地址（可选，EGRESSIP）
+	SendThroughV6  string // 本机 IPv6 出口源地址（可选，EGRESSIP）
 	DomainStrategy string // "" | ipv4_only | ipv6_only | prefer_v4 | prefer_v6
 }
 
@@ -104,6 +107,10 @@ type Outbound struct {
 	configGen uint64
 	resolver  *net.Resolver
 	dialer    net.Dialer
+	dialerV4  net.Dialer
+	dialerV6  net.Dialer
+	sendV4    netip.Addr
+	sendV6    netip.Addr
 
 	cacheMu  sync.Mutex
 	cacheGen uint64
@@ -126,25 +133,65 @@ func New(cfg Config, opts ...Option) *Outbound {
 	return o
 }
 
+func resolveConfigSendThrough(cfg Config) (v4, v6 netip.Addr) {
+	if s := strings.TrimSpace(cfg.SendThrough); s != "" {
+		if a, err := netip.ParseAddr(s); err == nil && a.IsValid() && a.Zone() == "" {
+			a = a.Unmap()
+			if a.Is4() {
+				v4 = a
+			} else {
+				v6 = a
+			}
+		}
+	}
+	if s := strings.TrimSpace(cfg.SendThroughV4); s != "" {
+		if a, err := netip.ParseAddr(s); err == nil && a.IsValid() && a.Zone() == "" {
+			a = a.Unmap()
+			if a.Is4() {
+				v4 = a
+			}
+		}
+	}
+	if s := strings.TrimSpace(cfg.SendThroughV6); s != "" {
+		if a, err := netip.ParseAddr(s); err == nil && a.IsValid() && a.Zone() == "" {
+			a = a.Unmap()
+			if a.Is6() {
+				v6 = a
+			}
+		}
+	}
+	return v4, v6
+}
+
 func (o *Outbound) UpdateConfig(cfg Config) {
+	sendV4, sendV6 := resolveConfigSendThrough(cfg)
 	o.mu.Lock()
 	o.cfg = Config{
 		DisableIPv6:    cfg.DisableIPv6,
 		BlockPrivateIP: cfg.BlockPrivateIP,
 		DNS:            append([]string(nil), cfg.DNS...),
 		SendThrough:    cfg.SendThrough,
+		SendThroughV4:  cfg.SendThroughV4,
+		SendThroughV6:  cfg.SendThroughV6,
 		DomainStrategy: cfg.DomainStrategy,
 	}
 	o.resolver = buildResolver(cfg.DNS)
-	d := net.Dialer{Timeout: defaultDialTimeout}
-	if cfg.SendThrough != "" {
-		if ip := net.ParseIP(cfg.SendThrough); ip != nil {
-			d.LocalAddr = &net.TCPAddr{IP: ip}
-		}
+	baseDialer := net.Dialer{Timeout: defaultDialTimeout}
+	d4 := baseDialer
+	if sendV4.IsValid() {
+		d4.LocalAddr = &net.TCPAddr{IP: net.IP(sendV4.AsSlice())}
+	}
+	d6 := baseDialer
+	if sendV6.IsValid() {
+		d6.LocalAddr = &net.TCPAddr{IP: net.IP(sendV6.AsSlice())}
 	}
 	o.configGen++
 	gen := o.configGen
-	o.dialer = d
+	o.dialer = baseDialer
+	o.dialerV4 = d4
+	o.dialerV6 = d6
+	o.sendV4 = sendV4
+	o.sendV6 = sendV6
 	o.mu.Unlock()
 
 	// L01：按配置代次隔离 DNS 缓存，防止热更新前发出的在途查询回填污染新配置缓存。
@@ -377,10 +424,27 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 	}
 	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(dst.Port)))
 	o.mu.RLock()
-	dialer := o.dialer
+	var (
+		dialer  net.Dialer
+		network string
+		boundIP netip.Addr
+	)
+	if ip.Is4() {
+		network = "tcp4"
+		dialer = o.dialerV4
+		boundIP = o.sendV4
+	} else {
+		network = "tcp6"
+		dialer = o.dialerV6
+		boundIP = o.sendV6
+	}
 	o.mu.RUnlock()
-	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+	conn, err := dialer.DialContext(dialCtx, network, addr)
 	if err != nil {
+		if boundIP.IsValid() {
+			bindlog.WarnIfLocalBindError("direct: bind local source failed", boundIP.String(), err, "dst", dst.String())
+			return nil, fmt.Errorf("direct: dial tcp %s via local %s: %w", dst.String(), boundIP.String(), err)
+		}
 		return nil, fmt.Errorf("direct: dial tcp %s: %w", dst.String(), err)
 	}
 	return conn, nil
@@ -389,24 +453,22 @@ func (o *Outbound) DialTCP(ctx context.Context, dst core.Destination) (net.Conn,
 func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	o.mu.RLock()
 	disableV6 := o.cfg.DisableIPv6 || o.cfg.DomainStrategy == "ipv4_only"
-	sendThrough := o.cfg.SendThrough
+	ipv6Only := o.cfg.DomainStrategy == "ipv6_only"
+	sendV4 := o.sendV4
+	sendV6 := o.sendV6
 	o.mu.RUnlock()
 
+	if sendV4.IsValid() || sendV6.IsValid() {
+		return newDualPacketConn(ctx, sendV4, sendV6, disableV6, ipv6Only)
+	}
 	network := "udp"
 	listenAddr := ":0"
-	if sendThrough != "" {
-		if a, err := netip.ParseAddr(sendThrough); err == nil {
-			a = a.Unmap()
-			if a.Is4() {
-				network = "udp4"
-			} else {
-				network = "udp6"
-			}
-			listenAddr = net.JoinHostPort(a.String(), "0")
-		}
-	} else if disableV6 {
+	if disableV6 {
 		network = "udp4"
 		listenAddr = "0.0.0.0:0"
+	} else if ipv6Only {
+		network = "udp6"
+		listenAddr = "[::]:0"
 	}
 	var lc net.ListenConfig
 	pc, err := lc.ListenPacket(ctx, network, listenAddr)

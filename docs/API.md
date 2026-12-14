@@ -133,9 +133,9 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`warp_statuses`、中转地址 `relay_address`、手工出口 IP `egress_ips`、检测到的出口 IP `reported_ipv4`/`reported_ipv6`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
+| `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`local_addrs`（Agent 上报的本机可用出口 IPv4/IPv6 列表，含 `ip`/`iface`/`family`/`scope`）、`warp_statuses`、中转地址 `relay_address`、手工出口 IP `egress_ips`、检测到的出口 IP `reported_ipv4`/`reported_ipv6`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
 | `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，自动规范化去重，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
-| `GET /api/nodes/{id}` | 获取单个节点详情（含 `relay_address`、`egress_ips`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
+| `GET /api/nodes/{id}` | 获取单个节点详情（含 `relay_address`、`egress_ips`、`local_addrs`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
 | `PUT /api/nodes/{id}` | 更新节点名称、地址、`relay_address`、`egress_ips`（支持逗号/换行分隔的多个 IPv4/IPv6，非法返回 `400 invalid_egress_ips`；变更后自动向全节点推送更新后的 IP 封禁白名单）、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
 | `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
 | `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
@@ -453,7 +453,7 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/outbounds` | 列出全部自定义出站（`tag: "out-<id>"`，密码/密钥已脱敏并附 `has_password` / `has_secret_key`）。 |
-| `POST /api/outbounds` | 创建出站（`201 Created`，支持 `socks5`/`http`/`wireguard`/`warp`/`zproxy_node` 等）。 |
+| `POST /api/outbounds` | 创建出站（`201 Created`，支持 `direct`/`socks5`/`http`/`wireguard`/`node` 等）。`direct`/`socks5`/`http` 的 `settings` 支持可选 `send_through_v4`（仅合法 IPv4）与 `send_through_v6`（仅合法 IPv6）分别指定本机 IPv4/IPv6 出口源地址（`direct` 兼容旧单字段 `send_through`）；对未声明 `outbound.send_through_dual.v1` 能力的老 Agent 自动降级下发兼容单字段（V4 优先）。 |
 | `GET /api/outbounds/{id}` | 获取出站详情。 |
 | `PUT /api/outbounds/{id}` | 更新出站（未提交新密钥保留原值）并推送受影响节点。 |
 | `DELETE /api/outbounds/{id}` | 删除出站；被路由方案引用时返回 `409 outbound_in_use`（附 `refs`）。 |

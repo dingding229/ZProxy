@@ -47,6 +47,7 @@ type nodeDTO struct {
 	Sort                       int                     `json:"sort"`
 	RouteSetID                 *int64                  `json:"route_set_id"`
 	Capabilities               []string                `json:"capabilities"`
+	LocalAddrs                 []wire.LocalAddr        `json:"local_addrs"`
 	CreatedAt                  int64                   `json:"created_at"`
 	UpdatedAt                  int64                   `json:"updated_at"`
 	ForwardCount               int                     `json:"forward_count"`
@@ -220,6 +221,7 @@ func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount
 		Sort:                 n.Sort,
 		RouteSetID:           n.RouteSetID,
 		Capabilities:         caps,
+		LocalAddrs:           store.ParseNodeLocalAddrs(n.LocalAddrsJSON),
 		WarpStatuses:         warpStatuses,
 		CreatedAt:            n.CreatedAt,
 		UpdatedAt:            n.UpdatedAt,

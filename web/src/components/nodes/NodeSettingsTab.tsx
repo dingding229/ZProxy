@@ -1,4 +1,5 @@
 import type { NodeItem } from '@/api/nodes'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -60,6 +61,50 @@ export function NodeSettingsTab({
                 )}
               </div>
             ))}
+          </div>
+
+          <div className="mt-3.5 border-t border-border pt-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-foreground">本机 IP（可供出站选择）</span>
+              <span className="text-[11px] text-muted-foreground">
+                {node.local_addrs && node.local_addrs.length > 0
+                  ? `共 ${node.local_addrs.length} 个地址`
+                  : '暂未上报'}
+              </span>
+            </div>
+            {node.local_addrs && node.local_addrs.length > 0 ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {node.local_addrs.map((addr) => (
+                  <div
+                    key={`${addr.iface}-${addr.ip}`}
+                    className="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-muted/60 px-3 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="tabular-mono truncate text-[12.5px] font-semibold text-foreground">
+                        {addr.ip}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span className="tabular-mono">{addr.iface || '—'}</span>
+                        <Badge variant="default" className="px-1.5 py-0 text-[10px]">
+                          {addr.family === 'ipv6' ? 'IPv6' : 'IPv4'}
+                        </Badge>
+                        <Badge
+                          variant={addr.scope === 'public' ? 'success' : 'warning'}
+                          className="px-1.5 py-0 text-[10px]"
+                        >
+                          {addr.scope === 'public' ? '公网' : '私网'}
+                        </Badge>
+                      </div>
+                    </div>
+                    <CopyButton value={addr.ip} label="本机 IP" variant="ghost" size="xs" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="m-0 text-[12px] text-muted-foreground">
+                该节点 Agent 尚未上报本机网卡地址（节点离线或 Agent 版本低于 1.0.2）。
+              </p>
+            )}
           </div>
         </CardContent>
       </Card>

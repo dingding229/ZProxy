@@ -65,6 +65,8 @@ const (
 // Agent 能力标识（Hello.Capabilities）。
 const (
 	CapSnell = "snell.v1" // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	// EGRESSIP
+	CapOutboundSendThroughDual = "outbound.send_through_dual.v1" // 节点支持出站分别绑定 IPv4 / IPv6 出口源地址
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -476,6 +478,18 @@ type Heartbeat struct {
 	// AccessLogBytes / AccessLogDays 为本地访问日志目录占用字节数与天数（每 10 分钟重算一次，ALS1）。
 	AccessLogBytes uint64 `json:"access_log_bytes,omitempty"`
 	AccessLogDays  int    `json:"access_log_days,omitempty"`
+	// EGRESSIP
+	// LocalAddrs 为 Agent 采集的本机可用出口 IPv4/IPv6 地址列表（排除回环、链路本地、组播、容器虚拟网卡与 IPv6 临时隐私地址）。
+	LocalAddrs []LocalAddr `json:"local_addrs,omitempty"`
+}
+
+// EGRESSIP
+// LocalAddr 描述 Agent 本机网卡上的一个可用出口地址。
+type LocalAddr struct {
+	IP     string `json:"ip"`     // 规范化后的 IPv4 或 IPv6 地址
+	Iface  string `json:"iface"`  // 所属网卡名称，如 eth0、ens3
+	Family string `json:"family"` // "ipv4" | "ipv6"
+	Scope  string `json:"scope"`  // "public" | "private"
 }
 
 // TrafficReport 是自上次已确认以来的增量。Agent 在收到相同 Seq 的 TrafficAck
@@ -721,6 +735,9 @@ type OutboundItem struct {
 type DirectOutboundSettings struct {
 	SendThrough    string `json:"send_through,omitempty"` // 本机出口 IP，空表示系统默认
 	DomainStrategy string `json:"domain_strategy,omitempty"`
+	// EGRESSIP
+	SendThroughV4 string `json:"send_through_v4,omitempty"` // 本机 IPv4 出口源地址，空表示系统默认
+	SendThroughV6 string `json:"send_through_v6,omitempty"` // 本机 IPv6 出口源地址，空表示系统默认
 }
 
 type Socks5OutboundSettings struct {
@@ -730,6 +747,9 @@ type Socks5OutboundSettings struct {
 	Password string `json:"password,omitempty"`
 	// UDP 为 true 时 UDP 也经此出站（UDP ASSOCIATE）；否则 UDP 流量按 block 处理。
 	UDP bool `json:"udp,omitempty"`
+	// EGRESSIP
+	SendThroughV4 string `json:"send_through_v4,omitempty"` // 连接上游 SOCKS5 时绑定的本机 IPv4 源地址
+	SendThroughV6 string `json:"send_through_v6,omitempty"` // 连接上游 SOCKS5 时绑定的本机 IPv6 源地址
 }
 
 type HTTPOutboundSettings struct {
@@ -740,6 +760,9 @@ type HTTPOutboundSettings struct {
 	TLS        bool   `json:"tls,omitempty"`
 	ServerName string `json:"server_name,omitempty"` // TLS 时的 SNI，空表示用 Server
 	// HTTP 代理不支持 UDP：命中此出站的 UDP 流量按 block 处理。
+	// EGRESSIP
+	SendThroughV4 string `json:"send_through_v4,omitempty"` // 连接上游 HTTP 代理时绑定的本机 IPv4 源地址
+	SendThroughV6 string `json:"send_through_v6,omitempty"` // 连接上游 HTTP 代理时绑定的本机 IPv6 源地址
 }
 
 // NodeOutboundSettings 是链到 ZProxy 入站的客户端参数，由主控按目标入站和所选用户的凭据展开。

@@ -252,23 +252,46 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 				return nil, nil, false, fmt.Errorf("decode direct outbound %s: %w", it.Tag, err)
 			}
 		}
-		var sendIP netip.Addr
+		var sendV4, sendV6 netip.Addr
 		if st := strings.TrimSpace(cfg.SendThrough); st != "" {
 			parsed, perr := netip.ParseAddr(st)
-			if perr != nil {
+			if perr != nil || parsed.Zone() != "" {
 				return nil, nil, false, fmt.Errorf("direct outbound %s: invalid send_through %q: %w", it.Tag, cfg.SendThrough, perr)
 			}
-			sendIP = parsed.Unmap()
-			cfg.SendThrough = sendIP.String()
+			u := parsed.Unmap()
+			cfg.SendThrough = u.String()
+			if u.Is4() {
+				sendV4 = u
+			} else {
+				sendV6 = u
+			}
+		}
+		if st := strings.TrimSpace(cfg.SendThroughV4); st != "" {
+			parsed, perr := netip.ParseAddr(st)
+			if perr != nil || parsed.Zone() != "" || !parsed.Unmap().Is4() {
+				return nil, nil, false, fmt.Errorf("direct outbound %s: invalid send_through_v4 %q", it.Tag, cfg.SendThroughV4)
+			}
+			sendV4 = parsed.Unmap()
+			cfg.SendThroughV4 = sendV4.String()
+		}
+		if st := strings.TrimSpace(cfg.SendThroughV6); st != "" {
+			parsed, perr := netip.ParseAddr(st)
+			if perr != nil || parsed.Zone() != "" || !parsed.Unmap().Is6() {
+				return nil, nil, false, fmt.Errorf("direct outbound %s: invalid send_through_v6 %q", it.Tag, cfg.SendThroughV6)
+			}
+			sendV6 = parsed.Unmap()
+			cfg.SendThroughV6 = sendV6.String()
 		}
 		ob := direct.New(direct.Config{
 			DisableIPv6:    base.DisableIPv6,
 			BlockPrivateIP: base.BlockPrivateIP,
 			DNS:            base.DNS,
 			SendThrough:    cfg.SendThrough,
+			SendThroughV4:  cfg.SendThroughV4,
+			SendThroughV6:  cfg.SendThroughV6,
 			DomainStrategy: cfg.DomainStrategy,
 		})
-		probeIPv6 := cfg.DomainStrategy == wire.DomainStrategyIPv6Only || (sendIP.IsValid() && sendIP.Is6())
+		probeIPv6 := cfg.DomainStrategy == wire.DomainStrategyIPv6Only || (sendV6.IsValid() && !sendV4.IsValid())
 		return ob, nil, probeIPv6, nil
 
 	case wire.OutboundTypeSocks5:
@@ -277,11 +300,13 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 			return nil, nil, false, fmt.Errorf("decode socks5 outbound %s: %w", it.Tag, err)
 		}
 		ob, err := socks5.New(socks5.Config{
-			Server:   cfg.Server,
-			Port:     cfg.Port,
-			Username: cfg.Username,
-			Password: cfg.Password,
-			UDP:      cfg.UDP,
+			Server:        cfg.Server,
+			Port:          cfg.Port,
+			Username:      cfg.Username,
+			Password:      cfg.Password,
+			UDP:           cfg.UDP,
+			SendThroughV4: cfg.SendThroughV4,
+			SendThroughV6: cfg.SendThroughV6,
 		})
 		if err != nil {
 			return nil, nil, false, err
@@ -294,12 +319,14 @@ func (m *Manager) buildOutbound(it wire.OutboundItem, base wire.OutboundSpec) (c
 			return nil, nil, false, fmt.Errorf("decode http outbound %s: %w", it.Tag, err)
 		}
 		ob, err := httpproxy.New(httpproxy.Config{
-			Server:     cfg.Server,
-			Port:       cfg.Port,
-			Username:   cfg.Username,
-			Password:   cfg.Password,
-			TLS:        cfg.TLS,
-			ServerName: cfg.ServerName,
+			Server:        cfg.Server,
+			Port:          cfg.Port,
+			Username:      cfg.Username,
+			Password:      cfg.Password,
+			TLS:           cfg.TLS,
+			ServerName:    cfg.ServerName,
+			SendThroughV4: cfg.SendThroughV4,
+			SendThroughV6: cfg.SendThroughV6,
 		})
 		if err != nil {
 			return nil, nil, false, err

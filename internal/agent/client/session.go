@@ -895,6 +895,7 @@ func (c *Client) startHeartbeatWorker(
 				hb.NetTxTotal = 0
 			}
 			hb.PublicIPv4, hb.PublicIPv6 = c.publicIP.get()
+			hb.LocalAddrs = sysinfo.CollectLocalAddrs()
 			if c.mgr != nil {
 				hb.ProxyConns = c.mgr.Tracker().Count()
 				hb.AccessLogBytes, hb.AccessLogDays = c.mgr.AccessLogStats()

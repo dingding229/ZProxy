@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"zproxy/internal/wire"
 )
 
 type Node struct {
@@ -32,6 +35,7 @@ type Node struct {
 	Sort             int
 	RouteSetID       *int64
 	CapabilitiesJSON string
+	LocalAddrsJSON   string
 	QuotaBytes       int64
 	QuotaResetDay    int
 	QuotaMode        string
@@ -51,7 +55,7 @@ type Node struct {
 }
 
 const nodeColumns = `id, name, address, relay_address, egress_ips, country_code, token_hash, token_enc, reported_ipv4, reported_ipv6, reported_ip_at, enabled, revision, applied_rev,
-	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json,
+	agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, route_set_id, capabilities_json, local_addrs_json,
 	quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action, quota_exceeded,
 	quota_warned_80, quota_warned_100, quota_period_start, renew_price, renew_at,
 	last_net_rx, last_net_tx, last_net_at, created_at, updated_at`
@@ -62,7 +66,7 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	var routeSetID sql.NullInt64
 	err := scan(
 		&n.ID, &n.Name, &n.Address, &n.RelayAddress, &n.EgressIPs, &n.CountryCode, &n.TokenHash, &n.TokenEnc, &n.ReportedIPv4, &n.ReportedIPv6, &n.ReportedIPAt, &enabled, &n.Revision, &n.AppliedRev,
-		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON,
+		&n.AgentVersion, &n.SysInfoJSON, &n.LastSeenAt, &n.LastTrafficSeq, &n.Sort, &routeSetID, &n.CapabilitiesJSON, &n.LocalAddrsJSON,
 		&n.QuotaBytes, &n.QuotaResetDay, &n.QuotaMode, &n.QuotaCalibBytes, &n.QuotaAction, &qExceeded,
 		&qWarn80, &qWarn100, &n.QuotaPeriodStart, &n.RenewPrice, &n.RenewAt,
 		&n.LastNetRx, &n.LastNetTx, &n.LastNetAt, &n.CreatedAt, &n.UpdatedAt,
@@ -89,6 +93,9 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 	}
 	if n.CapabilitiesJSON == "" {
 		n.CapabilitiesJSON = "[]"
+	}
+	if n.LocalAddrsJSON == "" {
+		n.LocalAddrsJSON = "[]"
 	}
 	return n, nil
 }
@@ -644,6 +651,33 @@ func (s *Store) UpdateNodeToken(ctx context.Context, id int64, tokenHash, tokenE
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateNodeLocalAddrs 更新 Agent 上报的本机可用出口地址列表（JSON）。
+func (s *Store) UpdateNodeLocalAddrs(ctx context.Context, id int64, localAddrsJSON string) error {
+	if strings.TrimSpace(localAddrsJSON) == "" {
+		localAddrsJSON = "[]"
+	}
+	_, err := s.DB.ExecContext(ctx,
+		`UPDATE nodes SET local_addrs_json = ?, updated_at = ? WHERE id = ?`,
+		localAddrsJSON, Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update node %d local_addrs: %w", id, err)
+	}
+	return nil
+}
+
+// ParseNodeLocalAddrs 解析 nodes.local_addrs_json 字段。
+func ParseNodeLocalAddrs(raw string) []wire.LocalAddr {
+	if strings.TrimSpace(raw) == "" || raw == "[]" {
+		return []wire.LocalAddr{}
+	}
+	var out []wire.LocalAddr
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []wire.LocalAddr{}
+	}
+	return out
 }
 
 // UpdateNodeReportedIP 更新 Agent 上报的公网 IPv4 / IPv6 与上报时间。

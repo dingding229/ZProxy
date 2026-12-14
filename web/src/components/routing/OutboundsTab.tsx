@@ -41,6 +41,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { OutboundFormDialog } from './OutboundFormDialog'
 import { OutboundTestDialog } from './OutboundTestDialog'
+import { formatOutboundEgressSummary } from './outboundFormConfig'
 
 function OutboundTypeIcon({ item }: { item: OutboundItem }) {
   if (isAutoWarpOutbound(item)) return <Sparkles className="size-4 text-primary-ink" />
@@ -79,7 +80,8 @@ function summarizeOutbound(item: OutboundItem): string {
   if (item.type === 'socks5' || item.type === 'http') {
     const auth = s.username ? `${s.username}@` : ''
     const tls = item.type === 'http' && s.tls ? ' (TLS)' : ''
-    return `${auth}${s.server ?? '—'}:${s.port ?? '—'}${tls}`
+    const egress = formatOutboundEgressSummary(item)
+    return `${auth}${s.server ?? '—'}:${s.port ?? '—'}${tls}${egress ? ` · ${egress}` : ''}`
   }
   if (item.type === 'wireguard') {
     return s.endpoint || '—'
@@ -87,7 +89,9 @@ function summarizeOutbound(item: OutboundItem): string {
   if (item.type === 'node') {
     return `目标入站 #${item.target_inbound_id ?? '—'} · 用户 #${item.via_user_id ?? '—'}`
   }
-  if (s.send_through) return `源 IP ${s.send_through}`
+  const egress = formatOutboundEgressSummary(item)
+  if (egress && s.domain_strategy) return `${egress} · 策略 ${s.domain_strategy}`
+  if (egress) return egress
   if (s.domain_strategy) return `策略 ${s.domain_strategy}`
   return '默认直连'
 }

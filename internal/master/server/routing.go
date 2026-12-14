@@ -79,6 +79,22 @@ func toOutboundDTO(o store.Outbound) outboundDTO {
 	}
 }
 
+func validateSendThroughV4V6(v4, v6 string) error {
+	if s := strings.TrimSpace(v4); s != "" {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.IsValid() || a.Zone() != "" || !a.Is4() {
+			return fmt.Errorf("invalid send_through_v4 IP %q: must be a valid IPv4 address", v4)
+		}
+	}
+	if s := strings.TrimSpace(v6); s != "" {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !a.IsValid() || a.Zone() != "" || !a.Is6() || a.Is4In6() {
+			return fmt.Errorf("invalid send_through_v6 IP %q: must be a valid IPv6 address", v6)
+		}
+	}
+	return nil
+}
+
 func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, nodeID, targetInbID, viaUserID *int64, raw json.RawMessage) error {
 	switch typ {
 	case wire.OutboundTypeDirect:
@@ -88,9 +104,13 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 				return fmt.Errorf("invalid direct settings: %w", err)
 			}
 			if cfg.SendThrough != "" {
-				if _, err := netip.ParseAddr(strings.TrimSpace(cfg.SendThrough)); err != nil {
+				a, err := netip.ParseAddr(strings.TrimSpace(cfg.SendThrough))
+				if err != nil || !a.IsValid() || a.Zone() != "" {
 					return fmt.Errorf("invalid send_through IP %q", cfg.SendThrough)
 				}
+			}
+			if err := validateSendThroughV4V6(cfg.SendThroughV4, cfg.SendThroughV6); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -103,6 +123,9 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 		if strings.TrimSpace(cfg.Server) == "" || cfg.Port < 1 || cfg.Port > 65535 {
 			return errors.New("socks5 server and valid port are required")
 		}
+		if err := validateSendThroughV4V6(cfg.SendThroughV4, cfg.SendThroughV6); err != nil {
+			return err
+		}
 		return nil
 
 	case wire.OutboundTypeHTTP:
@@ -112,6 +135,9 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 		}
 		if strings.TrimSpace(cfg.Server) == "" || cfg.Port < 1 || cfg.Port > 65535 {
 			return errors.New("http server and valid port are required")
+		}
+		if err := validateSendThroughV4V6(cfg.SendThroughV4, cfg.SendThroughV6); err != nil {
+			return err
 		}
 		return nil
 

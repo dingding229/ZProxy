@@ -286,6 +286,13 @@ export interface NodeQuotaReport {
   periods: NodeQuotaPeriod[]
 }
 
+export interface NodeLocalAddr {
+  ip: string
+  iface: string
+  family: 'ipv4' | 'ipv6' | string
+  scope: 'public' | 'private' | string
+}
+
 export interface NodeItem {
   id: number
   name: string
@@ -298,6 +305,7 @@ export interface NodeItem {
   reported_ipv6?: string
   reported_ip_at?: number
   agent_remote_ip?: string
+  local_addrs?: NodeLocalAddr[]
   token?: string
   enabled: boolean
   online: boolean
