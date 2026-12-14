@@ -512,7 +512,7 @@ async function runInteractionPortRangeRelayUI(context) {
         if (!activePlan) return
         const snRes = await fetch('/api/sub-nodes', { credentials: 'include' })
         const snData = await snRes.json()
-        const allIds = (snData.sub_nodes || []).map((s) => s.id)
+        const allIds = (snData.sub_nodes || []).filter((s) => s.visible !== false).map((s) => s.id)
         await fetch(`/api/plans/${activePlan.plan_id}`, {
           method: 'PUT',
           credentials: 'include',
@@ -3931,13 +3931,103 @@ async function runInteractionSubNodesAndPlans(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   let createdPlanId = 0
+  const createdNodeIds = []
 
   try {
-    // 1. 访问 /sub-nodes，验证列表展示与显示开关持久化
+    // 0. 准备跨服务器测试数据（RFCHOST HK 2 个入站，其中 1 个隐藏；V.PS JP 1 个入站）
     await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      window.localStorage.removeItem('zproxy.sub_nodes.view_mode')
+    })
+
+    const prep = await page.evaluate(async () => {
+      const api = async (method, url, body) => {
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        })
+        if (!res.ok) throw new Error(`${method} ${url} -> ${res.status}: ${await res.text()}`)
+        return res.json()
+      }
+      const hk = await api('POST', '/api/nodes', { name: 'RFCHOST HK', address: '198.51.100.11' })
+      const jp = await api('POST', '/api/nodes', { name: 'V.PS JP', address: '198.51.100.12' })
+      const hkInb1 = await api('POST', `/api/nodes/${hk.node.id}/inbounds`, {
+        tag: 'smoke-hk-1', name: 'HK Direct 1', protocol: 'socks5', listen: '::', port: 19501, settings: {}, enabled: true,
+      })
+      const hkInb2 = await api('POST', `/api/nodes/${hk.node.id}/inbounds`, {
+        tag: 'smoke-hk-2', name: 'HK Hidden 2', protocol: 'socks5', listen: '::', port: 19502, settings: {}, enabled: true,
+      })
+      const jpInb1 = await api('POST', `/api/nodes/${jp.node.id}/inbounds`, {
+        tag: 'smoke-jp-1', name: 'JP Direct 1', protocol: 'socks5', listen: '::', port: 19601, settings: {}, enabled: true,
+      })
+      const snList = await api('GET', '/api/sub-nodes')
+      const items = snList.sub_nodes || []
+      const hkHiddenSN = items.find((x) => x.inbound_id === hkInb2.id)
+      const jpSN = items.find((x) => x.inbound_id === jpInb1.id)
+      const hkVisSN = items.find((x) => x.inbound_id === hkInb1.id)
+      if (!hkHiddenSN || !jpSN || !hkVisSN) throw new Error('failed to locate seeded sub_nodes')
+      await api('PUT', `/api/sub-nodes/${hkHiddenSN.id}`, { visible: false })
+      return {
+        hkNodeId: hk.node.id,
+        jpNodeId: jp.node.id,
+        hkVisSNId: hkVisSN.id,
+        hkHiddenSNId: hkHiddenSN.id,
+        jpSNId: jpSN.id,
+      }
+    })
+    createdNodeIds.push(prep.hkNodeId, prep.jpNodeId)
+
+    // 1. 访问 /sub-nodes：默认全局顺序视图，将 V.PS JP 移到最前，刷新后保持
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
     await page.getByRole('heading', { name: '订阅节点' }).waitFor({ state: 'visible', timeout: 8000 })
-    const firstSwitch = page.locator('button[role="switch"]').first()
+    await page.getByText('全局订阅顺序').waitFor({ state: 'visible', timeout: 8000 })
+
+    const jpRow = page.locator(`[data-subnode-row][data-subnode-id="${prep.jpSNId}"]`)
+    await jpRow.waitFor({ state: 'visible', timeout: 8000 })
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/sub-nodes/reorder') && r.status() === 200, { timeout: 8000 }),
+      jpRow.getByRole('button', { name: '移到顶部' }).click(),
+    ])
+    await page.waitForTimeout(300)
+
+    // 刷新页面确认顺序持久化
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    const firstRowId = await page.locator('[data-subnode-row]').first().getAttribute('data-subnode-id')
+    if (Number(firstRowId) !== prep.jpSNId) {
+      issues.push(`移到顶部并刷新后首位订阅节点应为 V.PS JP (${prep.jpSNId})，实际为 ${firstRowId}`)
+    }
+    // 校验前 5 行名称元素左边缘严格对齐（left 差值 ≤ 1px）
+    const nameLefts = await page.locator('[data-subnode-row] [data-subnode-name-btn]').evaluateAll((els) =>
+      els.slice(0, 5).map((el) => Math.round(el.getBoundingClientRect().left * 10) / 10),
+    )
+    if (nameLefts.length >= 2) {
+      const spread = Math.max(...nameLefts) - Math.min(...nameLefts)
+      if (spread > 1) {
+        issues.push(`全局顺序前 5 行名称列左边缘未对齐（lefts=${JSON.stringify(nameLefts)}, spread=${spread}px > 1px）`)
+      }
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'subsort-global-1440.png') })
+
+    // 筛选时禁用拖拽并显示提示
+    const searchInput = page.getByPlaceholder(/搜索节点/)
+    await searchInput.fill('V.PS')
+    await page.getByText('清除筛选后可拖拽排序').waitFor({ state: 'visible', timeout: 5000 })
+    const dragAttr = await page.locator('[data-subnode-row]').first().getAttribute('draggable')
+    if (dragAttr !== 'false') {
+      issues.push(`有筛选时 draggable 应为 false，实际为 ${dragAttr}`)
+    }
+    await page.getByRole('button', { name: '清空筛选' }).click()
+    await page.waitForTimeout(200)
+
+    // 验证显示开关切换与还原
+    const firstSwitch = page.locator(`[data-subnode-row][data-subnode-id="${prep.jpSNId}"] button[role="switch"]`)
     await firstSwitch.waitFor({ state: 'visible', timeout: 8000 })
     const beforeChecked = await firstSwitch.getAttribute('aria-checked')
     await firstSwitch.click()
@@ -3946,21 +4036,55 @@ async function runInteractionSubNodesAndPlans(context) {
     if (afterChecked === beforeChecked) {
       issues.push('切换订阅节点显示开关后状态未变化')
     }
-    // 还原开关状态
     await firstSwitch.click()
     await page.waitForTimeout(300)
 
-    // 2. 访问 /plans，打开新建套餐弹窗并按节点批量勾选订阅节点
+    // 2. 访问 /plans，打开新建套餐弹窗：验证全局顺序一致、隐藏节点复选框禁用且全选跳过隐藏节点
     await page.goto(`${BASE_URL}/plans`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
     await page.getByRole('button', { name: '新建套餐' }).first().click()
     const dlg = page.locator('[role="dialog"]').last()
     await dlg.waitFor({ state: 'visible', timeout: 8000 })
     await dlg.getByText(/包含的订阅节点/).waitFor({ state: 'visible', timeout: 8000 })
+
+    const groupNames = await dlg.locator('[data-plan-subnode-group]').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-plan-subnode-group')),
+    )
+    const jpGroupIdx = groupNames.indexOf('V.PS JP')
+    const hkGroupIdx = groupNames.indexOf('RFCHOST HK')
+    if (jpGroupIdx < 0 || hkGroupIdx < 0 || jpGroupIdx > hkGroupIdx) {
+      issues.push(`套餐表单分组顺序应与全局顺序一致（V.PS JP 在 RFCHOST HK 前），实际分组顺序：${JSON.stringify(groupNames)}`)
+    }
+
+    const hiddenItem = dlg.locator(`[data-plan-subnode-item][data-plan-subnode-id="${prep.hkHiddenSNId}"]`)
+    await hiddenItem.waitFor({ state: 'visible', timeout: 8000 })
+    const hiddenCheckbox = hiddenItem.locator('input[type="checkbox"]')
+    if (!(await hiddenCheckbox.isDisabled())) {
+      issues.push('套餐表单中隐藏节点的复选框应为禁用状态')
+    }
+    const hiddenBadgeVisible = await hiddenItem.getByText('已隐藏').isVisible().catch(() => false)
+    if (!hiddenBadgeVisible) {
+      issues.push('套餐表单中隐藏节点应显示「已隐藏」标记')
+    }
+
+    // 对 RFCHOST HK 点「全选本节点」：可见节点应被勾选，隐藏节点应跳过仍未勾选
+    const hkGroup = dlg.locator('[data-plan-subnode-group="RFCHOST HK"]')
+    await hkGroup.getByRole('button', { name: '全选本节点' }).click()
+    await page.waitForTimeout(200)
+    const hkVisChecked = await dlg
+      .locator(`[data-plan-subnode-item][data-plan-subnode-id="${prep.hkVisSNId}"] input[type="checkbox"]`)
+      .isChecked()
+    const hkHiddenChecked = await hiddenCheckbox.isChecked()
+    if (!hkVisChecked || hkHiddenChecked) {
+      issues.push(`全选本节点应仅勾选可见节点并跳过隐藏节点（visible=${hkVisChecked}, hidden=${hkHiddenChecked}）`)
+    }
+
     await dlg.locator('#plan-name').fill('smoke-subn-plan')
-    const selectAllNodeBtn = dlg.getByRole('button', { name: '全选本节点' }).first()
-    await selectAllNodeBtn.waitFor({ state: 'visible', timeout: 8000 })
-    await selectAllNodeBtn.click()
+    await hiddenItem.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'subsort-plan-dialog-1440.png') })
+
     await dlg.getByRole('button', { name: '创建', exact: true }).click()
     await dlg.waitFor({ state: 'hidden', timeout: 10000 })
     await page.getByText('smoke-subn-plan').first().waitFor({ state: 'visible', timeout: 8000 })
@@ -3985,6 +4109,16 @@ async function runInteractionSubNodesAndPlans(context) {
             headers: { 'X-ZProxy-Request': '1' },
           }).catch(() => {})
         }, createdPlanId)
+        .catch(() => {})
+    }
+    for (const nid of createdNodeIds) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/nodes/${id}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, nid)
         .catch(() => {})
     }
     await page.close()
@@ -4326,7 +4460,7 @@ async function runInteractionTlsDomainWildcard(context) {
       const activePlan = (up.user_plans || []).find((p) => p.status === 'active') || (up.user_plans || [])[0]
       if (!activePlan || !u.sub_token) return { ok: false, reason: '缺少用户套餐或 sub_token', inboundId: hit.id }
 
-      const allSubIds = (sn.sub_nodes || []).map((s) => s.id)
+      const allSubIds = (sn.sub_nodes || []).filter((s) => s.visible !== false).map((s) => s.id)
       await fetch(`/api/plans/${activePlan.plan_id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },

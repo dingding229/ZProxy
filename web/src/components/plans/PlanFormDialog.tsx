@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   useCreatePlan,
@@ -46,6 +47,7 @@ export function PlanFormDialog({
   const [durationDays, setDurationDays] = useState('30')
   const [note, setNote] = useState('')
   const [selectedSubNodes, setSelectedSubNodes] = useState<number[]>([])
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({})
   const [errorMsg, setErrorMsg] = useState('')
 
   const { dirty: isDirty, rebaseline } = useModalDirty(open, {
@@ -115,73 +117,62 @@ export function PlanFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, existingId, rebaseline])
 
+  // 按全局顺序（sort ASC, id ASC）分组：组的排列按组内最靠前节点的全局位置，组内严格保持全局顺序
   const groupedSubNodes = useMemo(() => {
     const list = subNodesQ.data ?? []
-    type InbGroup = {
-      inboundId: number
-      inboundLabel: string
-      protocol: string
-      items: SubNode[]
-    }
+    type RankedItem = { sn: SubNode; globalRank: number }
     type NodeGroup = {
       nodeId: number
       nodeName: string
-      inbounds: InbGroup[]
-      allIds: number[]
+      items: RankedItem[]
+      selectableIds: number[]
     }
-    const nodeMap = new Map<number, { nodeId: number; nodeName: string; inbMap: Map<number, InbGroup>; allIds: number[] }>()
-    for (const sn of list) {
+    const nodeMap = new Map<number, NodeGroup>()
+    list.forEach((sn, idx) => {
       let ng = nodeMap.get(sn.node_id)
       if (!ng) {
         ng = {
           nodeId: sn.node_id,
           nodeName: sn.node_name || `节点 #${sn.node_id}`,
-          inbMap: new Map(),
-          allIds: [],
+          items: [],
+          selectableIds: [],
         }
         nodeMap.set(sn.node_id, ng)
       }
-      ng.allIds.push(sn.id)
-      let ig = ng.inbMap.get(sn.inbound_id)
-      if (!ig) {
-        ig = {
-          inboundId: sn.inbound_id,
-          inboundLabel: sn.inbound_name || sn.inbound_tag || `入站 #${sn.inbound_id}`,
-          protocol: sn.protocol,
-          items: [],
-        }
-        ng.inbMap.set(sn.inbound_id, ig)
+      ng.items.push({ sn, globalRank: idx + 1 })
+      if (sn.visible) {
+        ng.selectableIds.push(sn.id)
       }
-      ig.items.push(sn)
-    }
-    const out: NodeGroup[] = []
-    for (const ng of nodeMap.values()) {
-      out.push({
-        nodeId: ng.nodeId,
-        nodeName: ng.nodeName,
-        inbounds: Array.from(ng.inbMap.values()),
-        allIds: ng.allIds,
-      })
-    }
-    return out
+    })
+    return Array.from(nodeMap.values())
   }, [subNodesQ.data])
 
-  const toggleSubNode = (id: number) => {
+  const toggleSubNode = (sn: SubNode) => {
+    if (!sn.visible) return
     setSelectedSubNodes((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+      prev.includes(sn.id) ? prev.filter((x) => x !== sn.id) : [...prev, sn.id],
     )
   }
 
-  const toggleBatch = (ids: number[]) => {
+  const uncheckHiddenSubNode = (id: number) => {
+    setSelectedSubNodes((prev) => prev.filter((x) => x !== id))
+  }
+
+  const toggleBatch = (selectableIds: number[]) => {
+    if (selectableIds.length === 0) return
     setSelectedSubNodes((prev) => {
-      const allSelected = ids.every((id) => prev.includes(id))
+      const allSelected = selectableIds.every((id) => prev.includes(id))
       if (allSelected) {
-        return prev.filter((id) => !ids.includes(id))
+        return prev.filter((id) => !selectableIds.includes(id))
       }
       const next = new Set(prev)
-      for (const id of ids) next.add(id)
+      for (const id of selectableIds) next.add(id)
       return Array.from(next)
     })
+  }
+
+  const toggleCollapseNode = (nodeId: number) => {
+    setCollapsedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }))
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -467,12 +458,12 @@ export function PlanFormDialog({
           />
         </div>
 
-        {/* SubNode multi-select grouped by node -> inbound */}
+        {/* SubNode multi-select ordered by global sort, grouped by server */}
         <div className="flex flex-col gap-2 sm:col-span-2">
           <div className="flex items-center justify-between gap-2">
             <Label>包含的订阅节点（已选 {selectedSubNodes.length} 个）</Label>
             <span className="text-[11px] text-muted-foreground">
-              可按节点或入站批量勾选直连与中转节点
+              按订阅节点全局顺序排列；已隐藏节点不可勾选
             </span>
           </div>
           {subNodesQ.isLoading ? (
@@ -484,84 +475,129 @@ export function PlanFormDialog({
           ) : (
             <div className="flex max-h-72 flex-col gap-3 overflow-y-auto rounded-[8px] border border-border bg-muted/30 p-3">
               {groupedSubNodes.map((ng) => {
-                const nodeAllChecked = ng.allIds.every((id) => selectedSubNodes.includes(id))
+                const collapsed = Boolean(collapsedNodes[ng.nodeId])
+                const nodeAllChecked =
+                  ng.selectableIds.length > 0 &&
+                  ng.selectableIds.every((id) => selectedSubNodes.includes(id))
                 return (
-                  <div key={ng.nodeId} className="flex flex-col gap-2">
+                  <div
+                    key={ng.nodeId}
+                    data-plan-subnode-group={ng.nodeName}
+                    className="flex flex-col gap-2"
+                  >
                     <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-1">
-                      <span className="text-[12px] font-semibold text-foreground">{ng.nodeName}</span>
                       <button
                         type="button"
-                        onClick={() => toggleBatch(ng.allIds)}
-                        className="cursor-pointer text-[11px] text-primary-ink hover:underline"
+                        onClick={() => toggleCollapseNode(ng.nodeId)}
+                        className="flex cursor-pointer items-center gap-1 text-[12px] font-semibold text-foreground hover:text-primary-ink"
+                      >
+                        {collapsed ? (
+                          <ChevronRight className="size-3.5 text-muted-foreground" />
+                        ) : (
+                          <ChevronDown className="size-3.5 text-muted-foreground" />
+                        )}
+                        <span>{ng.nodeName}</span>
+                        <span className="tabular-mono text-[11px] font-normal text-muted-foreground">
+                          ({ng.items.length})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ng.selectableIds.length === 0}
+                        onClick={() => toggleBatch(ng.selectableIds)}
+                        className="cursor-pointer text-[11px] text-primary-ink hover:underline disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline"
                       >
                         {nodeAllChecked ? '取消全选本节点' : '全选本节点'}
                       </button>
                     </div>
-                    {ng.inbounds.map((ig) => {
-                      const inbIds = ig.items.map((x) => x.id)
-                      const inbAllChecked = inbIds.every((id) => selectedSubNodes.includes(id))
-                      return (
-                        <div key={ig.inboundId} className="flex flex-col gap-1 pl-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-foreground-secondary">
-                              <ProtocolBadge protocol={ig.protocol} />
-                              <span>{ig.inboundLabel}</span>
-                            </span>
-                            {ig.items.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => toggleBatch(inbIds)}
-                                className="cursor-pointer text-[11px] text-muted-foreground hover:text-primary-ink hover:underline"
+                    {!collapsed && (
+                      <div className="flex flex-col gap-1.5">
+                        {ng.items.map(({ sn, globalRank }) => {
+                          const checked = selectedSubNodes.includes(sn.id)
+                          const hidden = !sn.visible
+                          const fallbackName =
+                            sn.default_name ||
+                            sn.inbound_name ||
+                            sn.inbound_tag ||
+                            `#${sn.inbound_id}`
+                          const displayName = sn.display_name || sn.name || fallbackName
+                          const endpoint =
+                            sn.kind === 'direct'
+                              ? `${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
+                              : `${sn.relay_node_name || `#${sn.relay_node_id}`}:${sn.forward_port}`
+                          const hiddenTip =
+                            '该节点已在订阅节点页隐藏，不会下发给任何用户'
+
+                          return (
+                            <div
+                              key={sn.id}
+                              data-plan-subnode-item=""
+                              data-plan-subnode-id={sn.id}
+                              data-plan-subnode-hidden={hidden ? '1' : '0'}
+                              title={hidden ? hiddenTip : undefined}
+                              className={`flex items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[12px] transition-colors ${
+                                hidden
+                                  ? 'border-border/70 bg-muted/50 text-muted-foreground opacity-75'
+                                  : checked
+                                    ? 'border-primary bg-primary-soft/60 text-foreground'
+                                    : 'border-border bg-card text-foreground-secondary hover:bg-muted/50'
+                              }`}
+                            >
+                              <label
+                                className={`flex min-w-0 flex-1 items-center gap-2 ${
+                                  hidden ? 'cursor-not-allowed' : 'cursor-pointer'
+                                }`}
                               >
-                                {inbAllChecked ? '取消本入站' : '全选本入站'}
-                              </button>
-                            )}
-                          </div>
-                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                            {ig.items.map((sn) => {
-                              const checked = selectedSubNodes.includes(sn.id)
-                              const label =
-                                sn.kind === 'direct'
-                                  ? `直连 · ${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
-                                  : `中转 · ${sn.relay_node_name || `#${sn.relay_node_id}`}:${sn.forward_port}`
-                              return (
-                                <label
-                                  key={sn.id}
-                                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[12px] transition-colors ${
-                                    checked
-                                      ? 'border-primary bg-primary-soft/60 text-foreground'
-                                      : 'border-border bg-card text-foreground-secondary hover:bg-muted/50'
-                                  }`}
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={hidden}
+                                  onChange={() => toggleSubNode(sn)}
+                                  className="size-3.5 shrink-0 accent-[var(--primary)] disabled:cursor-not-allowed"
+                                />
+                                <span className="tabular-mono shrink-0 text-[11px] text-muted-foreground">
+                                  #{globalRank}
+                                </span>
+                                <ProtocolBadge protocol={sn.protocol} />
+                                <span className="min-w-0 flex-1 truncate font-medium">
+                                  {displayName}
+                                </span>
+                                <span className="tabular-mono hidden shrink-0 text-[11px] text-muted-foreground sm:inline">
+                                  {endpoint}
+                                </span>
+                              </label>
+                              <span className="flex shrink-0 items-center gap-1">
+                                <Badge
+                                  variant={sn.kind === 'direct' ? 'teal' : 'default'}
+                                  className="text-[10px]"
                                 >
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => toggleSubNode(sn.id)}
-                                      className="size-3.5 accent-[var(--primary)]"
-                                    />
-                                    <span className="truncate font-medium">{label}</span>
-                                  </span>
-                                  <span className="flex shrink-0 items-center gap-1">
-                                    <Badge
-                                      variant={sn.kind === 'direct' ? 'teal' : 'default'}
-                                      className="text-[10px]"
-                                    >
-                                      {sn.kind === 'direct' ? '直连' : '中转'}
-                                    </Badge>
-                                    {!sn.visible && (
-                                      <Badge variant="warning" className="text-[10px]">
-                                        隐藏
-                                      </Badge>
-                                    )}
-                                  </span>
-                                </label>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )
-                    })}
+                                  {sn.kind === 'direct' ? '直连' : '中转'}
+                                </Badge>
+                                {hidden && (
+                                  <Badge
+                                    variant="warning"
+                                    className="text-[10px]"
+                                    title={hiddenTip}
+                                  >
+                                    已隐藏
+                                  </Badge>
+                                )}
+                                {hidden && checked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => uncheckHiddenSubNode(sn.id)}
+                                    className="cursor-pointer rounded px-1 py-0.5 text-[11px] text-destructive hover:bg-destructive-soft hover:underline"
+                                    title="从套餐中取消勾选该已隐藏节点"
+                                  >
+                                    取消勾选
+                                  </button>
+                                )}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 )
               })}

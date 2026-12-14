@@ -87,6 +87,7 @@ export function useReorderSubNodes() {
     mutationFn: (items: SubNodeSortItem[]) => reorderSubNodes(items),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: subNodeKeys.all })
+      void qc.invalidateQueries({ queryKey: ['plans'] })
     },
   })
 }

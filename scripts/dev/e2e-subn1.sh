@@ -171,6 +171,12 @@ print(direct[0], ra[0], rb[0])
 remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
   -d '{\"visible\":false}' $BASE_URL/api/sub-nodes/$DIRECT_SN_ID >/dev/null"
 
+# 校验：套餐新增已隐藏的订阅节点应被 API 拒绝（400）
+BAD_PLAN_CODE="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
+  -d '{\"name\":\"subn1-bad-hidden\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":0,\"sub_node_ids\":[$DIRECT_SN_ID]}' \
+  $BASE_URL/api/plans")"
+[ "$BAD_PLAN_CODE" = "400" ] || fail "expected HTTP 400 when creating plan with hidden sub_node, got $BAD_PLAN_CODE"
+
 echo "[4/7] Creating user without plan: verify empty subscription and rejected connection..."
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"name\":\"subn1-alice\"}' $BASE_URL/api/users")"
@@ -238,6 +244,30 @@ txt = sys.stdin.read()
 assert '专线-subn1-relay=>subn1-landing' not in txt, f'expected custom name removed after reset:\n{txt}'
 assert 'subn1-relay -> subn1-landing | Socks5' in txt, f'expected default template name after reset, got:\n{txt}'
 " || fail "reset sub_node name did not restore default template"
+
+# SUBSORT：套餐同时包含 relay-a 和 relay-b，重排 relay-b 到最前，验证 sort 连续规范化且订阅输出顺序一致
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"sub_node_ids\":[$RELAY_A_SN_ID,$RELAY_B_SN_ID]}' $BASE_URL/api/plans/$PLAN_ID >/dev/null"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' \
+  -d '{\"items\":[{\"id\":$RELAY_B_SN_ID,\"sort\":5},{\"id\":$RELAY_A_SN_ID,\"sort\":25},{\"id\":$DIRECT_SN_ID,\"sort\":99}]}' \
+  $BASE_URL/api/sub-nodes/reorder >/dev/null"
+SN_REORDERED="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes?inbound_id=$INB_ID'")"
+printf '%s' "$SN_REORDERED" | python3 -c "
+import json, sys
+items = json.load(sys.stdin)['sub_nodes']
+ids = [x['id'] for x in items]
+sorts = [x['sort'] for x in items]
+assert ids == [$RELAY_B_SN_ID, $RELAY_A_SN_ID, $DIRECT_SN_ID], f'unexpected order: {ids}'
+assert sorts == [10, 20, 30], f'expected normalized sorts [10,20,30], got {sorts}'
+" || fail "sub_nodes reorder normalization check failed"
+SUB_REORDERED="$(remote "curl -fsS '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_REORDERED" | python3 -c "
+import sys
+txt = sys.stdin.read()
+p_b = txt.find('28102')
+p_a = txt.find('28101')
+assert p_b >= 0 and p_a >= 0 and p_b < p_a, f'expected relay-b (28102) before relay-a (28101) in clash sub:\n{txt}'
+" || fail "reordered subscription order check failed"
 
 echo "[7/7] Unbinding plan: verify subscription becomes empty and connection fails..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE $BASE_URL/api/user-plans/$UP_ID >/dev/null"

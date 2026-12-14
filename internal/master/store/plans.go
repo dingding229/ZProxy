@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 )
+
+// ErrHiddenSubNode 表示尝试将已隐藏的订阅节点新增绑定到套餐模板。
+var ErrHiddenSubNode = errors.New("store: cannot add hidden sub_node to plan")
 
 const (
 	PeriodMonthly = "monthly"
@@ -69,7 +73,12 @@ func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 func (s *Store) loadPlanSubNodesTx(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, planID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, `SELECT sub_node_id FROM plan_sub_nodes WHERE plan_id = ? ORDER BY sub_node_id ASC`, planID)
+	rows, err := q.QueryContext(ctx, `
+		SELECT psn.sub_node_id
+		FROM plan_sub_nodes psn
+		JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		WHERE psn.plan_id = ?
+		ORDER BY sn.sort ASC, sn.id ASC`, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +92,49 @@ func (s *Store) loadPlanSubNodesTx(ctx context.Context, q interface {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// checkNewSubNodesVisibleTx 校验本次新增绑定到套餐的订阅节点均为可见状态；原本已绑定的隐藏节点不受影响。
+func checkNewSubNodesVisibleTx(ctx context.Context, tx *sql.Tx, existingIDs, nextIDs []int64) error {
+	if len(nextIDs) == 0 {
+		return nil
+	}
+	existing := make(map[int64]struct{}, len(existingIDs))
+	for _, id := range existingIDs {
+		existing[id] = struct{}{}
+	}
+	var added []int64
+	for _, id := range nextIDs {
+		if _, ok := existing[id]; !ok {
+			added = append(added, id)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM sub_nodes WHERE id IN (`+sqlPlaceholders(len(added))+`) AND visible = 0 ORDER BY sort ASC, id ASC`,
+		int64Args(added)...,
+	)
+	if err != nil {
+		return fmt.Errorf("store: check sub_nodes visibility: %w", err)
+	}
+	defer rows.Close()
+	var hiddenIDs []string
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("store: scan hidden sub_node id: %w", err)
+		}
+		hiddenIDs = append(hiddenIDs, strconv.FormatInt(id, 10))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(hiddenIDs) > 0 {
+		return fmt.Errorf("%w: ids=[%s]", ErrHiddenSubNode, strings.Join(hiddenIDs, ","))
+	}
+	return nil
 }
 
 func (s *Store) derivePlanInboundIDsTx(ctx context.Context, q interface {
@@ -147,7 +199,11 @@ func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 	}
 
 	if len(plans) > 0 {
-		irows, err := s.DB.QueryContext(ctx, `SELECT plan_id, sub_node_id FROM plan_sub_nodes ORDER BY plan_id ASC, sub_node_id ASC`)
+		irows, err := s.DB.QueryContext(ctx, `
+			SELECT psn.plan_id, psn.sub_node_id
+			FROM plan_sub_nodes psn
+			JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+			ORDER BY psn.plan_id ASC, sn.sort ASC, sn.id ASC`)
 		if err != nil {
 			return nil, fmt.Errorf("store: load plan_sub_nodes: %w", err)
 		}
@@ -219,6 +275,9 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 		return Plan{}, fmt.Errorf("store: plan last insert id: %w", err)
 	}
 	cleanSNs := dedupPositiveIDs(p.SubNodeIDs)
+	if err := checkNewSubNodesVisibleTx(ctx, tx, nil, cleanSNs); err != nil {
+		return Plan{}, err
+	}
 	for _, snid := range cleanSNs {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (?, ?)`, id, snid); err != nil {
 			return Plan{}, fmt.Errorf("store: insert plan_sub_node (%d,%d): %w", id, snid, err)
@@ -310,10 +369,13 @@ func (s *Store) UpdatePlan(ctx context.Context, p Plan) (Plan, []int64, error) {
 		return Plan{}, nil, fmt.Errorf("store: update plan %d: %w", p.ID, err)
 	}
 
+	cleanSNs := dedupPositiveIDs(p.SubNodeIDs)
+	if err := checkNewSubNodesVisibleTx(ctx, tx, oldPlan.SubNodeIDs, cleanSNs); err != nil {
+		return Plan{}, nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_sub_nodes WHERE plan_id = ?`, p.ID); err != nil {
 		return Plan{}, nil, fmt.Errorf("store: clear plan_sub_nodes %d: %w", p.ID, err)
 	}
-	cleanSNs := dedupPositiveIDs(p.SubNodeIDs)
 	for _, snid := range cleanSNs {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (?, ?)`, p.ID, snid); err != nil {
 			return Plan{}, nil, fmt.Errorf("store: insert plan_sub_node (%d,%d): %w", p.ID, snid, err)

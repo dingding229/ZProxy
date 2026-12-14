@@ -194,6 +194,10 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request) {
 		SubNodeIDs:     req.SubNodeIDs,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrHiddenSubNode) {
+			writeError(w, http.StatusBadRequest, "hidden_sub_node", "不能为套餐添加已隐藏的订阅节点，请先在订阅节点页取消隐藏后再勾选")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "plan name already exists")
 			return
@@ -317,6 +321,10 @@ func (s *Server) handleUpdatePlan(w http.ResponseWriter, r *http.Request) {
 
 	updated, affectedNodes, err := s.store.UpdatePlan(r.Context(), existing)
 	if err != nil {
+		if errors.Is(err, store.ErrHiddenSubNode) {
+			writeError(w, http.StatusBadRequest, "hidden_sub_node", "不能为套餐添加已隐藏的订阅节点，请先在订阅节点页取消隐藏后再勾选")
+			return
+		}
 		if errors.Is(err, store.ErrPortRangeExhausted) {
 			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
 			return

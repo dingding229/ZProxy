@@ -428,7 +428,7 @@ func (s *Store) UpdateSubNode(ctx context.Context, id int64, visible *bool, sort
 	return s.GetSubNode(ctx, id)
 }
 
-// ReorderSubNodes 在单个事务内批量更新订阅节点排序值。
+// ReorderSubNodes 在单个事务内批量更新订阅节点排序值，并将全部订阅节点的 sort 连续规范化为 10, 20, 30...。
 func (s *Store) ReorderSubNodes(ctx context.Context, items []SubNodeSortItem) error {
 	if len(items) == 0 {
 		return nil
@@ -451,6 +451,42 @@ func (s *Store) ReorderSubNodes(ctx context.Context, items []SubNodeSortItem) er
 			return fmt.Errorf("store: reorder sub_node %d: %w", it.ID, err)
 		}
 	}
+
+	type sortRow struct {
+		id   int64
+		sort int
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, sort FROM sub_nodes ORDER BY sort ASC, id ASC`)
+	if err != nil {
+		return fmt.Errorf("store: list sub_nodes for normalize: %w", err)
+	}
+	var ordered []sortRow
+	for rows.Next() {
+		var r sortRow
+		if err := rows.Scan(&r.id, &r.sort); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: scan sub_node for normalize: %w", err)
+		}
+		ordered = append(ordered, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("store: iterate sub_nodes for normalize: %w", err)
+	}
+	rows.Close()
+
+	for idx, r := range ordered {
+		want := (idx + 1) * 10
+		if r.sort != want {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE sub_nodes SET sort = ?, updated_at = ? WHERE id = ?`,
+				want, now, r.id,
+			); err != nil {
+				return fmt.Errorf("store: normalize sub_node %d sort: %w", r.id, err)
+			}
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit reorder sub_nodes: %w", err)
 	}
