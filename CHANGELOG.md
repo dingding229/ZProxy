@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+---
+
+## [1.0.7] - 2026-12-15
+
+Master 1.0.7 / Agent 1.0.2（Snell 协议识别需 Agent 1.0.2+）
+
 ### 新增
 - **用户门户外部代理来源与订阅合并（EXTSUB，纯 Go 自研）**：
   - 数据库迁移 `00009_user_ext_sources.sql` 新增 `user_ext_sources`、`user_ext_cache`（敏感 URL、手动节点与解析缓存均采用主控 `secret.key` 派生子密钥 AES-256-GCM 加密存储），并为 `users` 增加 `ext_sources_allowed`（`inherit`/`allow`/`deny`）、`ext_merge_enabled` 与 `ext_merge_position`（`before`/`after`）。
