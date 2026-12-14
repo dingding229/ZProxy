@@ -187,8 +187,15 @@ export function DashboardNodeHealthSection({
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                    <Badge className="text-[11px]" title={a.action}>
-                      {formatAuditActionLabel(a.action)}
+                    <Badge
+                      className="max-w-[180px] overflow-hidden text-[11px]"
+                      title={
+                        formatAuditActionLabel(a.action) !== a.action
+                          ? `${formatAuditActionLabel(a.action)} (${a.action})`
+                          : a.action
+                      }
+                    >
+                      <span className="truncate">{formatAuditActionLabel(a.action)}</span>
                     </Badge>
                     <strong className="truncate text-foreground">{a.target || a.actor}</strong>
                   </div>

@@ -2262,6 +2262,7 @@ async function main() {
       await runInteractionSubNodesAndPlans(authCtx),
       await runInteractionSubNodeCustomName(authCtx),
       await runInteractionTlsDomainWildcard(authCtx),
+      await runInteractionAgentLogsTab(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -4371,6 +4372,147 @@ async function runInteractionTlsDomainWildcard(context) {
         }, createdCertId)
         .catch(() => {})
     }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionAgentLogsTab(context) {
+  const name = 'interaction:agentlogs-tab-and-sse-cleanup'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+
+  // Track EventSource creation & close counts to verify zero SSE leaks on switch/unmount
+  await page.addInitScript(() => {
+    const NativeES = window.EventSource
+    const stats = { active: 0, created: 0, closed: 0, urls: [] }
+    window.__esStats = stats
+    window.EventSource = class TrackedEventSource extends NativeES {
+      constructor(url, init) {
+        super(url, init)
+        this.__closed = false
+        stats.active += 1
+        stats.created += 1
+        stats.urls.push(String(url))
+      }
+      close() {
+        if (!this.__closed) {
+          this.__closed = true
+          stats.active = Math.max(0, stats.active - 1)
+          stats.closed += 1
+        }
+        return super.close()
+      }
+    }
+  })
+
+  try {
+    // 1. 打开日志中心 ?tab=agent（默认选中首个在线节点并自动连接 Agent 日志流）
+    await page.goto(`${BASE_URL}/logs?tab=agent`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+
+    const nodeSelect = page.getByRole('button', { name: '选择节点' })
+    await nodeSelect.waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('实时连接中').waitFor({ state: 'visible', timeout: 15000 })
+
+    // 等待收到至少 1 行真实 Agent 日志（不用 waitForFunction，避免受 CSP default-src 'self' 限制）
+    await page.getByText(/显示\s+[1-9]\d*\s*\/\s*[1-9]\d*\s*行/).waitFor({ state: 'visible', timeout: 15000 })
+    await page.waitForTimeout(300)
+
+    // 亮色截图（日志中心节点日志标签，含真实 Agent 日志内容）
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'agent-logs-light.png'), fullPage: false })
+
+    const statsAfterOpen = await page.evaluate(() => window.__esStats)
+    if (!statsAfterOpen || statsAfterOpen.active !== 1 || statsAfterOpen.created < 1) {
+      issues.push(`打开 ?tab=agent 后期望 active EventSource=1，实际: ${JSON.stringify(statsAfterOpen)}`)
+    }
+
+    // 2. 切换到「访问日志」，验证 URL 更新且旧 SSE 连接已关闭
+    await page.getByRole('tab', { name: '访问日志' }).click()
+    await page.waitForURL((u) => u.searchParams.get('source') === 'access', { timeout: 8000 })
+    await page.waitForTimeout(300)
+    const statsAfterAccess = await page.evaluate(() => window.__esStats)
+    if (!statsAfterAccess || statsAfterAccess.active !== 1 || statsAfterAccess.closed < 1) {
+      issues.push(`切换访问日志后期望旧 SSE 关闭且 active=1，实际: ${JSON.stringify(statsAfterAccess)}`)
+    }
+
+    // 3. 切离到「主控日志」标签，验证所有节点 SSE 连接已彻底关闭（0 泄漏）
+    await page.getByRole('tab', { name: '主控日志' }).click()
+    await page.waitForURL((u) => u.searchParams.get('tab') === 'master', { timeout: 8000 })
+    await page.waitForTimeout(300)
+    const statsAfterMaster = await page.evaluate(() => window.__esStats)
+    if (!statsAfterMaster || statsAfterMaster.active !== 0) {
+      issues.push(`切离节点日志标签后期望 active EventSource=0，实际: ${JSON.stringify(statsAfterMaster)}`)
+    }
+
+    // 4. 在节点详情页日志标签点击「在日志中心打开」，验证正确跳回深链
+    const nodeId = SEED_IDS.node_id || 1
+    await page.goto(`${BASE_URL}/nodes/${nodeId}?tab=logs`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const openLink = page.getByRole('link', { name: '在日志中心打开' })
+    await openLink.waitFor({ state: 'visible', timeout: 10000 })
+    await openLink.click()
+    await page.waitForURL(
+      (u) =>
+        u.pathname.endsWith('/logs') &&
+        u.searchParams.get('tab') === 'agent' &&
+        u.searchParams.get('node') === String(nodeId) &&
+        u.searchParams.get('source') === 'agent',
+      { timeout: 10000 },
+    )
+    await page.getByText('实时连接中').waitFor({ state: 'visible', timeout: 15000 })
+    const statsAfterJump = await page.evaluate(() => window.__esStats)
+    if (!statsAfterJump || statsAfterJump.active !== 1) {
+      issues.push(`从节点详情跳转日志中心后期望 active EventSource=1，实际: ${JSON.stringify(statsAfterJump)}`)
+    }
+
+    // 5. 触发一次诊断包导出，打开「操作记录」标签，断言中文动作名「导出诊断包」且无任何单元格/徽标溢出，并截亮色图
+    await page.evaluate(async () => {
+      await fetch('/api/system/diagnostics.zip', { credentials: 'include' }).then((r) => r.arrayBuffer()).catch(() => {})
+    })
+    await page.goto(`${BASE_URL}/logs?tab=audit`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+    await page.locator('table tbody tr').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('导出诊断包').first().waitFor({ state: 'visible', timeout: 8000 })
+    const auditBodyText = await page.locator('table tbody').innerText()
+    if (auditBodyText.includes('system.diagnostics_export')) {
+      issues.push('操作记录表不应显示未翻译的原始英文 key system.diagnostics_export')
+    }
+    const overflowViolations = await page.evaluate(() => {
+      const bad = []
+      const cells = document.querySelectorAll('table tbody td')
+      for (const td of cells) {
+        const tdRect = td.getBoundingClientRect()
+        if (td.scrollWidth > td.clientWidth + 1) {
+          bad.push(`td scrollWidth(${td.scrollWidth}) > clientWidth(${td.clientWidth}): ${td.innerText.slice(0, 40)}`)
+        }
+        const badge = td.querySelector('span[title]')
+        if (badge) {
+          const br = badge.getBoundingClientRect()
+          if (br.right > tdRect.right + 1 || br.left < tdRect.left - 1) {
+            bad.push(`badge rect [${br.left.toFixed(1)}, ${br.right.toFixed(1)}] overflows td [${tdRect.left.toFixed(1)}, ${tdRect.right.toFixed(1)}]: ${badge.textContent}`)
+          }
+        }
+      }
+      return bad
+    })
+    if (overflowViolations.length > 0) {
+      issues.push(`操作记录表存在单元格/徽标溢出: ${overflowViolations.slice(0, 3).join('; ')}`)
+    }
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'audit-logs-light.png'), fullPage: false })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

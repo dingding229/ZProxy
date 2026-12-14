@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, Check, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import { CheckCircle2, Copy, Check, ExternalLink, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
+import { useNodes } from '@/api/nodes'
 import {
   useErrorLogs,
   useResolveAllErrorLogs,
@@ -11,6 +13,7 @@ import { copyText } from '@/lib/clipboard'
 import { fmtTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { Card, CardContent } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Drawer } from '@/components/ui/drawer'
@@ -63,6 +66,7 @@ function formatIssueCopyText(item: ErrorLogItem): string {
 
 export function IssuesTab() {
   const [source, setSource] = useState<string>('all')
+  const [nodeIdFilter, setNodeIdFilter] = useState<string>('all')
   const [level, setLevel] = useState<string>('all')
   const [resolved, setResolved] = useState<string>('unresolved')
   const [query, setQuery] = useState('')
@@ -71,13 +75,32 @@ export function IssuesTab() {
   const [copiedId, setCopiedId] = useState(false)
   const [confirmResolveAll, setConfirmResolveAll] = useState(false)
 
+  const { data: nodes = [] } = useNodes()
+
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 300)
     return () => window.clearTimeout(t)
   }, [query])
 
+  const parsedNodeId = source === 'agent' && nodeIdFilter !== 'all' ? Number(nodeIdFilter) : undefined
+
+  const nodeFilterOptions = useMemo(
+    () => [
+      { value: 'all', label: '全部节点' },
+      ...nodes.map((n) => ({
+        value: String(n.id),
+        label: n.name,
+        dot: n.online ? 'var(--color-success)' : 'var(--color-muted-foreground)',
+        badge: n.online ? '在线' : '离线',
+        searchText: n.address,
+      })),
+    ],
+    [nodes],
+  )
+
   const { data, isLoading, isError, error, refetch, isFetching } = useErrorLogs({
     source,
+    node_id: parsedNodeId,
     level,
     resolved,
     q: debouncedQuery,
@@ -89,7 +112,7 @@ export function IssuesTab() {
   const items = data?.items ?? []
   const total = data?.total ?? 0
   const unresolvedItems = items.filter((it) => it.resolved_at === 0)
-  const hasNarrowFilter = level !== 'all' || debouncedQuery.trim() !== ''
+  const hasNarrowFilter = level !== 'all' || debouncedQuery.trim() !== '' || Boolean(parsedNodeId)
   const resolveTargetCount = resolved === 'unresolved' ? total : unresolvedItems.length
 
   const handleToggleResolve = async (item: ErrorLogItem) => {
@@ -112,6 +135,7 @@ export function IssuesTab() {
     try {
       const res = await resolveAll.mutateAsync({
         source,
+        node_id: parsedNodeId,
         level,
         q: debouncedQuery,
       })
@@ -149,7 +173,10 @@ export function IssuesTab() {
           <Select
             ariaLabel="来源筛选"
             value={source}
-            onChange={setSource}
+            onChange={(v) => {
+              setSource(v)
+              if (v !== 'agent') setNodeIdFilter('all')
+            }}
             className="w-[132px] shrink-0"
             options={[
               { value: 'all', label: '全部来源' },
@@ -158,6 +185,18 @@ export function IssuesTab() {
               { value: 'web', label: '网页' },
             ]}
           />
+          {source === 'agent' && (
+            <Select
+              ariaLabel="按节点筛选"
+              value={nodeIdFilter}
+              onChange={setNodeIdFilter}
+              className="w-[172px] shrink-0"
+              menuClassName="min-w-[220px]"
+              searchable
+              searchPlaceholder="搜索节点…"
+              options={nodeFilterOptions}
+            />
+          )}
           <Select
             ariaLabel="级别筛选"
             value={level}
@@ -338,14 +377,27 @@ export function IssuesTab() {
         footer={
           selected ? (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void handleCopy(formatIssueCopyText(selected))}
-              >
-                {copiedId ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                复制
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleCopy(formatIssueCopyText(selected))}
+                >
+                  {copiedId ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                  复制
+                </Button>
+                {selected.source === 'agent' && selected.node_id > 0 && (
+                  <Link
+                    to="/logs"
+                    search={{ tab: 'agent', node: String(selected.node_id), source: 'agent' } as never}
+                    onClick={() => setSelected(null)}
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  >
+                    <ExternalLink className="size-3.5" />
+                    查看节点日志
+                  </Link>
+                )}
+              </div>
               <Button
                 variant={selected.resolved_at > 0 ? 'outline' : 'default'}
                 size="sm"

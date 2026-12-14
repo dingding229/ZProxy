@@ -22,18 +22,20 @@ const EVENT_TYPE_META: Record<
   'plan.expired': { label: '套餐已到期', variant: 'destructive' },
   'plan.status_changed': { label: '套餐状态变更', variant: 'info' },
   'sub.ip_banned': { label: '订阅防暴力封禁', variant: 'destructive' },
+  'node.quota_80': { label: '节点流量达 80%', variant: 'warning' },
+  'node.quota_100': { label: '节点流量用尽', variant: 'destructive' },
   'node.quota_exceeded': { label: '节点额度超额', variant: 'destructive' },
+  'node.quota_reset': { label: '节点额度重置', variant: 'info' },
+  'node.quota_period_adjusted': { label: '节点周期已调整', variant: 'info' },
+  'ip_block.auto_ban': { label: 'IP 自动屏蔽', variant: 'destructive' },
+  'inbound.cert_skipped': { label: '入站证书异常跳过', variant: 'warning' },
+  'agent_release.downloaded': { label: '下载 Agent 发行包', variant: 'info' },
+  'agent_release.verify_failed': { label: 'Agent 发行包验签失败', variant: 'destructive' },
 }
 
 const EVENT_TYPE_OPTIONS = [
   { value: '', label: '全部事件类型' },
-  { value: 'plan.quota_80', label: '套餐流量达 80%' },
-  { value: 'plan.quota_100', label: '套餐流量用尽' },
-  { value: 'plan.expiring_soon', label: '套餐即将到期' },
-  { value: 'plan.expired', label: '套餐已到期' },
-  { value: 'plan.status_changed', label: '套餐状态变更' },
-  { value: 'sub.ip_banned', label: '订阅防暴力封禁' },
-  { value: 'node.quota_exceeded', label: '节点额度超额' },
+  ...Object.entries(EVENT_TYPE_META).map(([value, meta]) => ({ value, label: meta.label })),
 ]
 
 function summarizePayload(payload: Record<string, unknown>): string {
@@ -149,8 +151,14 @@ export function EventsTab() {
                       <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
                         {fmtTime(ev.created_at, 'full')}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge variant={meta.variant}>{meta.label}</Badge>
+                      <TableCell className="max-w-[200px] overflow-hidden whitespace-nowrap">
+                        <Badge
+                          variant={meta.variant}
+                          title={meta.label !== ev.type ? `${meta.label} (${ev.type})` : ev.type}
+                          className="max-w-full overflow-hidden"
+                        >
+                          <span className="truncate">{meta.label}</span>
+                        </Badge>
                       </TableCell>
                       <TableCell className="whitespace-nowrap font-medium">{userLabel}</TableCell>
                       <TableCell>

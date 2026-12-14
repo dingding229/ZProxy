@@ -13,6 +13,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'auth.totp_recovery_regenerate': '重生成恢复码',
   'auth.totp_reset': '重置两步验证',
   'auth.unlock': '解锁管理员账号',
+  'auth.key_mismatch': '加密密钥不匹配',
   // 用户门户
   'portal.login': '门户登录',
   'portal.login_failed': '门户登录失败',
@@ -31,6 +32,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'node.reset_token': '重置节点令牌',
   'node.resync': '重发节点配置',
   'node.upgrade': '升级节点',
+  'node.upgrade.cancel': '取消节点升级',
   'node.batch_upgrade': '批量升级节点',
   'node.diag': '节点诊断',
   'node.logs_view': '查看节点日志',
@@ -147,6 +149,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'backup.restore': '恢复备份',
   'backup.remote_restore': '远程恢复备份',
   'backup.remote_upload': '上传远程备份',
+  'backup.remote_test': '测试远程备份',
   'backup.settings_update': '更新备份设置',
   'backup.remote_settings_update': '更新远程备份设置',
   'config_history.rollback': '回滚配置快照',
@@ -156,6 +159,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'system.update_ignore': '忽略版本更新',
   'system.log_level': '调整日志级别',
   'system.diagnostics': '导出诊断包',
+  'system.diagnostics_export': '导出诊断包',
   'system.error_log_resolve': '标记问题状态',
   'system.error_log_resolve_all': '批量标记问题已解决',
 }

@@ -72,6 +72,7 @@ export interface LogLevelResponse {
 
 export interface ErrorLogsQuery {
   source?: string
+  node_id?: number
   level?: string
   resolved?: string
   q?: string
@@ -82,6 +83,7 @@ export interface ErrorLogsQuery {
 export function useErrorLogs(params: ErrorLogsQuery) {
   const qs = new URLSearchParams()
   if (params.source && params.source !== 'all') qs.set('source', params.source)
+  if (params.node_id && params.node_id > 0) qs.set('node_id', String(params.node_id))
   if (params.level && params.level !== 'all') qs.set('level', params.level)
   if (params.resolved && params.resolved !== 'all') qs.set('resolved', params.resolved)
   if (params.q?.trim()) qs.set('q', params.q.trim())
@@ -124,6 +126,7 @@ export function useResolveErrorLog() {
 
 export interface ResolveAllErrorLogsParams {
   source?: string
+  node_id?: number
   level?: string
   q?: string
 }
@@ -132,8 +135,9 @@ export function useResolveAllErrorLogs() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (params?: ResolveAllErrorLogsParams) => {
-      const body: Record<string, string> = {}
+      const body: Record<string, string | number> = {}
       if (params?.source && params.source !== 'all') body.source = params.source
+      if (params?.node_id && params.node_id > 0) body.node_id = params.node_id
       if (params?.level && params.level !== 'all') body.level = params.level
       if (params?.q?.trim()) body.q = params.q.trim()
       return request<{ ok: boolean; resolved_count: number }>('api/system/error-logs/resolve-all', {

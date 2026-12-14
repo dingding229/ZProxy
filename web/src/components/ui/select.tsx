@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronDown, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export interface SelectOption {
@@ -8,6 +8,7 @@ export interface SelectOption {
   dot?: string
   disabled?: boolean
   badge?: string
+  searchText?: string
 }
 
 interface SelectProps {
@@ -20,6 +21,8 @@ interface SelectProps {
   menuClassName?: string
   disabled?: boolean
   ariaLabel?: string
+  searchable?: boolean
+  searchPlaceholder?: string
 }
 
 function findNextEnabled(options: SelectOption[], from: number, step: 1 | -1): number {
@@ -42,13 +45,27 @@ export function Select({
   menuClassName,
   disabled,
   ariaLabel,
+  searchable = false,
+  searchPlaceholder = '搜索…',
 }: SelectProps) {
   const [open, setOpen] = useState(false)
   const [activeIdx, setActiveIdx] = useState(-1)
+  const [search, setSearch] = useState('')
   const wrapRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const selected = options.find((o) => o.value === value)
+
+  const visibleOptions = useMemo(() => {
+    if (!searchable) return options
+    const kw = search.trim().toLowerCase()
+    if (!kw) return options
+    return options.filter((o) => {
+      const hay = `${o.label} ${o.badge ?? ''} ${o.searchText ?? ''}`.toLowerCase()
+      return hay.includes(kw)
+    })
+  }, [options, searchable, search])
 
   useEffect(() => {
     if (!open) return
@@ -84,16 +101,21 @@ export function Select({
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect()
     setAlignRight(Boolean(rect && window.innerWidth - rect.left < 200 && rect.right > 200))
+    setSearch('')
     const cur = options.findIndex((o) => o.value === value && !o.disabled)
     setActiveIdx(cur >= 0 ? cur : findNextEnabled(options, -1, 1))
     setOpen(true)
+    if (searchable) {
+      window.setTimeout(() => searchRef.current?.focus(), 0)
+    }
   }
 
   const commitIndex = (idx: number) => {
-    const opt = options[idx]
+    const opt = visibleOptions[idx]
     if (!opt || opt.disabled) return
     onChange(opt.value)
     setOpen(false)
+    setSearch('')
     triggerRef.current?.focus()
   }
 
@@ -108,16 +130,16 @@ export function Select({
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActiveIdx((cur) => findNextEnabled(options, cur, 1))
+      setActiveIdx((cur) => findNextEnabled(visibleOptions, cur, 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActiveIdx((cur) => findNextEnabled(options, cur < 0 ? 0 : cur, -1))
+      setActiveIdx((cur) => findNextEnabled(visibleOptions, cur < 0 ? 0 : cur, -1))
     } else if (e.key === 'Home') {
       e.preventDefault()
-      setActiveIdx(findNextEnabled(options, -1, 1))
+      setActiveIdx(findNextEnabled(visibleOptions, -1, 1))
     } else if (e.key === 'End') {
       e.preventDefault()
-      setActiveIdx(findNextEnabled(options, 0, -1))
+      setActiveIdx(findNextEnabled(visibleOptions, 0, -1))
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       if (activeIdx >= 0) commitIndex(activeIdx)
@@ -161,7 +183,28 @@ export function Select({
             menuClassName,
           )}
         >
-          {options.map((opt, idx) => {
+          {searchable && (
+            <div className="sticky top-0 z-10 bg-popover pb-1">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value)
+                    setActiveIdx(0)
+                  }}
+                  placeholder={searchPlaceholder}
+                  className="h-8 w-full rounded-[6px] border border-border bg-background pl-7 pr-2 text-[12.5px] text-foreground outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+          )}
+          {visibleOptions.length === 0 ? (
+            <div className="px-2.5 py-2 text-center text-[12px] text-muted-foreground">无匹配项</div>
+          ) : (
+            visibleOptions.map((opt, idx) => {
             const isSel = opt.value === value
             const isActive = idx === activeIdx
             return (
@@ -201,7 +244,8 @@ export function Select({
                 {isSel && <Check className="size-3.5 shrink-0" />}
               </button>
             )
-          })}
+          })
+          )}
         </div>
       )}
     </div>

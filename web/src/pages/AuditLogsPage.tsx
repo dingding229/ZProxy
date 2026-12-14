@@ -20,11 +20,12 @@ import { IpWithGeo } from '@/components/IpWithGeo'
 import { EventsTab } from '@/components/logs/EventsTab'
 import { IssuesTab } from '@/components/logs/IssuesTab'
 import { MasterLogsTab } from '@/components/logs/MasterLogsTab'
+import { AgentLogsTab } from '@/components/logs/AgentLogsTab'
 import { BackgroundTasksTab } from '@/components/logs/BackgroundTasksTab'
 
-type LogCenterTab = 'issues' | 'master' | 'tasks' | 'audit' | 'events'
+type LogCenterTab = 'issues' | 'master' | 'agent' | 'tasks' | 'audit' | 'events'
 
-const VALID_TABS = ['issues', 'master', 'tasks', 'audit', 'events'] as const
+const VALID_TABS = ['issues', 'master', 'agent', 'tasks', 'audit', 'events'] as const
 
 function formatActionLabel(action: string): string {
   return formatAuditActionLabel(action)
@@ -69,7 +70,7 @@ export function AuditLogsPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            运行问题聚合、主控实时日志、后台任务状态与操作审计记录
+            运行问题聚合、主控与节点实时日志、后台任务状态与操作审计记录
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -102,6 +103,7 @@ export function AuditLogsPage() {
               badge: unresolvedErrors > 0 ? unresolvedErrors : undefined,
             },
             { value: 'master', label: '主控日志' },
+            { value: 'agent', label: '节点日志' },
             { value: 'tasks', label: '后台任务' },
             { value: 'audit', label: '操作记录' },
             { value: 'events', label: '系统事件' },
@@ -113,6 +115,8 @@ export function AuditLogsPage() {
         <IssuesTab />
       ) : tab === 'master' ? (
         <MasterLogsTab />
+      ) : tab === 'agent' ? (
+        <AgentLogsTab />
       ) : tab === 'tasks' ? (
         <BackgroundTasksTab />
       ) : tab === 'events' ? (
@@ -146,13 +150,13 @@ export function AuditLogsPage() {
             <span className="text-[12px] text-muted-foreground">点击任意行可展开/收起完整详情</span>
           </div>
           <div className="hidden md:block">
-            <Table>
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[152px] whitespace-nowrap">时间</TableHead>
-                  <TableHead className="w-[136px] whitespace-nowrap">操作者</TableHead>
-                  <TableHead className="w-[156px] whitespace-nowrap">动作</TableHead>
-                  <TableHead className="w-[140px]">目标</TableHead>
+                  <TableHead className="w-[132px] whitespace-nowrap">操作者</TableHead>
+                  <TableHead className="w-[176px] min-w-[168px] whitespace-nowrap">动作</TableHead>
+                  <TableHead className="w-[160px] min-w-[140px]">目标</TableHead>
                   <TableHead>详情</TableHead>
                   <TableHead className="w-[188px]">来源 IP</TableHead>
                 </TableRow>
@@ -162,6 +166,9 @@ export function AuditLogsPage() {
                   const fullDetailStr = summarizeDetail(a.detail, true)
                   const shortDetailStr = summarizeDetail(a.detail, false)
                   const isExpanded = expandedId === a.id
+                  const actionLabel = formatActionLabel(a.action)
+                  const actionTitle =
+                    actionLabel !== a.action ? `${actionLabel} (${a.action})` : a.action
                   return (
                     <TableRow
                       key={a.id}
@@ -172,15 +179,20 @@ export function AuditLogsPage() {
                         {fmtTime(a.created_at, 'full')}
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap text-[12.5px]" title={a.actor}>
-                        {formatActorLabel(a.actor)}
+                        <TruncateCell text={formatActorLabel(a.actor)} />
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge title={a.action}>{formatActionLabel(a.action)}</Badge>
+                      <TableCell className="overflow-hidden whitespace-nowrap">
+                        <Badge
+                          title={actionTitle}
+                          className="max-w-full overflow-hidden"
+                        >
+                          <span className="truncate">{actionLabel}</span>
+                        </Badge>
                       </TableCell>
-                      <TableCell className="font-semibold">
+                      <TableCell className="overflow-hidden font-semibold">
                         <TruncateCell text={a.target || '—'} />
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="overflow-hidden">
                         <div
                           title={fullDetailStr}
                           className={
@@ -192,7 +204,7 @@ export function AuditLogsPage() {
                           {isExpanded ? fullDetailStr : shortDetailStr}
                         </div>
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="overflow-hidden text-muted-foreground">
                         <IpWithGeo ip={a.ip} />
                       </TableCell>
                     </TableRow>

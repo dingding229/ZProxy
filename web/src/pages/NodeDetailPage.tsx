@@ -363,7 +363,12 @@ export function NodeDetailPage({
       )}
       {activeTab === 'logs' && (
         <Suspense fallback={<Skeleton className="h-64 w-full" />}>
-          <NodeLogsPanel nodeId={node.id} nodeOnline={node.online} />
+          <NodeLogsPanel
+            nodeId={node.id}
+            nodeName={node.name}
+            nodeOnline={node.online}
+            showOpenInLogCenter
+          />
         </Suspense>
       )}
       {activeTab === 'settings' && (

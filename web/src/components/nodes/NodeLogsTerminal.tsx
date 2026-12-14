@@ -1,9 +1,12 @@
 import { memo, type RefObject } from 'react'
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ChevronDown,
   ChevronRight,
+  Loader2,
   Play,
+  RefreshCw,
   ScrollText,
   Terminal,
   WifiOff,
@@ -82,11 +85,14 @@ export function NodeLogsTerminal({
   nodeOnline,
   streaming,
   connState,
+  errorMessage,
   source,
   linesCount,
   filteredLines,
   expandedIds,
+  heightClassName = 'h-[360px]',
   onStartStreaming,
+  onRetry,
   onToggleExtra,
   onScrollToBottom,
 }: {
@@ -94,11 +100,14 @@ export function NodeLogsTerminal({
   nodeOnline: boolean
   streaming: boolean
   connState: ConnState
+  errorMessage?: string
   source: LogSource
   linesCount: number
   filteredLines: ParsedLogLine[]
   expandedIds: Set<number>
+  heightClassName?: string
   onStartStreaming: () => void
+  onRetry?: () => void
   onToggleExtra: (id: number) => void
   onScrollToBottom: () => void
 }) {
@@ -106,7 +115,10 @@ export function NodeLogsTerminal({
     <>
       <div
         ref={termRef}
-        className="tabular-mono h-[360px] overflow-y-auto bg-[#0c1218] py-2 text-[12px] leading-[1.6] text-[#e2e8f0]"
+        className={cn(
+          'tabular-mono overflow-y-auto bg-[#0c1218] py-2 text-[12px] leading-[1.6] text-[#e2e8f0]',
+          heightClassName,
+        )}
       >
         {!nodeOnline ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
@@ -117,6 +129,22 @@ export function NodeLogsTerminal({
             <div className="font-sans text-[12px]">
               Agent 重新连入上线后，可点击「开始查看实时日志」。
             </div>
+          </div>
+        ) : connState === 'error' && linesCount === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[#94a3b8]">
+            <AlertTriangle className="size-6 text-amber-400" />
+            <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
+              {errorMessage || '无法建立节点日志流'}
+            </div>
+            <div className="font-sans text-[12px]">
+              请确认节点在线、并发日志流未超限且 Agent 版本支持实时日志回传。
+            </div>
+            {onRetry && (
+              <Button variant="outline" size="sm" onClick={onRetry}>
+                <RefreshCw className="size-3.5" />
+                重新连接
+              </Button>
+            )}
           </div>
         ) : !streaming && linesCount === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[#94a3b8]">
@@ -130,6 +158,13 @@ export function NodeLogsTerminal({
               <Play className="size-3.5" />
               {connState === 'paused_hidden' ? '点击继续' : '开始查看实时日志'}
             </Button>
+          </div>
+        ) : connState === 'connecting' && linesCount === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
+            <Loader2 className="size-5 animate-spin opacity-80" />
+            <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
+              正在连接节点日志流…
+            </div>
           </div>
         ) : filteredLines.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">

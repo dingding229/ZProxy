@@ -1,5 +1,12 @@
 export type LogSource = 'agent' | 'access'
-export type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'paused_hidden'
+export type ConnState =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'offline'
+  | 'paused_hidden'
+  | 'error'
 
 export interface ParsedLogLine {
   id: number
@@ -12,7 +19,10 @@ export interface ParsedLogLine {
 }
 
 export const MAX_LINES = 500
+export const DEFAULT_HISTORY_LINES = 200
+export const HISTORY_LINE_OPTIONS = [200, 500, 1000] as const
 export const HIDDEN_DISCONNECT_MS = 30_000
+export const HANDSHAKE_TIMEOUT_MS = 12_000
 export const DROPPED_RE = /\[dropped\s+(\d+)\s+lines?\]/i
 
 function formatIsoShort(iso: string): string {
