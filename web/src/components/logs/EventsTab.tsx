@@ -26,6 +26,7 @@ const EVENT_TYPE_META: Record<
   'node.quota_100': { label: '节点流量用尽', variant: 'destructive' },
   'node.quota_exceeded': { label: '节点额度超额', variant: 'destructive' },
   'node.quota_reset': { label: '节点额度重置', variant: 'info' },
+  cloudflare_ips_updated: { label: 'Cloudflare 回源网段更新', variant: 'info' },
   'node.quota_period_adjusted': { label: '节点周期已调整', variant: 'info' },
   'ip_block.auto_ban': { label: 'IP 自动屏蔽', variant: 'destructive' },
   'inbound.cert_skipped': { label: '入站证书异常跳过', variant: 'warning' },

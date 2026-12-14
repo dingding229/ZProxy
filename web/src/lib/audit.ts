@@ -162,6 +162,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'system.diagnostics_export': '导出诊断包',
   'system.error_log_resolve': '标记问题状态',
   'system.error_log_resolve_all': '批量标记问题已解决',
+  'cloudflare_ips.update': '更新 Cloudflare 回源网段',
 }
 
 export function formatAuditActionLabel(action: string): string {
