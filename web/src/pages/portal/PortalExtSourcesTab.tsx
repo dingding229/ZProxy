@@ -49,6 +49,9 @@ function formatRefreshInterval(min: number): string {
 }
 
 function statusBadge(src: ExtSourceItem) {
+  if (src.syncing) {
+    return <Badge variant="default">同步中…</Badge>
+  }
   if (src.last_status === 'ok') {
     return <Badge variant="success">同步正常</Badge>
   }
@@ -63,7 +66,8 @@ export function PortalExtSourcesTab() {
   const settings = settingsQ.data
   const featureForbidden =
     settingsQ.error instanceof ApiError && settingsQ.error.status === 403
-  const canUse = Boolean(settings && settings.feature_enabled && settings.allowed)
+  // CS05: 后端 allowed 已统一计算全局开关与用户覆写（allow 可覆盖全局关闭）
+  const canUse = Boolean(settings?.allowed)
 
   const sourcesQ = usePortalExtSources(canUse)
   const updateSettingsMut = useUpdatePortalExtSettings()
@@ -127,8 +131,14 @@ export function PortalExtSourcesTab() {
   const handleRefresh = async (src: ExtSourceItem) => {
     setRefreshingId(src.id)
     try {
-      await refreshMut.mutateAsync(src.id)
-      toast.success(`已触发「${src.name}」刷新`)
+      const updated = await refreshMut.mutateAsync(src.id)
+      // C18: 根据刷新后真实状态提示成功节点数或失败原因与旧缓存保留状态
+      if (updated.last_status === 'error') {
+        const kept = updated.node_count > 0 ? `（已保留原有 ${updated.node_count} 个缓存节点）` : ''
+        toast.error(`「${src.name}」刷新失败：${updated.last_error || '上游拉取失败'}${kept}`)
+      } else {
+        toast.success(`「${src.name}」刷新完成，共 ${updated.node_count} 个可用节点`)
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         toast.error(err.message || '刷新过于频繁，每个来源每 5 分钟最多手动刷新 1 次')

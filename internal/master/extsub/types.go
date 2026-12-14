@@ -28,12 +28,46 @@ const (
 	DefaultMinRefreshMin     = 30
 	DefaultDefaultRefreshMin = 360 // 6 小时
 
-	MaxRegexLen     = 512
-	MaxRenameRules  = 20
-	MaxSourceName   = 64
-	MaxManualBytes  = 2 * 1024 * 1024
-	WatchdogJobName = "extsub_refresh"
+	MaxRegexLen       = 512
+	MaxRenameRules    = 20
+	MaxSourceName     = 64
+	MaxManualBytes    = 2 * 1024 * 1024
+	MaxRawParsedNodes = 5000
+	MaxSkippedNodes   = 500
+	MaxNodeNameLen    = 256
+	MaxCacheJSONBytes = 4 * 1024 * 1024 // 4 MiB 解密后缓存 JSON 上限（CS03）
+	WatchdogJobName   = "extsub_refresh"
 )
+
+// EffectiveAllowed 是全系统唯一的外部订阅权限判定函数（CS05）：
+// 全局开关表示「默认权限」：allow 覆盖全局关闭，deny 覆盖全局开启，inherit 跟随全局。
+func EffectiveAllowed(globalEnabled bool, userAllowed string) bool {
+	switch userAllowed {
+	case "allow":
+		return true
+	case "deny":
+		return false
+	default:
+		return globalEnabled
+	}
+}
+
+// ParseStatus 区分外部订阅解析结果状态（C07）。
+type ParseStatus string
+
+const (
+	ParseOK           ParseStatus = "ok"
+	ParseEmptySource  ParseStatus = "empty_source"
+	ParseUnrecognized ParseStatus = "unrecognized"
+	ParseMalformed    ParseStatus = "malformed"
+)
+
+// ParseResult 表示 ParseContent 的完整解析状态与节点包（C07）。
+type ParseResult struct {
+	Status ParseStatus
+	Bundle ParsedBundle
+	Error  string
+}
 
 var (
 	ErrFeatureDisabled = errors.New("extsub: feature disabled")

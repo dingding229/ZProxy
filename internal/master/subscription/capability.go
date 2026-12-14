@@ -289,6 +289,13 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 			return false, "Loon 对 Snell v4/v5 仅支持 http 混淆，不支持 tls 混淆"
 		}
 	}
+	if n.Plugin != "" {
+		switch profile {
+		case ClientXray, ClientShadowrocket, ClientSingBox, ClientMihomo, ClientStash:
+		default:
+			return false, fmt.Sprintf("%s 暂不支持 Shadowsocks SIP003 插件（%s）", profile, n.Plugin)
+		}
+	}
 	if n.ShadowTLS != nil {
 		switch profile {
 		case ClientMihomo, ClientSingBox, ClientSurge:

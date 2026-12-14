@@ -3,10 +3,12 @@ package extsub
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
-	"strconv"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
@@ -75,6 +77,11 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 		if name == "" {
 			name = fmt.Sprintf("%s:%d", n.Server, n.Port)
 		}
+		// CS03：限制重命名/前后缀后的节点名长度
+		if utf8.RuneCountInString(name) > MaxNodeNameLen {
+			r := []rune(name)
+			name = string(r[:MaxNodeNameLen])
+		}
 		n.Name = name
 		n.Source = subscription.SourceExternal
 		if n.Entry == "" {
@@ -100,31 +107,99 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 	return out, nil
 }
 
+// dedupeKey 对规范化后的完整连接配置计算 SHA-256 指纹，排除展示名称等非连接字段（C21）。
 func dedupeKey(n subscription.Node) string {
-	h := sha256.New()
-	write := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write([]byte{0})
+	alpn := append([]string(nil), n.ALPN...)
+	sort.Strings(alpn)
+	type canonicalConn struct {
+		Protocol        string                      `json:"protocol"`
+		Combo           subscription.ProtoCombo     `json:"combo"`
+		Server          string                      `json:"server"`
+		Port            int                         `json:"port"`
+		UDP             bool                        `json:"udp"`
+		UUID            string                      `json:"uuid,omitempty"`
+		Username        string                      `json:"username,omitempty"`
+		Password        string                      `json:"password,omitempty"`
+		Method          string                      `json:"method,omitempty"`
+		Plugin          string                      `json:"plugin,omitempty"`
+		PluginOpts      string                      `json:"plugin_opts,omitempty"`
+		ServerKey       string                      `json:"server_key,omitempty"`
+		UserKey         string                      `json:"user_key,omitempty"`
+		Transport       string                      `json:"transport,omitempty"`
+		WSPath          string                      `json:"ws_path,omitempty"`
+		WSHost          string                      `json:"ws_host,omitempty"`
+		GRPCServiceName string                      `json:"grpc_service_name,omitempty"`
+		XHTTPPath       string                      `json:"xhttp_path,omitempty"`
+		XHTTPHost       string                      `json:"xhttp_host,omitempty"`
+		XHTTPMode       string                      `json:"xhttp_mode,omitempty"`
+		XHTTPExtra      string                      `json:"xhttp_extra,omitempty"`
+		Security        string                      `json:"security,omitempty"`
+		Flow            string                      `json:"flow,omitempty"`
+		Encryption      string                      `json:"encryption,omitempty"`
+		SNI             string                      `json:"sni,omitempty"`
+		ALPN            []string                    `json:"alpn,omitempty"`
+		Fingerprint     string                      `json:"fingerprint,omitempty"`
+		PublicKey       string                      `json:"public_key,omitempty"`
+		ShortID         string                      `json:"short_id,omitempty"`
+		SpiderX         string                      `json:"spider_x,omitempty"`
+		Insecure        bool                        `json:"insecure,omitempty"`
+		Obfs            string                      `json:"obfs,omitempty"`
+		ObfsPassword    string                      `json:"obfs_password,omitempty"`
+		PortHopping     string                      `json:"port_hopping,omitempty"`
+		UpMbps          int                         `json:"up_mbps,omitempty"`
+		DownMbps        int                         `json:"down_mbps,omitempty"`
+		SnellVersion    int                         `json:"snell_version,omitempty"`
+		SnellObfs       string                      `json:"snell_obfs,omitempty"`
+		SnellMode       string                      `json:"snell_mode,omitempty"`
+		SnellPSK        string                      `json:"snell_psk,omitempty"`
+		ShadowTLS       *subscription.ShadowTLSNode `json:"shadow_tls,omitempty"`
 	}
-	write(n.UUID)
-	write(n.Username)
-	write(n.Password)
-	write(n.Method)
-	write(n.ServerKey)
-	write(n.UserKey)
-	write(n.SnellPSK)
-	write(n.Transport)
-	write(n.WSPath)
-	write(n.WSHost)
-	write(n.GRPCServiceName)
-	write(n.XHTTPPath)
-	write(n.Security)
-	write(n.SNI)
-	write(n.PublicKey)
-	write(n.ShortID)
-	write(n.ObfsPassword)
-	credHash := hex.EncodeToString(h.Sum(nil))[:16]
-	return strings.ToLower(n.Protocol) + "|" + strings.ToLower(strings.TrimSpace(n.Server)) + "|" + strconv.Itoa(n.Port) + "|" + credHash
+	c := canonicalConn{
+		Protocol:        strings.ToLower(strings.TrimSpace(n.Protocol)),
+		Combo:           n.Combo,
+		Server:          strings.ToLower(strings.TrimSpace(n.Server)),
+		Port:            n.Port,
+		UDP:             n.UDP,
+		UUID:            n.UUID,
+		Username:        n.Username,
+		Password:        n.Password,
+		Method:          strings.ToLower(strings.TrimSpace(n.Method)),
+		Plugin:          strings.TrimSpace(n.Plugin),
+		PluginOpts:      strings.TrimSpace(n.PluginOpts),
+		ServerKey:       n.ServerKey,
+		UserKey:         n.UserKey,
+		Transport:       strings.ToLower(strings.TrimSpace(n.Transport)),
+		WSPath:          n.WSPath,
+		WSHost:          strings.ToLower(strings.TrimSpace(n.WSHost)),
+		GRPCServiceName: n.GRPCServiceName,
+		XHTTPPath:       n.XHTTPPath,
+		XHTTPHost:       strings.ToLower(strings.TrimSpace(n.XHTTPHost)),
+		XHTTPMode:       strings.ToLower(strings.TrimSpace(n.XHTTPMode)),
+		XHTTPExtra:      n.XHTTPExtra,
+		Security:        strings.ToLower(strings.TrimSpace(n.Security)),
+		Flow:            n.Flow,
+		Encryption:      n.Encryption,
+		SNI:             strings.ToLower(strings.TrimSpace(n.SNI)),
+		ALPN:            alpn,
+		Fingerprint:     strings.ToLower(strings.TrimSpace(n.Fingerprint)),
+		PublicKey:       n.PublicKey,
+		ShortID:         n.ShortID,
+		SpiderX:         n.SpiderX,
+		Insecure:        n.Insecure,
+		Obfs:            strings.ToLower(strings.TrimSpace(n.Obfs)),
+		ObfsPassword:    n.ObfsPassword,
+		PortHopping:     n.PortHopping,
+		UpMbps:          n.UpMbps,
+		DownMbps:        n.DownMbps,
+		SnellVersion:    n.SnellVersion,
+		SnellObfs:       strings.ToLower(strings.TrimSpace(n.SnellObfs)),
+		SnellMode:       strings.ToLower(strings.TrimSpace(n.SnellMode)),
+		SnellPSK:        n.SnellPSK,
+		ShadowTLS:       n.ShadowTLS,
+	}
+	raw, _ := json.Marshal(c)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // MergeExternalNodes 将外部节点按 position（before/after）与 ZProxy 节点合并，

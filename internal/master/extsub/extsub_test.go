@@ -2,7 +2,9 @@ package extsub
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -322,5 +324,231 @@ func TestSSRFProtectionAndLimits(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected self panel host blocked, got nil")
+	}
+}
+
+// TestEffectiveAllowed_AllSixCombinations 验证 CS05 权限矩阵：
+// 全局开关作为默认权限，allow 覆盖全局关闭，deny 覆盖全局开启，inherit 跟随全局。
+func TestEffectiveAllowed_AllSixCombinations(t *testing.T) {
+	cases := []struct {
+		global bool
+		mode   string
+		want   bool
+	}{
+		{false, store.ExtSourcesAllowedInherit, false},
+		{false, store.ExtSourcesAllowedAllow, true},
+		{false, store.ExtSourcesAllowedDeny, false},
+		{true, store.ExtSourcesAllowedInherit, true},
+		{true, store.ExtSourcesAllowedAllow, true},
+		{true, store.ExtSourcesAllowedDeny, false},
+	}
+	for _, tc := range cases {
+		if got := EffectiveAllowed(tc.global, tc.mode); got != tc.want {
+			t.Errorf("EffectiveAllowed(%v, %q) = %v, want %v", tc.global, tc.mode, got, tc.want)
+		}
+	}
+}
+
+// TestParseContentDetailed_Statuses 验证 C07 区分维护页/损坏配置/空源/正常。
+func TestParseContentDetailed_Statuses(t *testing.T) {
+	if r := ParseContentDetailed([]byte("   \n\t  ")); r.Status != ParseEmptySource {
+		t.Fatalf("empty input: got %s, want %s", r.Status, ParseEmptySource)
+	}
+	htmlMaint := `<!DOCTYPE html><html><head><title>503 Maintenance</title></head><body>Under maintenance</body></html>`
+	if r := ParseContentDetailed([]byte(htmlMaint)); r.Status != ParseUnrecognized || r.Error == "" {
+		t.Fatalf("HTML maintenance page: got status=%s err=%q, want ParseUnrecognized", r.Status, r.Error)
+	}
+	brokenYAML := "proxies:\n  - name: [unclosed\n    type: ss\n"
+	if r := ParseContentDetailed([]byte(brokenYAML)); r.Status != ParseMalformed || r.Error == "" {
+		t.Fatalf("broken YAML: got status=%s err=%q, want ParseMalformed", r.Status, r.Error)
+	}
+	brokenJSON := `{"outbounds": [{"type": "vless",`
+	if r := ParseContentDetailed([]byte(brokenJSON)); r.Status != ParseMalformed || r.Error == "" {
+		t.Fatalf("broken JSON: got status=%s err=%q, want ParseMalformed", r.Status, r.Error)
+	}
+	garbage := "this is just some random login expired text"
+	if r := ParseContentDetailed([]byte(garbage)); r.Status != ParseUnrecognized {
+		t.Fatalf("unrecognized text: got status=%s, want ParseUnrecognized", r.Status)
+	}
+	okURI := "socks5://u:p@198.51.100.1:1080#S5"
+	if r := ParseContentDetailed([]byte(okURI)); r.Status != ParseOK || len(r.Bundle.Nodes) != 1 {
+		t.Fatalf("valid URI: got status=%s nodes=%d", r.Status, len(r.Bundle.Nodes))
+	}
+}
+
+// TestSSPercentUnescapeAndSIP003AndVMessAndSurge 验证 C11、C12、C13、C14、C20、C21。
+func TestSSPercentUnescapeAndSIP003AndVMessAndSurge(t *testing.T) {
+	// C11: SS2022 URI 百分号转义（%2B / %2F / %3D）还原
+	ss2022URI := "ss://2022-blake3-aes-256-gcm:abc%2Bdef%2F123%3D@198.51.100.1:8388#SS2022%2520Node"
+	res := ParseContentDetailed([]byte(ss2022URI))
+	if res.Status != ParseOK || len(res.Bundle.Nodes) != 1 {
+		t.Fatalf("parse ss2022 failed: %+v", res)
+	}
+	n := res.Bundle.Nodes[0]
+	if n.Method != "2022-blake3-aes-256-gcm" || n.Password != "abc+def/123=" {
+		t.Fatalf("C11 failed: method=%q password=%q", n.Method, n.Password)
+	}
+	// C20: fragment 仅解码一次（%2520 -> %20，而不是空格）
+	if n.Name != "SS2022%20Node" {
+		t.Fatalf("C20 failed: expected single-decoded fragment 'SS2022%%20Node', got %q", n.Name)
+	}
+
+	// C12: SIP003 plugin 在 URI/Clash/sing-box 完整渲染，在 Surge/QX/Loon/Egern 带明确原因跳过
+	ssPluginURI := "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pw1")) + "@198.51.100.2:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#SS-Obfs"
+	pRes := ParseContentDetailed([]byte(ssPluginURI))
+	if len(pRes.Bundle.Nodes) != 1 {
+		t.Fatalf("parse ss plugin failed: %+v", pRes)
+	}
+	pn := pRes.Bundle.Nodes[0]
+	if pn.Plugin != "obfs-local" || pn.PluginOpts != "obfs=http;obfs-host=cdn.example.com" {
+		t.Fatalf("C12 parse plugin failed: plugin=%q opts=%q", pn.Plugin, pn.PluginOpts)
+	}
+	for _, target := range []subscription.Target{subscription.TargetURI, subscription.TargetClash, subscription.TargetSingBox} {
+		out := subscription.Render(target, []subscription.Node{pn})
+		if len(out.Nodes) != 1 || !out.Nodes[0].Included {
+			t.Fatalf("C12 target=%s expected included, got %+v", target, out.Nodes)
+		}
+		renderedText := out.Content
+		if target == subscription.TargetURI {
+			if raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(out.Content)); derr == nil {
+				renderedText = string(raw)
+			}
+		}
+		wantPlugin := "obfs-local"
+		if target == subscription.TargetClash {
+			wantPlugin = "plugin: obfs"
+		}
+		if !strings.Contains(renderedText, wantPlugin) {
+			t.Fatalf("C12 target=%s missing plugin (%s) in rendered output:\n%s", target, wantPlugin, renderedText)
+		}
+	}
+	for _, target := range []subscription.Target{subscription.TargetSurge, subscription.TargetQX, subscription.TargetLoon, subscription.TargetEgern} {
+		out := subscription.Render(target, []subscription.Node{pn})
+		if len(out.Nodes) != 1 || out.Nodes[0].Included || !strings.Contains(out.Nodes[0].Reason, "SIP003") {
+			t.Fatalf("C12 target=%s expected skipped with SIP003 reason, got %+v", target, out.Nodes)
+		}
+	}
+
+	// C13: VMess 不支持的传输（grpc/kcp/h2）跳过并记录原因，不再静默改写成 tcp
+	vmessGRPC := `{"v":"2","ps":"VM-GRPC","add":"198.51.100.3","port":"443","id":"11111111-1111-1111-1111-111111111111","aid":"0","net":"grpc","path":"svc","tls":"tls"}`
+	vmRes := ParseContentDetailed([]byte("vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessGRPC))))
+	if len(vmRes.Bundle.Nodes) != 0 || len(vmRes.Bundle.Skipped) != 1 || !strings.Contains(vmRes.Bundle.Skipped[0].Reason, "grpc") {
+		t.Fatalf("C13 failed: expected grpc vmess skipped with reason, got nodes=%d skipped=%+v", len(vmRes.Bundle.Nodes), vmRes.Bundle.Skipped)
+	}
+
+	// C14: Surge/Loon 含 Base64 `=`/`==` 位置参数 + udp=true 与 udp-relay=true
+	surgeLoon := `
+[Proxy]
+Loon-SS = Shadowsocks, 198.51.100.40, 8388, aes-256-gcm, "abc123==", udp=true
+Surge-HTTP = https, 198.51.100.41, 8443, user1, pass==, sni=hp.example.com
+Surge-SS = ss, 198.51.100.42, 8388, encrypt-method=aes-256-gcm, password=pw==, udp-relay=true
+`
+	slRes := ParseContentDetailed([]byte(surgeLoon))
+	if slRes.Status != ParseOK || len(slRes.Bundle.Nodes) != 3 {
+		t.Fatalf("C14 failed: status=%s nodes=%+v skipped=%+v", slRes.Status, slRes.Bundle.Nodes, slRes.Bundle.Skipped)
+	}
+	if slRes.Bundle.Nodes[0].Method != "aes-256-gcm" || slRes.Bundle.Nodes[0].Password != "abc123==" || !slRes.Bundle.Nodes[0].UDP {
+		t.Fatalf("C14 Loon-SS unexpected: %+v", slRes.Bundle.Nodes[0])
+	}
+	if slRes.Bundle.Nodes[1].Password != "pass==" || slRes.Bundle.Nodes[1].SNI != "hp.example.com" {
+		t.Fatalf("C14 Surge-HTTP unexpected: %+v", slRes.Bundle.Nodes[1])
+	}
+	if slRes.Bundle.Nodes[2].Password != "pw==" || !slRes.Bundle.Nodes[2].UDP {
+		t.Fatalf("C14 Surge-SS unexpected: %+v", slRes.Bundle.Nodes[2])
+	}
+
+	// C21: 去重键包含完整连接字段（不同 SNI 不应合并）
+	dedupeNodes := []subscription.Node{
+		{Name: "A", Protocol: wire.ProtoVLESS, Server: "198.51.100.50", Port: 443, UUID: "u1", SNI: "a.example.com", Security: "tls"},
+		{Name: "B", Protocol: wire.ProtoVLESS, Server: "198.51.100.50", Port: 443, UUID: "u1", SNI: "b.example.com", Security: "tls"},
+		{Name: "C", Protocol: wire.ProtoVLESS, Server: "198.51.100.50", Port: 443, UUID: "u1", SNI: "a.example.com", Security: "tls"},
+	}
+	deduped, err := ApplyPipeline(dedupeNodes, Options{Dedupe: true})
+	if err != nil {
+		t.Fatalf("ApplyPipeline dedupe: %v", err)
+	}
+	if len(deduped) != 2 || deduped[0].SNI != "a.example.com" || deduped[1].SNI != "b.example.com" {
+		t.Fatalf("C21 dedupe failed: %+v", deduped)
+	}
+}
+
+// TestFetchDeflateZlibAndRaw 验证 C23：deflate 同时兼容 RFC 1950 (zlib) 与 RFC 1951 (raw deflate)。
+func TestFetchDeflateZlibAndRaw(t *testing.T) {
+	payload := []byte("socks5://u:p@198.51.100.1:1080#DeflateOK\n")
+
+	var zlibBuf bytes.Buffer
+	zw := zlib.NewWriter(&zlibBuf)
+	_, _ = zw.Write(payload)
+	_ = zw.Close()
+
+	var rawBuf bytes.Buffer
+	fw, _ := flate.NewWriter(&rawBuf, flate.DefaultCompression)
+	_, _ = fw.Write(payload)
+	_ = fw.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "deflate")
+		if r.URL.Path == "/zlib" {
+			_, _ = w.Write(zlibBuf.Bytes())
+		} else {
+			_, _ = w.Write(rawBuf.Bytes())
+		}
+	}))
+	defer srv.Close()
+
+	f := NewFetcher()
+	for _, path := range []string{"/zlib", "/raw"} {
+		res, err := f.Fetch(context.Background(), srv.URL+path, FetchOptions{
+			Timeout:       3 * time.Second,
+			TestAllowCIDR: "127.0.0.1/32",
+		})
+		if err != nil {
+			t.Fatalf("C23 fetch %s failed: %v", path, err)
+		}
+		if string(res.Body) != string(payload) {
+			t.Fatalf("C23 fetch %s body=%q, want %q", path, string(res.Body), string(payload))
+		}
+	}
+}
+
+// TestRenderAndReimportRoundTrip 验证 ZProxy 导出的 URI/Clash/sing-box/Surge/Loon 重新导入解析往返一致。
+func TestRenderAndReimportRoundTrip(t *testing.T) {
+	nodes := []subscription.Node{
+		{
+			Name: "RT-SS", Protocol: wire.ProtoSS2022, Combo: subscription.ComboSS2022AES,
+			Server: "198.51.100.1", Port: 8388, Method: "2022-blake3-aes-256-gcm", Password: "pw+1/2==", UDP: true,
+		},
+		{
+			Name: "RT-Trojan", Protocol: wire.ProtoTrojan, Combo: subscription.ComboTrojanTCPTLS,
+			Server: "198.51.100.2", Port: 443, Password: "trpw", Security: "tls", SNI: "tr.example.com", UDP: true,
+		},
+		{
+			Name: "RT-HY2", Protocol: wire.ProtoHysteria2, Combo: subscription.ComboHysteria2,
+			Server: "198.51.100.3", Port: 8443, Password: "hypw", Security: "tls", SNI: "hy.example.com", UDP: true,
+		},
+	}
+
+	targets := []subscription.Target{
+		subscription.TargetURI,
+		subscription.TargetClash,
+		subscription.TargetSingBox,
+		subscription.TargetSurge,
+		subscription.TargetLoon,
+	}
+	for _, tgt := range targets {
+		rendered := subscription.Render(tgt, nodes)
+		reimported := ParseContentDetailed([]byte(rendered.Content))
+		if reimported.Status != ParseOK {
+			t.Fatalf("round-trip target=%s parse status=%s err=%s\ncontent:\n%s", tgt, reimported.Status, reimported.Error, rendered.Content)
+		}
+		if len(reimported.Bundle.Nodes) != len(nodes) {
+			t.Fatalf("round-trip target=%s got %d nodes, want %d\ncontent:\n%s", tgt, len(reimported.Bundle.Nodes), len(nodes), rendered.Content)
+		}
+		for i, want := range nodes {
+			got := reimported.Bundle.Nodes[i]
+			if got.Protocol != want.Protocol || got.Server != want.Server || got.Port != want.Port {
+				t.Fatalf("round-trip target=%s node[%d] mismatch: got %+v, want %+v", tgt, i, got, want)
+			}
+		}
 	}
 }

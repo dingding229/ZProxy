@@ -1,8 +1,10 @@
 package extsub
 
 import (
+	"bufio"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +13,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -20,10 +21,6 @@ import (
 )
 
 const (
-	// TestAllowCIDREnv 仅限集成测试在隔离 docker 容器网络中放行测试订阅源私网 CIDR；
-	// 生产环境切勿设置该环境变量（参见 docs/DEPLOY.md）。
-	TestAllowCIDREnv = "ZPROXY_EXTSUB_TEST_ALLOW_CIDR"
-
 	UserAgentDefault = "ZProxy-ExtSub/1.0"
 	UserAgentClash   = "clash.meta"
 )
@@ -91,10 +88,7 @@ func defaultLocalInterfaceAddrs() ([]netip.Addr, error) {
 }
 
 func parseAllowPrefixes(raw string) []netip.Prefix {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv(TestAllowCIDREnv))
-	}
+	raw = strings.TrimSpace(readTestAllowCIDR(raw))
 	if raw == "" {
 		return nil
 	}
@@ -371,9 +365,21 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string, opts FetchOptions) (
 		defer gz.Close()
 		reader = io.LimitReader(gz, maxBytes+1)
 	case "deflate":
-		fr := flate.NewReader(rawLimited)
-		defer fr.Close()
-		reader = io.LimitReader(fr, maxBytes+1)
+		// C23：同时兼容 RFC 1950 zlib 封装的 deflate 与 RFC 1951 原始 deflate
+		br := bufio.NewReader(rawLimited)
+		hdr, perr := br.Peek(2)
+		if perr == nil && isZlibHeader(hdr[0], hdr[1]) {
+			zr, zerr := zlib.NewReader(br)
+			if zerr != nil {
+				return FetchResult{}, fmt.Errorf("deflate(zlib) 解压失败: %v", zerr)
+			}
+			defer zr.Close()
+			reader = io.LimitReader(zr, maxBytes+1)
+		} else {
+			fr := flate.NewReader(br)
+			defer fr.Close()
+			reader = io.LimitReader(fr, maxBytes+1)
+		}
 	default:
 		return FetchResult{}, fmt.Errorf("不支持的内容编码: %s", ce)
 	}
@@ -390,6 +396,16 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string, opts FetchOptions) (
 		Body: body,
 		ETag: resp.Header.Get("ETag"),
 	}, nil
+}
+
+func isZlibHeader(cmf, flg byte) bool {
+	if (cmf & 0x0f) != 8 {
+		return false
+	}
+	if (cmf >> 4) > 7 {
+		return false
+	}
+	return (int(cmf)*256+int(flg))%31 == 0
 }
 
 func selectUA(mode string) string {

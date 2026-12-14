@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 
 	"zproxy/internal/master/store"
@@ -35,7 +36,15 @@ func parseShadowsocksNode(inb store.Inbound, u store.User, landingNode store.Nod
 func renderShadowsocksURI(_ Target, n Node) (string, bool) {
 	// SIP002: base64url_nopad(method:password)
 	userInfo := base64.RawURLEncoding.EncodeToString([]byte(n.Method + ":" + n.Password))
-	return fmt.Sprintf("ss://%s@%s#%s", userInfo, formatHostPort(n.Server, n.Port), encodeFragment(n.Name)), true
+	q := ""
+	if n.Plugin != "" {
+		spec := n.Plugin
+		if n.PluginOpts != "" {
+			spec += ";" + n.PluginOpts
+		}
+		q = "?plugin=" + url.QueryEscape(spec)
+	}
+	return fmt.Sprintf("ss://%s@%s%s#%s", userInfo, formatHostPort(n.Server, n.Port), q, encodeFragment(n.Name)), true
 }
 
 func renderShadowsocksClash(_ Target, n Node) (map[string]any, bool) {
@@ -55,19 +64,64 @@ func renderShadowsocksClash(_ Target, n Node) (map[string]any, bool) {
 			"password": n.ShadowTLS.Password,
 			"version":  n.ShadowTLS.Version,
 		}
+	} else if n.Plugin != "" {
+		pluginName := n.Plugin
+		if pluginName == "obfs-local" || pluginName == "simple-obfs" {
+			pluginName = "obfs"
+		}
+		m["plugin"] = pluginName
+		if opts := parseSIP003PluginOpts(n.PluginOpts); len(opts) > 0 {
+			m["plugin-opts"] = opts
+		}
 	}
 	return m, true
 }
 
+func parseSIP003PluginOpts(raw string) map[string]any {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := make(map[string]any)
+	for _, seg := range strings.Split(raw, ";") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(seg, "="); ok {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			switch k {
+			case "obfs":
+				out["mode"] = v
+			case "obfs-host":
+				out["host"] = v
+			default:
+				out[k] = v
+			}
+		} else {
+			out[seg] = true
+		}
+	}
+	return out
+}
+
 func renderShadowsocksSingBox(_ Target, n Node) (map[string]any, bool) {
-	return map[string]any{
+	m := map[string]any{
 		"type":        "shadowsocks",
 		"tag":         n.Name,
 		"server":      n.Server,
 		"server_port": n.Port,
 		"method":      n.Method,
 		"password":    n.Password,
-	}, true
+	}
+	if n.Plugin != "" {
+		m["plugin"] = n.Plugin
+		if n.PluginOpts != "" {
+			m["plugin_opts"] = n.PluginOpts
+		}
+	}
+	return m, true
 }
 
 func renderShadowsocksSurge(n Node) (string, bool) {

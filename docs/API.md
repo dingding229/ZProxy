@@ -814,7 +814,7 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 ## 19. 用户门户外部代理来源与订阅合并（EXTSUB）
 
-> 全局默认关闭（`portal.ext_sources_enabled = false`）。需管理员在设置页开启全局开关或对单个用户设置 `ext_sources_allowed = allow`。
+> 全局开关 `portal.ext_sources_enabled` 默认关闭（`false`），语义为默认权限：`ext_sources_allowed = allow` 可在全局关闭时单独允许该用户，`deny` 可在全局开启时单独禁止，`inherit` 跟随全局开关。管理端订阅预览（`GET /api/users/{id}/subscription?preview=1`）仅输出 ZProxy 自身节点，不合并用户个人外部节点。
 
 ### 19.1 管理端控制接口
 
@@ -831,8 +831,8 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 ### 19.2 门户接口（需门户会话 `withPortalAuth`）
 
-- `GET /api/portal/ext-settings`：始终返回 `200` 与 `{feature_enabled, allowed, merge_enabled, merge_position, limits}`。
-- 其余接口在未开启或无权限时一律返回 `403`（`error.code = "feature_disabled"`）；访问他人资源 `id` 一律返回 `404`：
+- `GET /api/portal/ext-settings`：始终返回 `200` 与 `{feature_enabled, allowed, merge_enabled, merge_position, limits}`（其中 `allowed` 已按全局开关与用户覆写统一计算）。
+- 其余接口在 `!allowed` 时一律返回 `403`（`error.code = "feature_disabled"`）；访问他人资源 `id` 一律返回 `404`；创建/更新/预览接口的请求体上限为 `clamp(portal_ext_sources_max_bytes * 1.5, 1 MiB, 16 MiB)`：
   - `PUT /api/portal/ext-settings`：更新 `{merge_enabled?, merge_position?}`（`before` / `after`）。
   - `GET /api/portal/ext-sources`：列出本人全部外部来源（含 `url_host`、节点数、跳过数、最近状态与错误）。
   - `POST /api/portal/ext-sources`：新建 `url` 或 `manual` 来源（`url` 类型创建后异步拉取，`manual` 同步解析）。

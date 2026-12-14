@@ -392,6 +392,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		}
 		s.extSub = extsub.NewService(st, dataDir, log)
 	}
+	if s.extSub != nil && s.bgJobs != nil {
+		s.extSub.SetBgJobStarter(s.bgJobs.TryStart)
+	}
 	if h != nil && st != nil {
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
