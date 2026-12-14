@@ -41,6 +41,7 @@ type AuditController struct {
 	sniffProbed       bool
 	sniffLastErr      string
 	hadAuditNFT       bool
+	idleReconciled    bool
 	warnings          []string
 	closed            bool
 	rawRules          wire.AccessRulesApply
@@ -49,6 +50,7 @@ type AuditController struct {
 	bindingGenSeq     atomic.Uint64
 	policyGen         atomic.Uint64
 	unattributedCount atomic.Uint64
+	udpTruncatedCount atomic.Uint64
 }
 
 func NewAuditController(dataDir string, al *accesslog.Logger, log *slog.Logger) *AuditController {
@@ -107,7 +109,7 @@ func (c *AuditController) SniffStatus() *wire.SnellSniffStatus {
 	return st
 }
 
-// Sync 按当前活跃的「已开启访问日志的 Snell 用户列表」同步 DNS 代理、nftables 规则与 conntrack 监听。
+// Sync 按当前活跃的「已开启访问日志的 Snell 用户列表」事务化同步 DNS 代理、nftables 规则与 conntrack 监听（C01/C02/N02）。
 // 锁顺序统一为 c.nftMu → c.mu（与 SetAccessRules 一致，避免 ABBA 死锁）。
 func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) []string {
 	c.nftMu.Lock()
@@ -130,42 +132,28 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		want[b.Slot.Slot] = b
 	}
 
-	// NS04：找出被移除或用户变更的槽位，以便立即关闭其存量 UDP 会话
-	var revokedUserIDs []int64
-	for slot, prev := range c.bindings {
-		next, ok := want[slot]
-		if !ok || next.UserID != prev.UserID || next.Gen != prev.Gen {
-			revokedUserIDs = append(revokedUserIDs, prev.UserID)
-		}
-	}
-
-	// 1. 摘出不再需要的每用户 DNS 代理，先解锁再关闭
-	var removedProxies []*UserDNSProxy
-	for slot, p := range c.dnsProxies {
-		if _, ok := want[slot]; !ok {
-			removedProxies = append(removedProxies, p)
-			delete(c.dnsProxies, slot)
-		}
-	}
-
-	// 2. 若无任何开启访问日志的 Snell 进程：
-	//    N02：先清理 nft 表确认成功，再关闭旧 sniffer（避免先关监听导致黑洞）；
-	//    NS01 / NT01：仅当存在旧 sniffer 或存在崩溃残留所有权标记时才清理策略路由。
+	// 1. 若无任何开启访问日志的 Snell 进程：
+	//    C01：空载启动时不依赖内存标记，对本项目 zproxy_audit 表与策略路由标记统一对账；
+	//    N02/C02：先清理 nft 确认成功，再关闭旧 DNS 代理、旧 sniffer 与 conntrack。
 	if len(want) == 0 {
 		hadNFT := c.hadAuditNFT
+		needIdleReconcile := !c.idleReconciled
 		oldCTMon := c.ctMon
 		oldSniffer := c.sniffer
 		c.mu.Unlock()
 
-		for _, p := range removedProxies {
-			p.Close()
-		}
 		var nftErr error
 		if hadNFT || oldSniffer != nil {
 			nftErr = cleanupAuditNFT(ctx)
+		} else if needIdleReconcile {
+			// C01：空载启动对账不依赖内存标记，尝试清理上代崩溃可能残留的 zproxy_audit 表；
+			// 若本机无 nft 或无权限，仅记录日志且不阻断非审计入站的正常下发。
+			if err := cleanupAuditNFT(ctx); err != nil {
+				c.log.Debug("idle audit nft reconciliation skipped or failed", "err", err)
+			}
 		}
 		if nftErr != nil {
-			c.log.Warn("cleanup audit nft table failed; keeping sniffer active to prevent blackhole", "err", nftErr)
+			c.log.Warn("cleanup audit nft table failed; keeping previous state to prevent blackhole", "err", nftErr)
 			c.mu.Lock()
 			c.sniffLastErr = "cleanup audit nft: " + nftErr.Error()
 			c.mu.Unlock()
@@ -173,18 +161,27 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		}
 
 		c.mu.Lock()
+		removedProxies := make([]*UserDNSProxy, 0, len(c.dnsProxies))
+		for slot, p := range c.dnsProxies {
+			removedProxies = append(removedProxies, p)
+			delete(c.dnsProxies, slot)
+		}
 		c.bindings = make(map[uint32]auditUserBinding)
 		c.ctMon = nil
 		c.sniffer = nil
 		c.hadAuditNFT = false
+		c.idleReconciled = true
 		c.warnings = nil
 		c.sniffLastErr = ""
 		c.mu.Unlock()
 
+		for _, p := range removedProxies {
+			p.Close()
+		}
 		if oldSniffer != nil {
 			oldSniffer.Close(ctx, true)
 		} else {
-			// NT01：若上一代崩溃遗留了所有权标记，空载时精确对账清理；未曾启用过时为空操作
+			// C01/NT01：若上一代崩溃遗留了所有权标记，空载时精确对账清理；未曾启用过时为空操作
 			reconcileOrphanedTProxyRoutes(ctx, c.dataDir, c.log)
 		}
 		if oldCTMon != nil {
@@ -198,23 +195,27 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		return nil
 	}
 
-	// 3. 为新增槽位启动每用户本地 DNS 代理
+	// 2. C02：构建候选 DNS 代理映射（仅启动新增槽位，不摘除旧代理、不修改 c.bindings）
 	upstreams := DiscoverUpstreamDNS()
+	newProxies := make(map[uint32]*UserDNSProxy)
+	candidateProxies := make(map[uint32]*UserDNSProxy, len(want))
 	for slot, b := range want {
-		if _, ok := c.dnsProxies[slot]; !ok {
-			p, err := StartUserDNSProxy(slot, b.Slot.DNSIP, upstreams, c.dnsCache, c.log, c.buildDNSHooks(b))
-			if err != nil {
-				msg := "snell audit dns proxy failed: " + err.Error()
-				c.log.Warn(msg, "tag", b.Tag, "user_id", b.UserID, "dns_ip", b.Slot.DNSIP)
-				warns = append(warns, msg)
-				continue
-			}
-			c.dnsProxies[slot] = p
+		if existing, ok := c.dnsProxies[slot]; ok {
+			candidateProxies[slot] = existing
+			continue
 		}
+		p, err := StartUserDNSProxy(slot, b.Slot.DNSIP, upstreams, c.dnsCache, c.log, c.buildDNSHooks(b))
+		if err != nil {
+			msg := "snell audit dns proxy failed: " + err.Error()
+			c.log.Warn(msg, "tag", b.Tag, "user_id", b.UserID, "dns_ip", b.Slot.DNSIP)
+			warns = append(warns, msg)
+			continue
+		}
+		newProxies[slot] = p
+		candidateProxies[slot] = p
 	}
-	c.bindings = want
 
-	// 4. N02：准备目标透明嗅探器状态（尚不关闭旧 sniffer，等 nft 提交成功后再切）
+	// 3. N02：准备候选透明嗅探器状态（尚不关闭旧 sniffer）
 	needAny := false
 	for _, b := range want {
 		if userNeedsProtocolSniff(c.rawRules, b.UserID) {
@@ -253,9 +254,9 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		}
 	}
 
-	nftRules := c.buildAuditNFTRulesWithLocked(want, c.rawRules, targetPorts)
+	nftRules := c.buildAuditNFTRulesWithLocked(want, candidateProxies, c.rawRules, targetPorts)
 
-	// 5. 确保 conntrack 监听已启动
+	// 4. 确保 conntrack 监听已启动
 	if c.ctMon == nil {
 		mon, err := startConntrackMonitor(c.handleCompletedFlow, c.log)
 		if err != nil {
@@ -268,22 +269,14 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	}
 	c.mu.Unlock()
 
-	for _, p := range removedProxies {
-		p.Close()
-	}
-	// NS04：对被删除/解绑的用户立即撤销其存量 UDP 会话
-	if curSniffer != nil {
-		for _, uid := range revokedUserIDs {
-			curSniffer.CloseUserSessions(uid)
-		}
-	}
-
-	// 6. N02：先提交 nft，再根据成功/失败决定提交或回滚 sniffer
+	// 5. C02 / N02：先提交 nft；失败时完整回滚新增的 DNS 代理与新建的 sniffer，旧 bindings/代理/会话保持一致
 	if nftErr := syncAuditNFT(ctx, nftRules, targetPorts); nftErr != nil {
 		msg := "snell audit nft sync failed: " + nftErr.Error()
 		c.log.Warn(msg)
 		warns = append(warns, msg)
-		// 启用方向失败：回滚本次新建的监听与策略路由；停用方向失败：保留原 curSniffer 避免黑洞
+		for _, p := range newProxies {
+			p.Close()
+		}
 		if newSniffer != nil {
 			newSniffer.Close(ctx, true)
 		}
@@ -295,14 +288,36 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		return out
 	}
 
-	// nft 提交成功：原子切换内存状态，随后才关闭不再需要的旧 sniffer（N02）
+	// 6. nft 提交成功：原子提交新 bindings 与新 DNS 代理，并摘除旧资源
+	var removedProxies []*UserDNSProxy
+	var revokedUserIDs []int64
 	var stopOld *snellSniffer
+	var activeSniffer *snellSniffer
+
 	c.mu.Lock()
+	for slot, prev := range c.bindings {
+		next, ok := want[slot]
+		if !ok || next.UserID != prev.UserID || next.Gen != prev.Gen {
+			revokedUserIDs = append(revokedUserIDs, prev.UserID)
+		}
+	}
+	for slot, p := range c.dnsProxies {
+		if _, ok := want[slot]; !ok {
+			removedProxies = append(removedProxies, p)
+			delete(c.dnsProxies, slot)
+		}
+	}
+	for slot, p := range newProxies {
+		c.dnsProxies[slot] = p
+	}
+	c.bindings = want
 	c.hadAuditNFT = true
+	c.idleReconciled = true
 	if needAny {
 		if newSniffer != nil {
 			c.sniffer = newSniffer
 		}
+		activeSniffer = c.sniffer
 		c.sniffLastErr = degradeReason
 	} else {
 		stopOld = c.sniffer
@@ -313,6 +328,14 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	out := c.WarningsLocked()
 	c.mu.Unlock()
 
+	for _, p := range removedProxies {
+		p.Close()
+	}
+	if activeSniffer != nil {
+		for _, uid := range revokedUserIDs {
+			activeSniffer.CloseUserSessions(uid)
+		}
+	}
 	if stopOld != nil {
 		stopOld.Close(ctx, true)
 	} else if !needAny {

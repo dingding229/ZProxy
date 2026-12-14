@@ -17,12 +17,14 @@ AGENT_CTR="zproxy-snsniff1-agent${SLOT_SUFFIX}"
 AGENT_IMG="zproxy-snsniff1-agent-img:local"
 SRV_CTR="zproxy-snsniff1-srv${SLOT_SUFFIX}"
 MH_CTR="zproxy-snsniff1-mihomo${SLOT_SUFFIX}"
+NET6_NAME="zproxy-snsniff1-net6${SLOT_SUFFIX}"
+NET6_SUBNET="fd00:cafe:158${ZPROXY_SLOT:-0}::/64"
 MIHOMO_IMAGE="metacubex/mihomo:v1.19.34"
 PY_IMAGE="python:3.12-slim-bookworm"
 ZPROXY_ARCH="${ZPROXY_ARCH:-amd64}"
 
 cleanup_snsniff1() {
-  remote "docker rm -f $MH_CTR $SRV_CTR $AGENT_CTR >/dev/null 2>&1 || true"
+  remote "docker rm -f $MH_CTR $SRV_CTR $AGENT_CTR >/dev/null 2>&1 || true; docker network rm $NET6_NAME >/dev/null 2>&1 || true"
 }
 trap cleanup_snsniff1 EXIT
 
@@ -141,6 +143,10 @@ docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
   $AGENT_IMG /bin/sh /run_agent.sh >/dev/null"
 sleep 1
 
+# 创建隔离 IPv6 Docker 网络用于 NT03 真实 IPv6 双向验证（禁止 --network host）
+remote "docker network create --ipv6 --subnet $NET6_SUBNET $NET6_NAME >/dev/null"
+remote "docker network connect $NET6_NAME $AGENT_CTR >/dev/null"
+
 echo "[2/9] NS01 check: foreign table 158 preservation & zero ip rule/route diff when never enabled..."
 remote "docker exec $AGENT_CTR sh -c 'ip -4 rule add pref 15800 fwmark 0x1234 lookup 158 && ip -4 route add 198.18.158.0/24 dev lo table 158'"
 IP_BEFORE="$(snapshot_ip_state)"
@@ -212,11 +218,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-def run_bt_tcp():
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def make_dual_tcp(port):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(('0.0.0.0', 16881))
+    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    s.bind(('::', port))
     s.listen(64)
+    return s
+
+def make_dual_udp(port):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    s.bind(('::', port))
+    return s
+
+def run_bt_tcp():
+    s = make_dual_tcp(16881)
     while True:
         c, _ = s.accept()
         try:
@@ -230,11 +247,20 @@ def run_bt_tcp():
         finally:
             c.close()
 
+def run_port_test(port):
+    s = make_dual_tcp(port)
+    while True:
+        c, _ = s.accept()
+        try:
+            c.settimeout(3)
+            c.sendall(b'PORT_18089_OK')
+        except Exception:
+            pass
+        finally:
+            c.close()
+
 def run_ssh_banner(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(('0.0.0.0', port))
-    s.listen(32)
+    s = make_dual_tcp(port)
     while True:
         c, _ = s.accept()
         try:
@@ -247,22 +273,21 @@ def run_ssh_banner(port):
             c.close()
 
 def run_udp_echo():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(('0.0.0.0', 19000))
+    s = make_dual_udp(19000)
     while True:
         data, addr = s.recvfrom(65535)
         with lock: stats['udp_echo_hits'] += 1
         s.sendto(b'ECHO:' + data, addr)
 
 def run_bt_udp():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(('0.0.0.0', 16882))
+    s = make_dual_udp(16882)
     while True:
         data, addr = s.recvfrom(65535)
         with lock: stats['bt_udp_hits'] += 1
         s.sendto(b'DHT_SINK_OK', addr)
 
 threading.Thread(target=run_bt_tcp, daemon=True).start()
+threading.Thread(target=run_port_test, args=(18089,), daemon=True).start()
 threading.Thread(target=run_ssh_banner, args=(22,), daemon=True).start()
 threading.Thread(target=run_ssh_banner, args=(2222,), daemon=True).start()
 threading.Thread(target=run_udp_echo, daemon=True).start()
@@ -270,15 +295,23 @@ threading.Thread(target=run_bt_udp, daemon=True).start()
 
 class ThreadingHTTP(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+    address_family = socket.AF_INET6
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
-ThreadingHTTP(('0.0.0.0', 18080), Handler).serve_forever()
+ThreadingHTTP(('::', 18080), Handler).serve_forever()
 PY
 docker run -d --name $SRV_CTR --network $DEV_NET --network-alias srv.snsniff1.example \
   -v \"\$(pwd)/$WORK_DIR/test_server.py:/srv.py:ro\" \
-  $PY_IMAGE python3 /srv.py >/dev/null"
+  $PY_IMAGE python3 /srv.py >/dev/null
+docker network connect $NET6_NAME $SRV_CTR >/dev/null"
 
-SRV_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $SRV_CTR")"
-[ -n "$SRV_IP" ] || fail "failed to resolve $SRV_CTR IP"
+SRV_IP="$(remote "docker inspect -f '{{(index .NetworkSettings.Networks \"$DEV_NET\").IPAddress}}' $SRV_CTR")"
+SRV_IP6="$(remote "docker inspect -f '{{(index .NetworkSettings.Networks \"$NET6_NAME\").GlobalIPv6Address}}' $SRV_CTR")"
+[ -n "$SRV_IP" ] || fail "failed to resolve $SRV_CTR IPv4"
+[ -n "$SRV_IP6" ] || fail "failed to resolve $SRV_CTR IPv6"
+echo "  Test server: ipv4=$SRV_IP ipv6=$SRV_IP6"
 
 echo "[3/9] Creating two users + Snell v6 inbound (access_log=true) + dual-user Mihomo..."
 USER1_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"snsniff1-u1\"}' $BASE_URL/api/users")"
@@ -290,7 +323,7 @@ USER2_ID="$(printf '%s' "$USER2_JSON" | python3 -c 'import json,sys; print(json.
 USER2_PSK="$(printf '%s' "$USER2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
 
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"snell-sniff1\",\"name\":\"SNSNIFF1 | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":35300,\"port_range_end\":35310}}' \
+  -d '{\"tag\":\"snell-sniff1\",\"name\":\"SNSNIFF1 | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"ipv6\":true,\"mode\":\"default\",\"port_range_start\":35300,\"port_range_end\":35310}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SNELL_ID="$(printf '%s' "$SNELL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 PLAN_ID="$(bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-snsniff1-plan" "$USER1_ID")"
@@ -305,6 +338,7 @@ wait_applied "$NODE_ID" 1 || fail "snsniff1 inbound did not apply"
 
 remote "cat > $WORK_DIR/mihomo.yaml <<EOF
 mixed-port: 17890
+ipv6: true
 allow-lan: true
 bind-address: 0.0.0.0
 log-level: warning
@@ -349,7 +383,10 @@ def socks5_tcp(proxy_host, proxy_port, dst_ip, dst_port):
     s.settimeout(5)
     s.sendall(b'\x05\x01\x00')
     assert s.recv(2) == b'\x05\x00'
-    req = b'\x05\x01\x00\x01' + socket.inet_aton(dst_ip) + struct.pack('!H', dst_port)
+    if ':' in dst_ip:
+        req = b'\x05\x01\x00\x04' + socket.inet_pton(socket.AF_INET6, dst_ip) + struct.pack('!H', dst_port)
+    else:
+        req = b'\x05\x01\x00\x01' + socket.inet_aton(dst_ip) + struct.pack('!H', dst_port)
     s.sendall(req)
     hdr = s.recv(4)
     assert len(hdr) == 4 and hdr[1] == 0, f'socks5 connect failed: {hdr!r}'
@@ -379,11 +416,16 @@ def socks5_udp_sendrecv(proxy_host, proxy_port, dst_ip, dst_port, payload, timeo
         b_ip = socket.gethostbyname(proxy_host)
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.settimeout(timeout)
-    pkt = b'\x00\x00\x00\x01' + socket.inet_aton(dst_ip) + struct.pack('!H', dst_port) + payload
+    if ':' in dst_ip:
+        pkt = b'\x00\x00\x00\x04' + socket.inet_pton(socket.AF_INET6, dst_ip) + struct.pack('!H', dst_port) + payload
+    else:
+        pkt = b'\x00\x00\x00\x01' + socket.inet_aton(dst_ip) + struct.pack('!H', dst_port) + payload
     u.sendto(pkt, (b_ip, b_port))
     try:
         resp, _ = u.recvfrom(65535)
-        return resp[10:]
+        r_atyp = resp[3]
+        hdr_len = 10 if r_atyp == 1 else (22 if r_atyp == 4 else 4)
+        return resp[hdr_len:]
     except socket.timeout:
         return None
     finally:
@@ -392,7 +434,7 @@ def socks5_udp_sendrecv(proxy_host, proxy_port, dst_ip, dst_port, payload, timeo
 
 cmd = sys.argv[1]
 mh, dst_ip = sys.argv[2], sys.argv[3]
-proxy_port = int(sys.argv[4]) if len(sys.argv) > 4 and cmd != 'ssh' else 10806
+proxy_port = int(sys.argv[4]) if len(sys.argv) > 4 and cmd not in ('ssh', 'http_host') else 10806
 if cmd == 'http_ok':
     s = socks5_tcp(mh, proxy_port, dst_ip, 18080)
     s.sendall(b'GET /ok HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n')
@@ -404,6 +446,28 @@ if cmd == 'http_ok':
     s.close()
     assert b'SNSNIFF1_HTTP_OK' in out, f'unexpected http: {out!r}'
     print('HTTP_OK')
+elif cmd == 'http_host':
+    host_hdr = sys.argv[4]
+    s = socks5_tcp(mh, 10806, dst_ip, 18080)
+    s.sendall(f'GET /ok HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n'.encode())
+    out = b''
+    try:
+        while True:
+            c = s.recv(4096)
+            if not c: break
+            out += c
+    except Exception:
+        pass
+    s.close()
+    print('HTTP_HOST_RESP=' + ('OK' if b'SNSNIFF1_HTTP_OK' in out else 'BLOCKED'))
+elif cmd == 'port_probe':
+    try:
+        s = socks5_tcp(mh, 10806, dst_ip, 18089)
+        data = s.recv(64)
+        s.close()
+        print('PORT_RESP=' + data.decode('latin1'))
+    except Exception:
+        print('PORT_RESP=BLOCKED')
 elif cmd == 'bt_tcp':
     s = socks5_tcp(mh, proxy_port, dst_ip, 16881)
     handshake = b'\x13BitTorrent protocol' + b'\x00'*8 + b'A'*20 + b'B'*20
@@ -515,6 +579,60 @@ sys.exit(0 if (st.get("supported_tcp") and st.get("supported_udp") and st.get("a
 done
 [ "$HB_OK" = "1" ] || fail "N11 snell_sniff_status not active in heartbeat: $NODE_INFO"
 echo "  N11 heartbeat status verified: supported_tcp/udp=true, active_tcp/udp=true"
+
+# NT03：真实 IPv6 双向验证（HTTP / BT TCP / UDP echo / BT UDP DHT）
+echo "  NT03: testing real IPv6 bidirectional TCP & UDP sniffing over $SRV_IP6..."
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP6 10806 >/dev/null" || fail "NT03 IPv6 HTTP failed"
+BT6_TCP="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP6 10806")"
+printf '%s' "$BT6_TCP" | grep -q "BT_SINK_OK" && fail "NT03 IPv6 BT TCP should have been blocked: $BT6_TCP"
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP6 10806 >/dev/null" || fail "NT03 IPv6 UDP echo failed"
+BT6_UDP="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_udp $MH_CTR $SRV_IP6 10806")"
+printf '%s' "$BT6_UDP" | grep -q "DHT_SINK_OK" && fail "NT03 IPv6 BT UDP DHT should have been blocked: $BT6_UDP"
+echo "  NT03 verified: IPv6 HTTP + UDP echo OK, IPv6 BT TCP + UDP DHT blocked"
+
+# NT02：同一用户同时配置 IP CIDR + Port + Domain + Protocol 四类规则组合验收
+echo "  NT02: testing combined CIDR + Port + Domain + Protocol rules on User 1..."
+R_PORT_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"nt02-port\",\"match_type\":\"port\",\"pattern\":\"18089\",\"action\":\"block\",\"scope_type\":\"user\",\"scope_id\":$USER1_ID,\"priority\":5,\"enabled\":true}' \
+  $BASE_URL/api/access-rules" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+R_DOM_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"nt02-domain\",\"match_type\":\"domain\",\"pattern\":\"blocked.snsniff1.example\",\"action\":\"block\",\"scope_type\":\"user\",\"scope_id\":$USER1_ID,\"priority\":6,\"enabled\":true}' \
+  $BASE_URL/api/access-rules" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+R_CIDR_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"nt02-cidr\",\"match_type\":\"ip_cidr\",\"pattern\":\"${SRV_IP6}/128\",\"action\":\"block\",\"scope_type\":\"user\",\"scope_id\":$USER1_ID,\"priority\":7,\"enabled\":true}' \
+  $BASE_URL/api/access-rules" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+sleep 2
+
+PORT_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py port_probe $MH_CTR $SRV_IP")"
+printf '%s' "$PORT_OUT" | grep -q "PORT_18089_OK" && fail "NT02 port 18089 should have been blocked: $PORT_OUT"
+DOM_BLK_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_host $MH_CTR $SRV_IP blocked.snsniff1.example")"
+printf '%s' "$DOM_BLK_OUT" | grep -q "BLOCKED" || fail "NT02 domain blocked.snsniff1.example should have been blocked: $DOM_BLK_OUT"
+DOM_OK_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_host $MH_CTR $SRV_IP clean.snsniff1.example")"
+printf '%s' "$DOM_OK_OUT" | grep -q "OK" || fail "NT02 clean domain should have passed: $DOM_OK_OUT"
+CIDR_BLK_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_host $MH_CTR $SRV_IP6 clean.snsniff1.example")"
+printf '%s' "$CIDR_BLK_OUT" | grep -q "BLOCKED" || fail "NT02 IPv6 CIDR block should have blocked $SRV_IP6: $CIDR_BLK_OUT"
+
+# 验证域名拦截访问日志已记录
+DOM_LOG_OK=0
+for i in $(seq 1 10); do
+  AJSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER1_ID/access?group_by=none&limit=50'")"
+  if printf '%s' "$AJSON" | python3 -c "
+import json, sys
+entries = json.load(sys.stdin).get('entries') or []
+sys.exit(0 if any(e.get('action')=='block' and 'blocked.snsniff1.example' in (e.get('destination') or '') for e in entries) else 1)
+"; then
+    DOM_LOG_OK=1; break
+  fi
+  sleep 1
+done
+[ "$DOM_LOG_OK" = "1" ] || fail "NT02 domain block access log not found"
+echo "  NT02 verified: combined Port + Domain + IPv6 CIDR + Protocol rules enforced & logged"
+
+# 清理 NT02 临时规则
+for rid in "$R_PORT_ID" "$R_DOM_ID" "$R_CIDR_ID"; do
+  remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' $BASE_URL/api/access-rules/$rid >/dev/null"
+done
+sleep 1
 
 echo "[5/9] NS04 check: deleting User 2 -> verifying User 1 unaffected..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' $BASE_URL/api/users/$USER2_ID >/dev/null"
