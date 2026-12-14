@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Info } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
-import type { Inbound } from '@/api/types'
+import type { Forward, Inbound } from '@/api/types'
 import { useForwards } from '@/api/forwards'
 import { EMPTY_CONN_DEST_HINT, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
@@ -44,10 +44,16 @@ export function NodeInboundsTab({
   }, [usersQ.data?.users])
 
   const nodeFwds = useMemo(() => nodeForwardsQ.data?.forwards ?? [], [nodeForwardsQ.data?.forwards])
-  const hostedRelays = useMemo(
-    () => node.relays_hosted ?? nodeFwds,
-    [node.relays_hosted, nodeFwds],
-  )
+  const allForwardsMap = useMemo(() => {
+    const m = new Map<number, Forward>()
+    for (const f of allForwardsQ.data?.forwards ?? []) m.set(f.id, f)
+    return m
+  }, [allForwardsQ.data?.forwards])
+  const hostedRelays = useMemo(() => {
+    const raw = node.relays_hosted ?? nodeFwds
+    if (allForwardsMap.size === 0) return raw
+    return raw.map((f) => allForwardsMap.get(f.id) ?? f)
+  }, [node.relays_hosted, nodeFwds, allForwardsMap])
   const inboundRelays = useMemo(
     () =>
       node.relays_inbound ??
@@ -55,6 +61,12 @@ export function NodeInboundsTab({
     [node.relays_inbound, allForwardsQ.data?.forwards, node.id],
   )
   const genericFwds: typeof nodeFwds = []
+  const forwardMap = useMemo(() => {
+    const m = new Map<number, Forward>(allForwardsMap)
+    for (const f of nodeFwds) if (!m.has(f.id)) m.set(f.id, f)
+    for (const f of hostedRelays) if (!m.has(f.id)) m.set(f.id, f)
+    return m
+  }, [allForwardsMap, nodeFwds, hostedRelays])
   const conns = connsQ.data?.conns ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -196,6 +208,7 @@ export function NodeInboundsTab({
         genericFwds={genericFwds}
         hostedRelays={hostedRelays}
         inboundRelays={inboundRelays}
+        forwardMap={forwardMap}
         onCreateForward={onCreateForward}
       />
 

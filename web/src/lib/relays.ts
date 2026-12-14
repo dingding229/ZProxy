@@ -316,8 +316,13 @@ export interface TargetLatencyItem {
   hasSample: boolean
 }
 
+/** 判断是否为纯 UDP 转发（Agent 侧纯 UDP 健康检查仅执行 DNS 解析，无端到端 RTT） */
+export function isUdpOnlyForward(fwd: Pick<Forward, 'network'> | null | undefined): boolean {
+  return fwd?.network === 'udp'
+}
+
 export interface SingleHopLatencySummary {
-  kind: 'disabled' | 'pending' | 'ok' | 'error'
+  kind: 'disabled' | 'pending' | 'ok' | 'dns_only' | 'error'
   minMs?: number
   okCount: number
   totalCount: number
@@ -402,6 +407,15 @@ export function summarizeForwardOwnLatency(fwd: Forward): SingleHopLatencySummar
     }
   }
   if (okCount > 0) {
+    if (isUdpOnlyForward(fwd)) {
+      return {
+        kind: 'dns_only',
+        okCount,
+        totalCount: effectiveAddrs.length,
+        checkedAt,
+        targets,
+      }
+    }
     return {
       kind: 'ok',
       minMs: Number.isFinite(minMs) ? minMs : 0,
@@ -430,7 +444,7 @@ export interface ChainHopLatencyEntry {
 
 export interface ForwardLatencySummary {
   isMultiHop: boolean
-  kind: 'disabled' | 'partial_disabled' | 'pending' | 'ok' | 'error'
+  kind: 'disabled' | 'partial_disabled' | 'pending' | 'ok' | 'dns_only' | 'error'
   latencyMs?: number
   okCount: number
   totalCount: number
@@ -526,7 +540,21 @@ export function summarizeForwardLatency(
     return {
       isMultiHop: true,
       kind: 'pending',
-      okCount: hops.filter((h) => h.summary?.kind === 'ok').length,
+      okCount: hops.filter((h) => h.summary?.kind === 'ok' || h.summary?.kind === 'dns_only').length,
+      totalCount: hops.length,
+      checkedAt: latestCheckedAt,
+      ownSummary,
+      hops,
+    }
+  }
+
+  // 链路中任一跳为纯 UDP（仅 DNS 检查）时不参与端到端 RTT 求和
+  const anyDnsOnly = hops.some((h) => h.summary?.kind === 'dns_only')
+  if (anyDnsOnly) {
+    return {
+      isMultiHop: true,
+      kind: 'dns_only',
+      okCount: hops.filter((h) => h.summary?.kind === 'ok' || h.summary?.kind === 'dns_only').length,
       totalCount: hops.length,
       checkedAt: latestCheckedAt,
       ownSummary,

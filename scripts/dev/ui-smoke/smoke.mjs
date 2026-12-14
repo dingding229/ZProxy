@@ -4637,6 +4637,7 @@ async function runInteractionFwdTargetMultiHop(context) {
 
       return {
         nodeIds: [nid3, nid2, nid1],
+        nid2,
         forwardIds: [f4.id, f3.id, f2.id, f1.id],
         f1Id: f1.id,
         f2Id: f2.id,
@@ -4650,7 +4651,8 @@ async function runInteractionFwdTargetMultiHop(context) {
     createdForwardIds.push(...setup.forwardIds)
     createdNodeIds.push(...setup.nodeIds)
 
-    // 拦截 GET /api/forwards，为已开启健康检查的 f1/f2 注入实时探测延迟快照（临时节点无真实 Agent）
+    // 拦截 GET /api/forwards，为已开启健康检查的 f1/f2 注入实时探测延迟快照，并附带纯 UDP 单跳/多跳样例（B10）
+    let mockUdpSingle = null
     await page.route('**/api/forwards', async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue()
@@ -4668,12 +4670,60 @@ async function runInteractionFwdTargetMultiHop(context) {
             fwd.health = [{ addr: targetAddr, ok: true, latency_ms: 46, error: '', checked_at: nowSec - 8 }]
           }
         }
+        const f1Obj = data.forwards.find((x) => x.id === setup.f1Id)
+        if (f1Obj) {
+          mockUdpSingle = {
+            ...f1Obj,
+            id: 9901,
+            tag: 'fwd-9901',
+            name: 'UDP Single (DNS Only)',
+            port: 34500,
+            port_end: 0,
+            network: 'udp',
+            health_check: true,
+            status: 'ok',
+            targets: [{ addr: '10.99.10.1:34500', weight: 1 }],
+            health: [{ addr: '10.99.10.1:34500', ok: true, latency_ms: 0, error: '', checked_at: nowSec - 6 }],
+          }
+          const mockUdpTwoHop = {
+            ...mockUdpSingle,
+            id: 9902,
+            node_id: setup.nid2,
+            node_name: 'Tencent GZ',
+            tag: 'fwd-9902',
+            name: 'UDP 2-Hop Chain',
+            port: 34600,
+            relay_inbound_id: null,
+            relay_forward_id: 9901,
+            chain: {
+              hops: [
+                { forward_id: 9902, node_id: setup.nid2, node_name: 'Tencent GZ', port: 34600 },
+                { forward_id: 9901, node_id: f1Obj.node_id, node_name: f1Obj.node_name, port: 34500 },
+              ],
+              inbound: f1Obj.relay_inbound || f1Obj.chain?.inbound || null,
+            },
+            targets: [{ addr: '10.99.10.2:34500', weight: 1 }],
+            health: [{ addr: '10.99.10.2:34500', ok: true, latency_ms: 0, error: '', checked_at: nowSec - 5 }],
+          }
+          data.forwards.push(mockUdpSingle, mockUdpTwoHop)
+        }
       }
       await route.fulfill({
         status: upstream.status(),
         contentType: 'application/json',
         body: JSON.stringify(data),
       })
+    })
+    await page.route('**/api/forwards/9901', async (route) => {
+      if (route.request().method() === 'GET' && mockUdpSingle) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(mockUdpSingle),
+        })
+        return
+      }
+      await route.continue()
     })
 
     await page.reload({ waitUntil: 'load', timeout: 25000 })
@@ -4712,6 +4762,27 @@ async function runInteractionFwdTargetMultiHop(context) {
       const l4 = r4?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
       if (!l4.includes('—')) {
         problems.push(`未开启健康检查期望显示「—」，实际：${l4}`)
+      }
+
+      // B10：纯 UDP 单跳与多跳不得显示绿色 ms 或参与求和
+      const rUdp1 = findRow('UDP Single (DNS Only)')
+      const lUdp1El = rUdp1?.querySelector('[data-forward-latency-cell]')
+      const lUdp1 = lUdp1El?.innerText?.trim() || ''
+      if (!lUdp1.includes('仅 DNS 检查') || lUdp1.includes('ms')) {
+        problems.push(`B10 纯 UDP 单跳期望显示「仅 DNS 检查」且不含 ms，实际：${lUdp1}`)
+      }
+      if (lUdp1El?.querySelector('.text-success')) {
+        problems.push('B10 纯 UDP 单跳不得使用绿色 text-success 样式')
+      }
+
+      const rUdp2 = findRow('UDP 2-Hop Chain')
+      const lUdp2 = rUdp2?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
+      if (!lUdp2.includes('仅 DNS 检查') || lUdp2.includes('估算') || lUdp2.includes('ms')) {
+        problems.push(`B10 纯 UDP 多跳期望显示「仅 DNS 检查」且不参与求和，实际：${lUdp2}`)
+      }
+      const cUdp2 = rUdp2?.querySelector('[data-forward-target-chain]')?.innerText || ''
+      if (cUdp2.includes('0ms')) {
+        problems.push(`B10 纯 UDP 多跳目标列不应显示 0ms，实际：${cUdp2}`)
       }
       return problems
     })
@@ -4757,6 +4828,50 @@ async function runInteractionFwdTargetMultiHop(context) {
     for (const p of check1280) issues.push(p)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-1280-light.png'), fullPage: false })
 
+    // T01-a：1280px 下验证最后一行延迟 Portal Tooltip 不被裁切、不产生额外滚动条
+    const verifyPortalTooltip = async (label, triggerLocator) => {
+      const beforeScroll = await page.evaluate(() => {
+        const w = document.querySelector('[data-allow-h-scroll]')
+        return w ? { sw: w.scrollWidth, sh: w.scrollHeight } : null
+      })
+      await triggerLocator.hover()
+      const tip = page.locator('[role="tooltip"]').last()
+      await tip.waitFor({ state: 'visible', timeout: 5000 })
+      const check = await page.evaluate((before) => {
+        const errs = []
+        const tips = Array.from(document.querySelectorAll('[role="tooltip"]'))
+        const t = tips[tips.length - 1]
+        if (!t) return ['未找到 [role="tooltip"]']
+        if (t.parentElement !== document.body) {
+          errs.push('Tooltip 未通过 Portal 挂载到 document.body')
+        }
+        const r = t.getBoundingClientRect()
+        if (r.top < 0 || r.bottom > window.innerHeight + 1 || r.left < 0 || r.right > window.innerWidth + 1) {
+          errs.push(`Tooltip 超出视口 (${Math.round(r.left)},${Math.round(r.top)} -> ${Math.round(r.right)},${Math.round(r.bottom)} vs ${window.innerWidth}x${window.innerHeight})`)
+        }
+        const w = document.querySelector('[data-allow-h-scroll]')
+        if (before && w && (w.scrollWidth > before.sw + 2 || w.scrollHeight > before.sh + 2)) {
+          errs.push(`Tooltip 触发了表格容器额外滚动 (${w.scrollWidth}x${w.scrollHeight} > ${before.sw}x${before.sh})`)
+        }
+        return errs
+      }, beforeScroll)
+      for (const e of check) issues.push(`T01(${label}): ${e}`)
+      await page.mouse.move(4, 4)
+      await tip.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    }
+
+    const lastRowTrigger = page.locator('tbody tr').last().locator('[data-forward-latency-cell] [tabindex="0"], [data-forward-latency-cell] button').first()
+    await verifyPortalTooltip('1280-last-row', lastRowTrigger)
+
+    // T01-b：仅有一条转发时（通过搜索筛选为 1 行）验证 Portal Tooltip 不被 overflow-x-auto 裁切
+    const searchInput = page.getByPlaceholder('搜索名称、端口或转发链路…').first()
+    await searchInput.fill('Tencent GZ -> Heptasky IX')
+    await page.waitForTimeout(200)
+    const singleRowTrigger = page.locator('tbody tr').first().locator('[data-forward-latency-cell] [tabindex="0"]').first()
+    await verifyPortalTooltip('1280-single-row', singleRowTrigger)
+    await searchInput.fill('')
+    await page.waitForTimeout(200)
+
     // 3. 390px 移动端卡片展示校验与截图
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(200)
@@ -4779,7 +4894,47 @@ async function runInteractionFwdTargetMultiHop(context) {
       { expectedProto: setup.expectedProto, expectedLandingPort: setup.expectedLandingPort },
     )
     for (const p of check390) issues.push(p)
+    // T01-c：390px 移动端延迟 Tooltip 校验
+    const mobileTrigger = page.locator('.md\\:hidden [data-forward-latency-cell] [tabindex="0"]').first()
+    if (await mobileTrigger.count()) {
+      await mobileTrigger.scrollIntoViewIfNeeded()
+      await mobileTrigger.focus()
+      const mTip = page.locator('[role="tooltip"]').last()
+      await mTip.waitFor({ state: 'visible', timeout: 5000 })
+      const mCheck = await page.evaluate(() => {
+        const t = document.querySelector('[role="tooltip"]')
+        if (!t) return '390px 未显示 Tooltip'
+        const r = t.getBoundingClientRect()
+        if (r.left < 0 || r.right > window.innerWidth + 1) {
+          return `390px Tooltip 水平超出视口 (${Math.round(r.left)}..${Math.round(r.right)} vs ${window.innerWidth})`
+        }
+        return ''
+      })
+      if (mCheck) issues.push(`T01(390-mobile): ${mCheck}`)
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      })
+    }
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-390-light.png'), fullPage: false })
+
+    // B10 详情页：纯 UDP 转发详情页显示「仅 DNS 检查」而非绿色 0 ms
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`${BASE_URL}/forwards/9901`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('UDP Single (DNS Only)').first().waitFor({ state: 'visible', timeout: 10000 })
+    const udpDetailText = await page.locator('body').innerText()
+    if (!udpDetailText.includes('仅 DNS 检查') || udpDetailText.includes('0 ms')) {
+      issues.push('B10 纯 UDP 转发详情页应显示「仅 DNS 检查」且不得显示「0 ms」')
+    }
+
+    // B15 节点详情页：复用完整 forwardMap，托管的 2 跳转发显示每跳延迟（46ms / 38ms）
+    await page.goto(`${BASE_URL}/nodes/${setup.nid2}?tab=inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.getByText('Tencent GZ -> Heptasky IX').first().waitFor({ state: 'visible', timeout: 10000 })
+    const nodeDetailChain = await page.locator('[data-forward-target-chain]').first().innerText()
+    if (!nodeDetailChain.includes('46ms') || !nodeDetailChain.includes('38ms')) {
+      issues.push(`B15 节点详情页 2 跳转发期望显示逐跳延迟 46ms 和 38ms，实际：${nodeDetailChain}`)
+    }
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {

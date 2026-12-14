@@ -10,11 +10,16 @@ import {
   getForwardLandingInboundId,
   getForwardTargetChainSegments,
   getLatencyToneClass,
+  isUdpOnlyForward,
   summarizeForwardLatency,
   summarizeForwardOwnLatency,
   FORWARD_HEALTH_ERROR_ZH,
 } from '@/lib/relays'
 import { Badge, StatusDot } from '@/components/ui/badge'
+import { Tooltip } from '@/components/ui/tooltip'
+
+const RICH_TOOLTIP_CLASS =
+  'min-w-[220px] max-w-[300px] rounded-[8px] p-2.5 text-left text-[11.5px] font-normal leading-snug text-background shadow-lg'
 
 export function ForwardStatusBadge({ forward }: { forward: Forward }) {
   if (forward.status === 'landing_disabled') {
@@ -42,18 +47,21 @@ export function ForwardStatusBadge({ forward }: { forward: Forward }) {
     )
   }
   if (forward.status === 'error') {
+    const badge = (
+      <Badge variant="destructive" title={forward.error || '应用配置失败'}>
+        <StatusDot variant="destructive" />
+        错误
+      </Badge>
+    )
+    if (!forward.error) return badge
     return (
-      <span className="group relative inline-flex">
-        <Badge variant="destructive" title={forward.error || '应用配置失败'}>
-          <StatusDot variant="destructive" />
-          错误
-        </Badge>
-        {forward.error && (
-          <div className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden w-max max-w-[280px] rounded-[8px] bg-foreground px-2.5 py-2 text-[12px] leading-snug text-background shadow-lg group-hover:block whitespace-normal">
-            {forward.error}
-          </div>
-        )}
-      </span>
+      <Tooltip
+        content={forward.error}
+        side="top"
+        contentClassName="max-w-[280px] rounded-[8px] px-2.5 py-2 text-left text-[12px] font-normal leading-snug text-background shadow-lg"
+      >
+        {badge}
+      </Tooltip>
     )
   }
   return (
@@ -148,6 +156,10 @@ export function RelayTargetLink({
                 >
                   ({hopSum.minMs}ms)
                 </span>
+              )
+            } else if (hopSum.kind === 'dns_only') {
+              hopLatencyNode = (
+                <span className="text-[11px] text-muted-foreground">(仅 DNS)</span>
               )
             } else if (hopSum.kind === 'error') {
               hopLatencyNode = (
@@ -245,6 +257,14 @@ export function RelayTargetLink({
   )
 }
 
+function formatHopStatusValue(s: ReturnType<typeof summarizeForwardOwnLatency> | null): string {
+  if (!s || s.kind === 'disabled') return '未开启'
+  if (s.kind === 'pending') return '等待探测'
+  if (s.kind === 'dns_only') return '仅 DNS 检查'
+  if (s.kind === 'ok') return `${s.minMs ?? 0}ms`
+  return s.errorText || '异常'
+}
+
 export function ForwardLatencyCell({
   forward,
   forwardMap,
@@ -259,8 +279,18 @@ export function ForwardLatencyCell({
   // 未开启健康检查
   if (summary.kind === 'disabled') {
     const canEnable = Boolean(onEnableHealthCheck)
+    const tipContent = (
+      <>
+        <div>开启健康检查后显示延迟</div>
+        {canEnable && <div className="mt-0.5 opacity-75">点击「—」一键开启</div>}
+      </>
+    )
     return (
-      <span className="group relative inline-flex items-center">
+      <Tooltip
+        content={tipContent}
+        side="top"
+        contentClassName="max-w-[240px] rounded-[8px] px-2.5 py-2 text-left text-[11.5px] font-normal leading-snug text-background shadow-lg"
+      >
         {canEnable ? (
           <button
             type="button"
@@ -271,21 +301,35 @@ export function ForwardLatencyCell({
             —
           </button>
         ) : (
-          <span className="tabular-mono text-[12px] text-muted-foreground">—</span>
+          <span tabIndex={0} className="tabular-mono text-[12px] text-muted-foreground">
+            —
+          </span>
         )}
-        <div className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden w-max max-w-[240px] rounded-[8px] bg-foreground px-2.5 py-2 text-[11.5px] leading-snug text-background shadow-lg group-hover:block group-focus-within:block whitespace-normal">
-          <div>开启健康检查后显示延迟</div>
-          {canEnable && <div className="mt-0.5 opacity-75">点击「—」一键开启</div>}
-        </div>
-      </span>
+      </Tooltip>
     )
   }
 
   // 多跳部分未探测
   if (summary.kind === 'partial_disabled') {
     const canEnableSelf = !forward.health_check && Boolean(onEnableHealthCheck)
+    const tipContent = (
+      <>
+        <div className="mb-1 font-medium opacity-85">链路各跳探测状态</div>
+        <div className="flex flex-col gap-1">
+          {summary.hops.map((hop, idx) => (
+            <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
+              <span className="truncate">{hop.label}</span>
+              <span className="tabular-mono shrink-0 opacity-90">{formatHopStatusValue(hop.summary)}</span>
+            </div>
+          ))}
+        </div>
+        {canEnableSelf && (
+          <div className="mt-1.5 border-t border-background/15 pt-1 opacity-75">点击开启本跳健康检查</div>
+        )}
+      </>
+    )
     return (
-      <span className="group relative inline-flex items-center">
+      <Tooltip content={tipContent} side="top" contentClassName={RICH_TOOLTIP_CLASS}>
         {canEnableSelf ? (
           <button
             type="button"
@@ -295,31 +339,11 @@ export function ForwardLatencyCell({
             部分未探测
           </button>
         ) : (
-          <span className="text-[12px] text-muted-foreground">部分未探测</span>
+          <span tabIndex={0} className="cursor-default text-[12px] text-muted-foreground">
+            部分未探测
+          </span>
         )}
-        <div className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden min-w-[230px] max-w-[300px] rounded-[8px] bg-foreground p-2.5 text-[11.5px] leading-snug text-background shadow-lg group-hover:block group-focus-within:block whitespace-normal">
-          <div className="mb-1 font-medium opacity-85">链路各跳探测状态</div>
-          <div className="flex flex-col gap-1">
-            {summary.hops.map((hop, idx) => {
-              const s = hop.summary
-              const val = !s || s.kind === 'disabled'
-                ? '未开启'
-                : s.kind === 'pending'
-                  ? '等待探测'
-                  : s.kind === 'ok'
-                    ? `${s.minMs ?? 0}ms`
-                    : s.errorText || '异常'
-              return (
-                <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
-                  <span className="truncate">{hop.label}</span>
-                  <span className="tabular-mono shrink-0 opacity-90">{val}</span>
-                </div>
-              )
-            })}
-          </div>
-          {canEnableSelf && <div className="mt-1.5 border-t border-background/15 pt-1 opacity-75">点击开启本跳健康检查</div>}
-        </div>
-      </span>
+      </Tooltip>
     )
   }
 
@@ -329,96 +353,71 @@ export function ForwardLatencyCell({
   }
 
   const probeTimeLabel = summary.checkedAt > 0 ? fmtTime(summary.checkedAt, 'relative') : ''
+  const isSelfUdp = isUdpOnlyForward(forward)
 
-  // 探测失败
-  if (summary.kind === 'error') {
-    return (
-      <span tabIndex={0} className="group relative inline-flex cursor-default items-center">
-        <span className="text-[12px] font-medium text-destructive">{summary.errorText || '异常'}</span>
-        <div className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden min-w-[220px] max-w-[300px] rounded-[8px] bg-foreground p-2.5 text-[11.5px] leading-snug text-background shadow-lg group-hover:block group-focus-within:block whitespace-normal">
-          {summary.isMultiHop ? (
-            <div className="flex flex-col gap-1">
-              {summary.hops.map((hop, idx) => {
-                const s = hop.summary
-                const val = !s || s.kind === 'disabled'
-                  ? '未开启'
-                  : s.kind === 'pending'
-                    ? '等待探测'
-                    : s.kind === 'ok'
-                      ? `${s.minMs ?? 0}ms`
-                      : s.errorText || '异常'
-                return (
-                  <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
-                    <span className="truncate">{hop.label}</span>
-                    <span className="tabular-mono shrink-0 opacity-90">{val}</span>
-                  </div>
-                )
-              })}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1">
-              {summary.ownSummary.targets.map((t, idx) => (
-                <div key={`${t.addr}-${idx}`} className="flex items-center justify-between gap-3">
-                  <span className="tabular-mono truncate">{t.addr}</span>
-                  <span className="tabular-mono shrink-0 opacity-90">
-                    {!t.hasSample ? '等待探测' : t.ok ? `${t.latencyMs}ms` : t.errorText}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {probeTimeLabel && (
-            <div className="mt-1.5 border-t border-background/15 pt-1 text-[11px] opacity-75">
-              探测时间：{probeTimeLabel}
-            </div>
-          )}
-        </div>
-      </span>
-    )
-  }
-
-  // 探测成功
-  const ms = summary.latencyMs ?? 0
-  const toneClass = getLatencyToneClass(ms)
-  const isMultiTarget = !summary.isMultiHop && summary.totalCount > 1
-
-  return (
-    <span tabIndex={0} className="group relative inline-flex cursor-default items-center gap-1">
-      <span className={`tabular-mono text-[12.5px] font-semibold ${toneClass}`}>{ms}ms</span>
-      {isMultiTarget && (
-        <span className="tabular-mono text-[11px] text-muted-foreground">
-          · {summary.okCount}/{summary.totalCount}
-        </span>
-      )}
-      {summary.isMultiHop && (
-        <span className="rounded bg-muted px-1 py-0 text-[10px] font-medium text-muted-foreground">
-          估算
-        </span>
-      )}
-      <div className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden min-w-[220px] max-w-[300px] rounded-[8px] bg-foreground p-2.5 text-[11.5px] leading-snug text-background shadow-lg group-hover:block group-focus-within:block whitespace-normal">
+  // 纯 UDP 转发仅执行 DNS 检查，无端到端 RTT 延迟
+  if (summary.kind === 'dns_only') {
+    const tipContent = (
+      <>
+        <div className="mb-1 font-medium opacity-85">纯 UDP 转发仅执行 DNS 解析检查</div>
+        <div className="mb-1.5 text-[11px] opacity-80">不探测目标 UDP 端口往返延迟，不参与多跳 RTT 求和</div>
         {summary.isMultiHop ? (
-          <>
-            <div className="mb-1 font-medium opacity-85">端到端延迟估算（各跳之和）</div>
-            <div className="flex flex-col gap-1">
-              {summary.hops.map((hop, idx) => {
-                const s = hop.summary
-                const val = s?.kind === 'ok' ? `${s.minMs ?? 0}ms` : s?.errorText || '—'
-                return (
-                  <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
-                    <span className="truncate">{hop.label}</span>
-                    <span className="tabular-mono shrink-0 opacity-90">{val}</span>
-                  </div>
-                )
-              })}
-            </div>
-          </>
+          <div className="flex flex-col gap-1">
+            {summary.hops.map((hop, idx) => (
+              <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
+                <span className="truncate">{hop.label}</span>
+                <span className="tabular-mono shrink-0 opacity-90">{formatHopStatusValue(hop.summary)}</span>
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="flex flex-col gap-1">
             {summary.ownSummary.targets.map((t, idx) => (
               <div key={`${t.addr}-${idx}`} className="flex items-center justify-between gap-3">
                 <span className="tabular-mono truncate">{t.addr}</span>
                 <span className="tabular-mono shrink-0 opacity-90">
-                  {!t.hasSample ? '等待探测' : t.ok ? `${t.latencyMs}ms` : t.errorText}
+                  {!t.hasSample ? '等待探测' : t.ok ? 'DNS 正常' : t.errorText}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {probeTimeLabel && (
+          <div className="mt-1.5 border-t border-background/15 pt-1 text-[11px] opacity-75">
+            检查时间：{probeTimeLabel}
+          </div>
+        )}
+      </>
+    )
+    return (
+      <Tooltip content={tipContent} side="top" contentClassName={RICH_TOOLTIP_CLASS}>
+        <span tabIndex={0} className="cursor-default text-[12px] text-muted-foreground">
+          仅 DNS 检查
+        </span>
+      </Tooltip>
+    )
+  }
+
+  // 探测失败
+  if (summary.kind === 'error') {
+    const tipContent = (
+      <>
+        {summary.isMultiHop ? (
+          <div className="flex flex-col gap-1">
+            {summary.hops.map((hop, idx) => (
+              <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
+                <span className="truncate">{hop.label}</span>
+                <span className="tabular-mono shrink-0 opacity-90">{formatHopStatusValue(hop.summary)}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {summary.ownSummary.targets.map((t, idx) => (
+              <div key={`${t.addr}-${idx}`} className="flex items-center justify-between gap-3">
+                <span className="tabular-mono truncate">{t.addr}</span>
+                <span className="tabular-mono shrink-0 opacity-90">
+                  {!t.hasSample ? '等待探测' : t.ok ? (isSelfUdp ? 'DNS 正常' : `${t.latencyMs}ms`) : t.errorText}
                 </span>
               </div>
             ))}
@@ -429,14 +428,84 @@ export function ForwardLatencyCell({
             探测时间：{probeTimeLabel}
           </div>
         )}
-      </div>
-    </span>
+      </>
+    )
+    return (
+      <Tooltip content={tipContent} side="top" contentClassName={RICH_TOOLTIP_CLASS}>
+        <span tabIndex={0} className="cursor-default text-[12px] font-medium text-destructive">
+          {summary.errorText || '异常'}
+        </span>
+      </Tooltip>
+    )
+  }
+
+  // 探测成功
+  const ms = summary.latencyMs ?? 0
+  const toneClass = getLatencyToneClass(ms)
+  const isMultiTarget = !summary.isMultiHop && summary.totalCount > 1
+
+  const tipContent = (
+    <>
+      {summary.isMultiHop ? (
+        <>
+          <div className="mb-1 font-medium opacity-85">端到端延迟估算（各跳之和）</div>
+          <div className="flex flex-col gap-1">
+            {summary.hops.map((hop, idx) => (
+              <div key={`${hop.forwardId}-${idx}`} className="flex items-center justify-between gap-3">
+                <span className="truncate">{hop.label}</span>
+                <span className="tabular-mono shrink-0 opacity-90">{formatHopStatusValue(hop.summary)}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-col gap-1">
+          {summary.ownSummary.targets.map((t, idx) => (
+            <div key={`${t.addr}-${idx}`} className="flex items-center justify-between gap-3">
+              <span className="tabular-mono truncate">{t.addr}</span>
+              <span className="tabular-mono shrink-0 opacity-90">
+                {!t.hasSample ? '等待探测' : t.ok ? `${t.latencyMs}ms` : t.errorText}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {probeTimeLabel && (
+        <div className="mt-1.5 border-t border-background/15 pt-1 text-[11px] opacity-75">
+          探测时间：{probeTimeLabel}
+        </div>
+      )}
+    </>
+  )
+
+  return (
+    <Tooltip content={tipContent} side="top" contentClassName={RICH_TOOLTIP_CLASS}>
+      <span tabIndex={0} className="inline-flex cursor-default items-center gap-1">
+        <span className={`tabular-mono text-[12.5px] font-semibold ${toneClass}`}>{ms}ms</span>
+        {isMultiTarget && (
+          <span className="tabular-mono text-[11px] text-muted-foreground">
+            · {summary.okCount}/{summary.totalCount}
+          </span>
+        )}
+        {summary.isMultiHop && (
+          <span className="rounded bg-muted px-1 py-0 text-[10px] font-medium text-muted-foreground">
+            估算
+          </span>
+        )}
+      </span>
+    </Tooltip>
   )
 }
 
-export function ForwardTargetsCell({ forward }: { forward: Forward }) {
+export function ForwardTargetsCell({
+  forward,
+  forwardMap,
+}: {
+  forward: Forward
+  forwardMap?: Map<number, Forward>
+}) {
   if (forward.relay_inbound || forward.relay_forward_id || (forward.chain?.hops?.length ?? 0) > 0) {
-    return <RelayTargetLink forward={forward} />
+    return <RelayTargetLink forward={forward} forwardMap={forwardMap} />
   }
   const first = forward.targets[0]
   if (!first) return <span className="text-muted-foreground">—</span>
@@ -444,6 +513,7 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
   const hMap = new Map(forward.health.map((h) => [h.addr, h]))
   const extra = forward.targets.length - 1
   const subText = forward.targets.length > 1 ? `${forward.targets.length} 个目标` : '单目标'
+  const isUdpOnly = isUdpOnlyForward(forward)
 
   return (
     <div>
@@ -456,12 +526,10 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
           {first.addr}
         </span>
         {extra > 0 && (
-          <span
-            tabIndex={0}
-            className="group relative inline-flex cursor-default items-center rounded-full border border-border bg-muted px-1.5 py-0 text-[11px] font-medium text-foreground-secondary"
-          >
-            +{extra}
-            <div className="pointer-events-none absolute left-0 top-[calc(100%+6px)] z-40 hidden min-w-[230px] rounded-[8px] bg-foreground p-2 text-[11px] text-background shadow-lg group-hover:block group-focus:block">
+          <Tooltip
+            side="top"
+            contentClassName={RICH_TOOLTIP_CLASS}
+            content={
               <div className="flex flex-col gap-1">
                 {forward.targets.map((t, idx) => {
                   const h = hMap.get(t.addr)
@@ -470,7 +538,9 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
                     : !h
                       ? '等待'
                       : h.ok
-                        ? `${h.latency_ms}ms`
+                        ? isUdpOnly
+                          ? '仅 DNS'
+                          : `${h.latency_ms}ms`
                         : FORWARD_HEALTH_ERROR_ZH[h.error] || h.error || '异常'
                   const wTxt = `w=${t.weight || 1} · `
                   return (
@@ -489,8 +559,15 @@ export function ForwardTargetsCell({ forward }: { forward: Forward }) {
                   )
                 })}
               </div>
-            </div>
-          </span>
+            }
+          >
+            <span
+              tabIndex={0}
+              className="inline-flex cursor-default items-center rounded-full border border-border bg-muted px-1.5 py-0 text-[11px] font-medium text-foreground-secondary"
+            >
+              +{extra}
+            </span>
+          </Tooltip>
         )}
       </div>
       <div className="mt-0.5 text-[11px] text-muted-foreground">{subText}</div>

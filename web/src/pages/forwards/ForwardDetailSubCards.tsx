@@ -5,6 +5,7 @@ import {
   FORWARD_HEALTH_ERROR_ZH,
   getLatencyBadgeVariant,
   getLatencyToneClass,
+  isUdpOnlyForward,
 } from '@/lib/relays'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -26,6 +27,7 @@ export function ForwardTargetHealthCard({
   hMap: Map<string, TargetHealth>
   onOpenEdit: () => void
 }) {
+  const isUdpOnly = isUdpOnlyForward(fwd)
   return (
     <Card>
       <CardHeader>
@@ -34,9 +36,11 @@ export function ForwardTargetHealthCard({
             {isRelay ? '落地目标健康状态' : `目标健康状态（${fwd.targets.length}）`}
           </CardTitle>
           <CardDescription>
-            {fwd.health_check
-              ? 'Agent 每 10 秒探测一次，连续 2 次失败判为异常，1 次成功恢复'
-              : '当前未开启健康检查，所有目标均参与转发'}
+            {!fwd.health_check
+              ? '当前未开启健康检查，所有目标均参与转发'
+              : isUdpOnly
+                ? '纯 UDP 转发每 10 秒仅执行 DNS 解析检查，不探测目标端口往返延迟'
+                : 'Agent 每 10 秒探测一次，连续 2 次失败判为异常，1 次成功恢复'}
           </CardDescription>
         </div>
         {isRelay && fwd.relay_inbound ? (
@@ -103,9 +107,13 @@ export function ForwardTargetHealthCard({
                   </TableCell>
                   <TableCell className="tabular-mono whitespace-nowrap text-right">
                     {h && h.ok ? (
-                      <span className={`font-semibold ${getLatencyToneClass(h.latency_ms)}`}>
-                        {h.latency_ms} ms
-                      </span>
+                      isUdpOnly ? (
+                        <span className="text-muted-foreground">仅 DNS 检查</span>
+                      ) : (
+                        <span className={`font-semibold ${getLatencyToneClass(h.latency_ms)}`}>
+                          {h.latency_ms} ms
+                        </span>
+                      )
                     ) : (
                       '—'
                     )}
@@ -142,7 +150,11 @@ export function ForwardTargetHealthCard({
                 ) : !h ? (
                   <Badge>等待探测</Badge>
                 ) : h.ok ? (
-                  <Badge variant={getLatencyBadgeVariant(h.latency_ms)}>{h.latency_ms} ms</Badge>
+                  isUdpOnly ? (
+                    <Badge>仅 DNS 检查</Badge>
+                  ) : (
+                    <Badge variant={getLatencyBadgeVariant(h.latency_ms)}>{h.latency_ms} ms</Badge>
+                  )
                 ) : (
                   <Badge variant="destructive">异常</Badge>
                 )}

@@ -17,11 +17,13 @@ export function NodeForwardsCards({
   genericFwds,
   hostedRelays,
   inboundRelays,
+  forwardMap,
   onCreateForward,
 }: {
   genericFwds: Forward[]
   hostedRelays: Forward[]
   inboundRelays: Forward[]
+  forwardMap?: Map<number, Forward>
   onCreateForward: () => void
 }) {
   return (
@@ -74,7 +76,7 @@ export function NodeForwardsCards({
                         <ForwardListenCell listen={f.listen} port={f.port} publicPort={f.public_port} network={f.network} />
                       </TableCell>
                       <TableCell>
-                        <ForwardTargetsCell forward={f} />
+                        <ForwardTargetsCell forward={f} forwardMap={forwardMap} />
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                         ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
@@ -171,7 +173,7 @@ export function NodeForwardsCards({
                             />
                           </TableCell>
                           <TableCell>
-                            <RelayTargetLink forward={f} />
+                            <RelayTargetLink forward={f} forwardMap={forwardMap} />
                           </TableCell>
                           <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
                             ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
@@ -211,7 +213,7 @@ export function NodeForwardsCards({
                         </span>
                       </div>
                       <div className="text-[12px]">
-                        <RelayTargetLink forward={f} />
+                        <RelayTargetLink forward={f} forwardMap={forwardMap} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
                         {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
