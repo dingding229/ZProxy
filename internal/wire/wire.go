@@ -482,6 +482,8 @@ type Heartbeat struct {
 	// EGRESSIP
 	// LocalAddrs 为 Agent 采集的本机可用出口 IPv4/IPv6 地址列表（排除回环、链路本地、组播、容器虚拟网卡与 IPv6 临时隐私地址）。
 	LocalAddrs []LocalAddr `json:"local_addrs,omitempty"`
+	// LocalAddrsReported 表示本条心跳已执行本机地址采集（用于区分「支持上报且结果为空」与「旧端不支持/采集失败」，B14）。
+	LocalAddrsReported bool `json:"local_addrs_reported,omitempty"`
 }
 
 // EGRESSIP

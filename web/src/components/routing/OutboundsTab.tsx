@@ -353,6 +353,15 @@ export function OutboundsTab() {
                                 {o.needs_reentry ? (
                                   <Badge variant="warning">需重填凭据</Badge>
                                 ) : null}
+                                {o.egress_delivery?.status === 'stripped' ? (
+                                  <Badge variant="warning" title={o.egress_delivery.detail}>
+                                    源地址未生效
+                                  </Badge>
+                                ) : o.egress_delivery?.status === 'degraded' ? (
+                                  <Badge variant="warning" title={o.egress_delivery.detail}>
+                                    仅 IPv4 生效
+                                  </Badge>
+                                ) : null}
                               </div>
                               <div className="tabular-mono text-[11px] text-muted-foreground">
                                 {o.tag}
@@ -451,6 +460,15 @@ export function OutboundsTab() {
                   <div className="tabular-mono text-[12px] text-muted-foreground break-all">
                     {summarizeOutbound(o)}
                   </div>
+                  {o.egress_delivery?.status === 'stripped' ||
+                  o.egress_delivery?.status === 'degraded' ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-warning">
+                      <Badge variant="warning">
+                        {o.egress_delivery.status === 'stripped' ? '源地址未生效' : '仅 IPv4 生效'}
+                      </Badge>
+                      {o.egress_delivery.detail ? <span>{o.egress_delivery.detail}</span> : null}
+                    </div>
+                  ) : null}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
                     <span className="text-[11.5px] text-muted-foreground">引用 {refCnt} 处</span>
                     <div className="flex flex-wrap items-center gap-1.5">

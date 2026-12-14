@@ -131,13 +131,33 @@ func TestDirectBindFailureDoesNotSilentlyFallback(t *testing.T) {
 		t.Fatalf("expected error to mention local IP 198.51.100.254, got: %v", err)
 	}
 
+	// T02：双栈下仅 V4 绑定失败时 ListenPacket 保留 V6 可用，但 V4 WriteTo 必须返回原绑定错误且不静默回退
 	pc, err := ob.ListenPacket(context.Background())
+	if err != nil {
+		if !strings.Contains(err.Error(), "198.51.100.254") {
+			t.Fatalf("expected ListenPacket error to mention 198.51.100.254, got: %v", err)
+		}
+	} else {
+		defer pc.Close()
+		_, werr := pc.WriteTo([]byte("x"), &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5353})
+		if werr == nil || !strings.Contains(werr.Error(), "198.51.100.254") {
+			t.Fatalf("expected UDP WriteTo IPv4 bind error mentioning 198.51.100.254, got: %v", werr)
+		}
+	}
+
+	// 单栈 IPv4（禁用 IPv6）时，ListenPacket 本身必须直接返回绑定错误
+	obV4Only := New(Config{
+		BlockPrivateIP: false,
+		DisableIPv6:    true,
+		SendThroughV4:  "198.51.100.254",
+	})
+	pcOnly, err := obV4Only.ListenPacket(context.Background())
 	if err == nil {
-		_ = pc.Close()
-		t.Fatalf("expected ListenPacket bind error for non-local IP 198.51.100.254, got nil")
+		_ = pcOnly.Close()
+		t.Fatalf("expected ListenPacket bind error for v4-only non-local IP 198.51.100.254, got nil")
 	}
 	if !strings.Contains(err.Error(), "198.51.100.254") {
-		t.Fatalf("expected ListenPacket error to mention 198.51.100.254, got: %v", err)
+		t.Fatalf("expected v4-only ListenPacket error to mention 198.51.100.254, got: %v", err)
 	}
 }
 
@@ -263,5 +283,78 @@ func TestDirectBindWarnFilteringAndRateLimit(t *testing.T) {
 	}
 	if warns[1]["local_ip"] != "198.51.100.77" || warns[1]["count"] != uint64(4) || warns[1]["suppressed"] != uint64(2) {
 		t.Fatalf("unexpected 2nd warn attrs: %+v", warns[1])
+	}
+}
+
+// TestDirectDualUDPIndependentFamilyFailure 验证 T02：
+// 双栈 UDP 中一族绑定失败时，正常一族仍可收发，失败一族在 WriteTo 返回原绑定错误且不回退默认出口。
+func TestDirectDualUDPIndependentFamilyFailure(t *testing.T) {
+	echo4, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen udp4 echo: %v", err)
+	}
+	defer echo4.Close()
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, addr, err := echo4.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo4.WriteTo(buf[:n], addr)
+		}
+	}()
+
+	ob := New(Config{
+		BlockPrivateIP: false,
+		SendThroughV4:  "127.0.0.1",
+		SendThroughV6:  "2001:db8::9999", // 不在本机，绑定必然失败
+	})
+	pc, err := ob.ListenPacket(context.Background())
+	if err != nil {
+		t.Fatalf("ListenPacket should succeed when IPv4 succeeds and only IPv6 fails, got: %v", err)
+	}
+	defer pc.Close()
+
+	// 1. IPv4 流量正常收发
+	if _, err := pc.WriteTo([]byte("ping4"), echo4.LocalAddr()); err != nil {
+		t.Fatalf("IPv4 WriteTo failed: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil || string(buf[:n]) != "ping4" {
+		t.Fatalf("IPv4 ReadFrom = %q, err=%v", string(buf[:n]), err)
+	}
+
+	// 2. IPv6 流量返回明确的本地绑定错误，不静默回退到默认出口
+	_, err6 := pc.WriteTo([]byte("ping6"), &net.UDPAddr{IP: net.ParseIP("::1"), Port: 5353})
+	if err6 == nil || !strings.Contains(err6.Error(), "2001:db8::9999") {
+		t.Fatalf("expected IPv6 WriteTo to return bind error for 2001:db8::9999, got: %v", err6)
+	}
+}
+
+// TestDirectDomainStrategyPreferOppositeOrder 验证 B05：
+// 双栈 DNS 返回顺序与用户偏好相反时，prefer_v4 与 prefer_v6 均严格生效。
+func TestDirectDomainStrategyPreferOppositeOrder(t *testing.T) {
+	v4 := netip.MustParseAddr("203.0.113.10")
+	v6 := netip.MustParseAddr("2001:db8::10")
+
+	obV4 := New(Config{BlockPrivateIP: false, DomainStrategy: "prefer_v4"})
+	obV4.lookupFn = func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{v6, v4}, nil // V6 在前
+	}
+	got4, err := obV4.ResolveAddr(context.Background(), core.Destination{Host: "dual.example.test", Port: 443})
+	if err != nil || got4 != v4 {
+		t.Fatalf("prefer_v4 resolved %v (err=%v), want %v", got4, err, v4)
+	}
+
+	obV6 := New(Config{BlockPrivateIP: false, DomainStrategy: "prefer_v6"})
+	obV6.lookupFn = func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{v4, v6}, nil // V4 在前
+	}
+	got6, err := obV6.ResolveAddr(context.Background(), core.Destination{Host: "dual.example.test", Port: 443})
+	if err != nil || got6 != v6 {
+		t.Fatalf("prefer_v6 resolved %v (err=%v), want %v", got6, err, v6)
 	}
 }

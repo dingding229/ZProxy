@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/curve25519"
 
+	"zproxy/internal/master/routing"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -194,6 +195,7 @@ func expandRouteSetForNode(
 			}
 		}
 
+		settings = normalizeOutboundDomainStrategyForDelivery(ob.Type, settings)
 		settings = adaptOutboundSendThroughForCapability(ob.Type, settings, supportsDualSendThrough)
 
 		outItems = append(outItems, wire.OutboundItem{
@@ -254,6 +256,45 @@ func expandRouteSetForNode(
 	}
 
 	return outItems, routingSpec, geoSpec, nil
+}
+
+// normalizeOutboundDomainStrategyForDelivery 在配置下发前将历史 domain_strategy（AsIs/UseIPv4/UseIPv6）转换为内核枚举（B05）。
+func normalizeOutboundDomainStrategyForDelivery(typ string, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	switch typ {
+	case wire.OutboundTypeDirect:
+		var cfg wire.DirectOutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil || cfg.DomainStrategy == "" {
+			return raw
+		}
+		norm := routing.NormalizeDomainStrategyCompat(cfg.DomainStrategy)
+		if norm == cfg.DomainStrategy {
+			return raw
+		}
+		cfg.DomainStrategy = norm
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+	case wire.OutboundTypeWireGuard:
+		var cfg wire.WireGuardOutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil || cfg.DomainStrategy == "" {
+			return raw
+		}
+		norm := routing.NormalizeDomainStrategyCompat(cfg.DomainStrategy)
+		if norm == cfg.DomainStrategy {
+			return raw
+		}
+		cfg.DomainStrategy = norm
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+	default:
+		return raw
+	}
 }
 
 // adaptOutboundSendThroughForCapability 按目标节点是否声明 CapOutboundSendThroughDual 调整出站源地址下发（EGRESSIP）：

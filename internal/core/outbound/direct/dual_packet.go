@@ -20,9 +20,12 @@ type udpPacket struct {
 
 // dualPacketConn 将 IPv4 与 IPv6 两个独立 UDP socket 封装为单个 net.PacketConn，
 // 以便在双栈场景下按目标地址族分别绑定不同的本机出口源地址（EGRESSIP）。
+// T02：当双栈配置中仅一族绑定失败时，保留另一族可用性，失败一族在 WriteTo 时返回原绑定错误，不回退默认出口。
 type dualPacketConn struct {
-	pc4 net.PacketConn
-	pc6 net.PacketConn
+	pc4  net.PacketConn
+	pc6  net.PacketConn
+	err4 error
+	err6 error
 
 	recvCh chan udpPacket
 	done   chan struct{}
@@ -38,22 +41,21 @@ type dualPacketConn struct {
 func newDualPacketConn(ctx context.Context, sendV4, sendV6 netip.Addr, disableV6, ipv6Only bool) (net.PacketConn, error) {
 	var lc net.ListenConfig
 	var pc4, pc6 net.PacketConn
-	var err error
+	var err4, err6 error
 
 	if !ipv6Only {
 		bind4 := "0.0.0.0:0"
 		if sendV4.IsValid() {
 			bind4 = net.JoinHostPort(sendV4.String(), "0")
 		}
+		var err error
 		pc4, err = lc.ListenPacket(ctx, "udp4", bind4)
 		if err != nil {
 			if sendV4.IsValid() {
 				bindlog.WarnIfLocalBindError("direct: bind udp4 local source failed", sendV4.String(), err)
-				return nil, fmt.Errorf("direct: listen udp4 on %s: %w", sendV4.String(), err)
-			}
-			// 若未显式指定 V4 源地址，仅当无 V6 可用时报错
-			if disableV6 {
-				return nil, fmt.Errorf("direct: listen udp4: %w", err)
+				err4 = fmt.Errorf("direct: listen udp4 on %s: %w", sendV4.String(), err)
+			} else if disableV6 {
+				err4 = fmt.Errorf("direct: listen udp4: %w", err)
 			}
 		}
 	}
@@ -63,41 +65,52 @@ func newDualPacketConn(ctx context.Context, sendV4, sendV6 netip.Addr, disableV6
 		if sendV6.IsValid() {
 			bind6 = net.JoinHostPort(sendV6.String(), "0")
 		}
+		var err error
 		pc6, err = lc.ListenPacket(ctx, "udp6", bind6)
 		if err != nil {
 			if sendV6.IsValid() {
-				if pc4 != nil {
-					_ = pc4.Close()
-				}
 				bindlog.WarnIfLocalBindError("direct: bind udp6 local source failed", sendV6.String(), err)
-				return nil, fmt.Errorf("direct: listen udp6 on %s: %w", sendV6.String(), err)
-			}
-			// 未显式指定 V6 源地址时，宿主机可能无 IPv6 协议栈，只要 pc4 成功即可继续
-			if pc4 == nil {
-				return nil, fmt.Errorf("direct: listen udp6: %w", err)
+				err6 = fmt.Errorf("direct: listen udp6 on %s: %w", sendV6.String(), err)
+			} else if pc4 == nil && err4 == nil {
+				err6 = fmt.Errorf("direct: listen udp6: %w", err)
 			}
 		}
 	}
 
 	if pc4 == nil && pc6 == nil {
+		if err4 != nil && err6 != nil {
+			return nil, errors.Join(err4, err6)
+		}
+		if err4 != nil {
+			return nil, err4
+		}
+		if err6 != nil {
+			return nil, err6
+		}
 		return nil, errors.New("direct: listen packet: neither udp4 nor udp6 available")
 	}
-	if pc4 != nil && pc6 == nil {
+	if pc4 != nil && pc6 == nil && err6 == nil {
 		return pc4, nil
 	}
-	if pc6 != nil && pc4 == nil {
+	if pc6 != nil && pc4 == nil && err4 == nil {
 		return pc6, nil
 	}
 
 	d := &dualPacketConn{
 		pc4:      pc4,
 		pc6:      pc6,
+		err4:     err4,
+		err6:     err6,
 		recvCh:   make(chan udpPacket, 32),
 		done:     make(chan struct{}),
 		dlNotify: make(chan struct{}, 1),
 	}
-	d.startReader(pc4)
-	d.startReader(pc6)
+	if pc4 != nil {
+		d.startReader(pc4)
+	}
+	if pc6 != nil {
+		d.startReader(pc6)
+	}
 	return d, nil
 }
 
@@ -183,17 +196,33 @@ func (d *dualPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		return 0, fmt.Errorf("direct: dual udp unsupported addr %T", addr)
 	}
 	if ip := ua.IP; ip != nil && ip.To4() != nil {
-		return d.pc4.WriteTo(p, addr)
+		if d.pc4 != nil {
+			return d.pc4.WriteTo(p, addr)
+		}
+		if d.err4 != nil {
+			return 0, d.err4
+		}
+		return 0, ErrIPv4Disabled
 	}
-	return d.pc6.WriteTo(p, addr)
+	if d.pc6 != nil {
+		return d.pc6.WriteTo(p, addr)
+	}
+	if d.err6 != nil {
+		return 0, d.err6
+	}
+	return 0, ErrIPv6Disabled
 }
 
 func (d *dualPacketConn) Close() error {
 	var err4, err6 error
 	d.once.Do(func() {
 		close(d.done)
-		err4 = d.pc4.Close()
-		err6 = d.pc6.Close()
+		if d.pc4 != nil {
+			err4 = d.pc4.Close()
+		}
+		if d.pc6 != nil {
+			err6 = d.pc6.Close()
+		}
 		d.wg.Wait()
 	})
 	if err4 != nil {
@@ -203,7 +232,13 @@ func (d *dualPacketConn) Close() error {
 }
 
 func (d *dualPacketConn) LocalAddr() net.Addr {
-	return d.pc4.LocalAddr()
+	if d.pc4 != nil {
+		return d.pc4.LocalAddr()
+	}
+	if d.pc6 != nil {
+		return d.pc6.LocalAddr()
+	}
+	return &net.UDPAddr{}
 }
 
 func (d *dualPacketConn) SetDeadline(t time.Time) error {
@@ -226,8 +261,13 @@ func (d *dualPacketConn) SetWriteDeadline(t time.Time) error {
 	d.dlMu.Lock()
 	d.writeDL = t
 	d.dlMu.Unlock()
-	err4 := d.pc4.SetWriteDeadline(t)
-	err6 := d.pc6.SetWriteDeadline(t)
+	var err4, err6 error
+	if d.pc4 != nil {
+		err4 = d.pc4.SetWriteDeadline(t)
+	}
+	if d.pc6 != nil {
+		err6 = d.pc6.SetWriteDeadline(t)
+	}
 	if err4 != nil {
 		return err4
 	}

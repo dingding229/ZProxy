@@ -183,9 +183,9 @@ func (s *session) handleHeartbeat(env wire.Envelope) {
 
 	// 处理 Agent 上报的公网 IPv4 / IPv6（仅当值变化时写库；地址为空或非法时自动填入）。
 	s.handleReportedPublicIPs(hb.PublicIPv4, hb.PublicIPv6, now.Unix())
-	// 处理 Agent 上报的本机可用出口地址列表（仅当列表变化时写库，EGRESSIP）。
-	if len(hb.LocalAddrs) > 0 {
-		s.handleReportedLocalAddrs(hb.LocalAddrs)
+	// 处理 Agent 上报的本机可用出口地址列表（仅当列表变化时写库；B14 支持空快照清空旧缓存）。
+	if hb.LocalAddrsReported || len(hb.LocalAddrs) > 0 {
+		s.handleReportedLocalAddrs(hb.LocalAddrs, hb.LocalAddrsReported)
 	}
 
 	// 网卡累计差值入库与服务器额度实时评估：
