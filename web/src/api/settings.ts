@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import { setDisplayTimeZone } from '@/lib/format'
 import {
+  cloudflareIPsStatusSchema,
   settingsSchema,
+  type CloudflareIPsStatus,
   type SettingsDTO,
   type UpdateSettingsRequest,
 } from '@/api/types/settings'
@@ -42,6 +44,24 @@ export function useUpdateSettings() {
     onSuccess: (updated) => {
       qc.setQueryData(settingsKeys.all, updated)
       void qc.invalidateQueries({ queryKey: ['users', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export async function updateCloudflareIPs(): Promise<CloudflareIPsStatus> {
+  return requestJSON('api/settings/cloudflare-ips/update', cloudflareIPsStatusSchema, {
+    method: 'POST',
+    body: {},
+  })
+}
+
+export function useUpdateCloudflareIPs() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => updateCloudflareIPs(),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: settingsKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })

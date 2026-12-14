@@ -136,7 +136,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 **外层反代必须注意的 4 项配置**：
 - **WebSocket 与 SSE**：开启 `proxy_http_version 1.1`、`Upgrade`/`Connection` 头、`proxy_read_timeout 3600s` 以及 `proxy_buffering off`（Caddy 使用 `flush_interval -1`），确保 `/api/agent/ws` 与 `/api/nodes/{id}/logs` 实时流不被缓冲断开。
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
-- **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
+- **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启。主控支持定期自动更新 Cloudflare 官方回源网段（默认每天一次，可在设置页切换为每周或关闭，亦支持点击「立即更新」与展开查看当前全部网段；即使尚未开启信任开关，后台仍会按周期更新列表以便开关打开时直接生效，更新失败或安全校验异常时保留上一次有效列表并记录告警）。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
 - **访问日志脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $uri $zproxy_redacted_uri` 与 `map $http_referer $zproxy_redacted_referer`，仅记录规范化路径（将 `/sub/<token>` 与 `/s/<token>` 脱敏为 `***`）与 Referer 来源主机，不写原始查询串与完整 Referer 路径。
 - **节点 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
 - **彻底卸载**：面板节点详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。

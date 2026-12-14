@@ -141,7 +141,7 @@ func (c *Config) normalize() error {
 		return err
 	}
 	c.trustedState = &trustedProxyState{}
-	c.trustedState.snap.Store(buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets()))
+	c.trustedState.snap.Store(buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets(), defaultCloudflarePrefixes))
 	return nil
 }
 
@@ -155,7 +155,7 @@ func (c *Config) ensureTrustedStateLocked() *trustedProxySnapshot {
 		return snap
 	}
 	base, _ := parseCIDRList(c.TrustedProxies)
-	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets())
+	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets(), defaultCloudflarePrefixes)
 	c.trustedState.snap.Store(snap)
 	return snap
 }
@@ -170,11 +170,7 @@ func (c *Config) ensureTrustedState() *trustedProxySnapshot {
 		return c.ensureTrustedStateLocked()
 	}
 	base, _ := parseCIDRList(c.TrustedProxies)
-	snap := buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets())
-	st := &trustedProxyState{}
-	st.snap.Store(snap)
-	c.trustedState = st
-	return snap
+	return buildTrustedSnapshot(base, nil, c.TrustedProxiesAuto, c.TrustedProxiesCloudflare, DetectLocalPrivateSubnets(), defaultCloudflarePrefixes)
 }
 
 // IsTrustedProxy 判断请求来源是否为可信反代。127.0.0.1 与 ::1 始终受信任。
@@ -211,9 +207,28 @@ func (c *Config) UpdateTrustedProxiesConfig(manual []string, autoEnabled, cloudf
 	c.trustedState.mu.Lock()
 	defer c.trustedState.mu.Unlock()
 	cur := c.ensureTrustedStateLocked()
-	next := buildTrustedSnapshot(cur.base, parsed, autoEnabled, cloudflareEnabled, cur.autoDocker)
+	next := buildTrustedSnapshot(cur.base, parsed, autoEnabled, cloudflareEnabled, cur.autoDocker, cur.cloudflare)
 	c.trustedState.snap.Store(next)
 	return nil
+}
+
+// UpdateCloudflarePrefixes 原子热替换当前生效的 Cloudflare 回源网段列表。
+// 传入空列表时自动回退到内置列表；即使当前未开启信任 Cloudflare 回源，也会预先更新列表，待开关打开后立即生效。
+func (c *Config) UpdateCloudflarePrefixes(prefixes []netip.Prefix) {
+	if c.trustedState == nil {
+		c.trustedState = &trustedProxyState{}
+	}
+	c.trustedState.mu.Lock()
+	defer c.trustedState.mu.Unlock()
+	cur := c.ensureTrustedStateLocked()
+	next := buildTrustedSnapshot(cur.base, cur.manual, cur.autoEnabled, cur.cloudflareEnabled, cur.autoDocker, prefixes)
+	c.trustedState.snap.Store(next)
+}
+
+// CloudflarePrefixes 返回当前生效的 Cloudflare 回源网段列表副本（无锁读取原子快照）。
+func (c *Config) CloudflarePrefixes() []netip.Prefix {
+	cur := c.ensureTrustedState()
+	return append([]netip.Prefix(nil), cur.cloudflare...)
 }
 
 // SetDetectedDockerSubnets 覆盖探测到的 Docker/本地私有网卡子网（主要用于单元测试）。
@@ -224,18 +239,18 @@ func (c *Config) SetDetectedDockerSubnets(prefixes []netip.Prefix) {
 	c.trustedState.mu.Lock()
 	defer c.trustedState.mu.Unlock()
 	cur := c.ensureTrustedStateLocked()
-	next := buildTrustedSnapshot(cur.base, cur.manual, cur.autoEnabled, cur.cloudflareEnabled, prefixes)
+	next := buildTrustedSnapshot(cur.base, cur.manual, cur.autoEnabled, cur.cloudflareEnabled, prefixes, cur.cloudflare)
 	c.trustedState.snap.Store(next)
 }
 
-// DetectedTrustedProxies 返回自动识别到的 Docker 网桥子网与内置 Cloudflare 网段列表（供前端只读展示）。
+// DetectedTrustedProxies 返回自动识别到的 Docker 网桥子网与当前 Cloudflare 网段列表（供前端只读展示）。
 func (c *Config) DetectedTrustedProxies() []DetectedProxy {
 	cur := c.ensureTrustedState()
-	out := make([]DetectedProxy, 0, len(cur.autoDocker)+len(cloudflarePrefixes))
+	out := make([]DetectedProxy, 0, len(cur.autoDocker)+len(cur.cloudflare))
 	for _, p := range cur.autoDocker {
 		out = append(out, DetectedProxy{CIDR: p.String(), Source: "docker"})
 	}
-	for _, p := range cloudflarePrefixes {
+	for _, p := range cur.cloudflare {
 		out = append(out, DetectedProxy{CIDR: p.String(), Source: "cloudflare"})
 	}
 	return out
@@ -254,7 +269,7 @@ func (c *Config) AddTrustedProxies(cidrs []string) error {
 	defer c.trustedState.mu.Unlock()
 	cur := c.ensureTrustedStateLocked()
 	merged := append(append([]netip.Prefix(nil), cur.manual...), parsed...)
-	next := buildTrustedSnapshot(cur.base, merged, cur.autoEnabled, cur.cloudflareEnabled, cur.autoDocker)
+	next := buildTrustedSnapshot(cur.base, merged, cur.autoEnabled, cur.cloudflareEnabled, cur.autoDocker, cur.cloudflare)
 	c.trustedState.snap.Store(next)
 	for _, p := range parsed {
 		c.TrustedProxies = append(c.TrustedProxies, p.String())

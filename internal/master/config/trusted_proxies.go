@@ -47,8 +47,8 @@ var CloudflareCIDRs = []string{
 }
 
 var (
-	cloudflarePrefixes []netip.Prefix
-	privateRanges      = []netip.Prefix{
+	defaultCloudflarePrefixes []netip.Prefix
+	privateRanges             = []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),
 		netip.MustParsePrefix("172.16.0.0/12"),
 		netip.MustParsePrefix("192.168.0.0/16"),
@@ -57,10 +57,15 @@ var (
 )
 
 func init() {
-	cloudflarePrefixes = make([]netip.Prefix, 0, len(CloudflareCIDRs))
+	defaultCloudflarePrefixes = make([]netip.Prefix, 0, len(CloudflareCIDRs))
 	for _, s := range CloudflareCIDRs {
-		cloudflarePrefixes = append(cloudflarePrefixes, netip.MustParsePrefix(s).Masked())
+		defaultCloudflarePrefixes = append(defaultCloudflarePrefixes, netip.MustParsePrefix(s).Masked())
 	}
+}
+
+// BuiltinCloudflarePrefixes 返回内置 Cloudflare 回源网段列表的副本。
+func BuiltinCloudflarePrefixes() []netip.Prefix {
+	return append([]netip.Prefix(nil), defaultCloudflarePrefixes...)
 }
 
 func isPrivateSubnetAddr(a netip.Addr) bool {
@@ -176,6 +181,7 @@ type trustedProxySnapshot struct {
 	autoEnabled       bool
 	cloudflareEnabled bool
 	autoDocker        []netip.Prefix
+	cloudflare        []netip.Prefix
 	effective         []netip.Prefix
 }
 
@@ -184,20 +190,24 @@ type trustedProxyState struct {
 	snap atomic.Pointer[trustedProxySnapshot]
 }
 
-func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled, cloudflareEnabled bool, autoDocker []netip.Prefix) *trustedProxySnapshot {
+func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled, cloudflareEnabled bool, autoDocker, cloudflare []netip.Prefix) *trustedProxySnapshot {
+	if len(cloudflare) == 0 {
+		cloudflare = defaultCloudflarePrefixes
+	}
 	s := &trustedProxySnapshot{
 		base:              append([]netip.Prefix(nil), base...),
 		manual:            append([]netip.Prefix(nil), manual...),
 		autoEnabled:       autoEnabled,
 		cloudflareEnabled: cloudflareEnabled,
 		autoDocker:        append([]netip.Prefix(nil), autoDocker...),
+		cloudflare:        append([]netip.Prefix(nil), cloudflare...),
 	}
 	capHint := len(s.base) + len(s.manual)
 	if autoEnabled {
 		capHint += len(s.autoDocker)
 	}
 	if cloudflareEnabled {
-		capHint += len(cloudflarePrefixes)
+		capHint += len(s.cloudflare)
 	}
 	seen := make(map[netip.Prefix]struct{}, capHint)
 	eff := make([]netip.Prefix, 0, capHint)
@@ -217,7 +227,7 @@ func buildTrustedSnapshot(base, manual []netip.Prefix, autoEnabled, cloudflareEn
 		add(s.autoDocker)
 	}
 	if cloudflareEnabled {
-		add(cloudflarePrefixes)
+		add(s.cloudflare)
 	}
 	s.effective = eff
 	return s

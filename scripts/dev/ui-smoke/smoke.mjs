@@ -2305,6 +2305,7 @@ async function main() {
       await runInteractionAgentLogsTab(authCtx),
       await runInteractionSelectPopInDialog(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
+      await runInteractionCFIPsSettings(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
@@ -4957,6 +4958,74 @@ async function runInteractionSelectPopInDialog(context) {
         }, nid)
         .catch(() => {})
     }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionCFIPsSettings(authCtx) {
+  const name = 'interaction:cfips-settings'
+  const issues = []
+  const page = await authCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem('zproxy-theme', 'light')
+      } catch {
+        // ignore
+      }
+    })
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const cfSection = page.locator('[data-testid="cloudflare-trusted-proxies-section"]')
+    await cfSection.waitFor({ state: 'visible', timeout: 8000 })
+    await cfSection.scrollIntoViewIfNeeded()
+
+    const beforeText = await cfSection.innerText()
+    if (!beforeText.includes('信任 Cloudflare 回源')) {
+      issues.push('missing Cloudflare section heading')
+    }
+    if (!beforeText.includes('内置列表') && !beforeText.includes('在线更新')) {
+      issues.push(`missing Cloudflare source badge: ${beforeText}`)
+    }
+    if (!/共 \d+ 段/.test(beforeText)) {
+      issues.push(`missing Cloudflare CIDR count: ${beforeText}`)
+    }
+    if (!beforeText.includes('上次检查：') || !beforeText.includes('上次变更：')) {
+      issues.push(`missing last_checked / last_changed labels: ${beforeText}`)
+    }
+
+    const updateBtn = cfSection.getByRole('button', { name: '立即更新' })
+    await updateBtn.waitFor({ state: 'visible', timeout: 5000 })
+    const [updResp] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().includes('/api/settings/cloudflare-ips/update') && res.request().method() === 'POST',
+        { timeout: 25000 },
+      ),
+      updateBtn.click(),
+    ])
+    if (updResp.status() !== 200) {
+      const body = await updResp.text().catch(() => '')
+      issues.push(`POST /api/settings/cloudflare-ips/update returned HTTP ${updResp.status()}: ${body}`)
+    } else {
+      await cfSection.getByText('在线更新', { exact: true }).waitFor({ state: 'visible', timeout: 8000 })
+      const afterText = await cfSection.innerText()
+      if (afterText.includes('上次检查：未检查')) {
+        issues.push('expected 上次检查 to be populated after manual update')
+      }
+    }
+
+    await cfSection.getByRole('button', { name: /查看 Cloudflare 官方回源网段/ }).click()
+    await cfSection.getByText('104.16.0.0/13').waitFor({ state: 'visible', timeout: 5000 })
+    await cfSection.getByText('2400:cb00::/32').waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(250)
+    await cfSection.screenshot({ path: path.join(SCREENSHOT_DIR, 'cfips-settings-light.png') })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

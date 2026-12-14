@@ -40,6 +40,36 @@ export const DEFAULT_STATUS_PAGE_FIELDS: StatusPageFields = {
   region: false,
 }
 
+export const cloudflareIPsIntervalSchema = z.enum(['daily', 'weekly', 'off'])
+export type CloudflareIPsInterval = z.infer<typeof cloudflareIPsIntervalSchema>
+
+export const cloudflareIPsStatusSchema = z.object({
+  interval: cloudflareIPsIntervalSchema.optional().default('daily'),
+  source: z.enum(['builtin', 'online']).optional().default('builtin'),
+  source_url: z.string().optional().default(''),
+  cidrs: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+  count: z.number().int().optional().default(0),
+  ipv4_count: z.number().int().optional().default(0),
+  ipv6_count: z.number().int().optional().default(0),
+  hash: z.string().optional().default(''),
+  last_checked_at: z.number().int().optional().default(0),
+  last_changed_at: z.number().int().optional().default(0),
+  last_error: z.string().optional().default(''),
+  changed: z.boolean().optional(),
+  added: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+  removed: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type CloudflareIPsStatus = z.infer<typeof cloudflareIPsStatusSchema>
+
 export const settingsSchema = z.object({
   panel_url: z.string(),
   sub_url: z.string(),
@@ -54,6 +84,7 @@ export const settingsSchema = z.object({
     .array(detectedProxySchema)
     .nullish()
     .transform((v) => v ?? []),
+  cloudflare_ips: cloudflareIPsStatusSchema.optional(),
   timezone: z.string(),
   sub_show_plan_info: z.boolean().optional().default(false),
   sub_name_template_direct: z.string().optional().default(''),
@@ -98,6 +129,7 @@ export interface UpdateSettingsRequest {
   trusted_proxies?: string[]
   trusted_proxies_auto?: boolean
   trusted_proxies_cloudflare?: boolean
+  cloudflare_ips_interval?: CloudflareIPsInterval
   timezone?: string
   sub_show_plan_info?: boolean
   sub_name_template_direct?: string
