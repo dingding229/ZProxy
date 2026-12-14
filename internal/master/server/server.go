@@ -111,12 +111,26 @@ type Server struct {
 	debugTimerGen    uint64
 	clientErrLimiter *clientErrorLimiter
 
-	diagSem    chan struct{}
-	exportSem  chan struct{}
-	sseLimiter *sseConnLimiter
+	diagSem              chan struct{}
+	exportSem            chan struct{}
+	sseLimiter           *sseConnLimiter
+	connListNodeTimeout  time.Duration
+	connListTotalTimeout time.Duration
 }
 
 type Option func(*Server)
+
+// WithConnListTimeout 设置 conn.list RPC 的单节点超时与多节点聚合总超时（DIAGFIX-A2）。
+func WithConnListTimeout(perNode, total time.Duration) Option {
+	return func(s *Server) {
+		if perNode > 0 {
+			s.connListNodeTimeout = perNode
+		}
+		if total > 0 {
+			s.connListTotalTimeout = total
+		}
+	}
+}
 
 // WithBackup 注入备份服务实例。
 func WithBackup(b *backup.Service) Option {

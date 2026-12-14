@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"regexp"
 	"runtime"
 	"runtime/metrics"
 	"strings"
@@ -79,8 +81,67 @@ func isSensitiveSettingKey(k string) bool {
 	return false
 }
 
-// handleDiagnosticsZip 流式打包主控诊断包（LOG1-F）：需管理员会话、全局单并发、写审计、总大小 ≤20MB、全量脱敏。
+var (
+	diagIPv4Re = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	diagIPv6Re = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b`)
+)
+
+// redactIPsInText 将文本中的完整 IPv4/IPv6 地址脱敏为保留前缀形式（保留回环与 0.0.0.0 便于排障）（DIAGFIX-E）。
+func redactIPsInText(s string) string {
+	s = diagIPv4Re.ReplaceAllStringFunc(s, func(tok string) string {
+		addr, err := netip.ParseAddr(tok)
+		if err != nil || !addr.Is4() {
+			return tok
+		}
+		if addr.IsLoopback() || addr.IsUnspecified() {
+			return tok
+		}
+		b := addr.As4()
+		return fmt.Sprintf("%d.%d.*.*", b[0], b[1])
+	})
+	s = diagIPv6Re.ReplaceAllStringFunc(s, func(tok string) string {
+		if !strings.Contains(tok, ":") {
+			return tok
+		}
+		addr, err := netip.ParseAddr(tok)
+		if err != nil || !addr.Is6() || addr.Is4In6() {
+			return tok
+		}
+		if addr.IsLoopback() || addr.IsUnspecified() {
+			return tok
+		}
+		b := addr.As16()
+		h0 := uint16(b[0])<<8 | uint16(b[1])
+		h1 := uint16(b[2])<<8 | uint16(b[3])
+		return fmt.Sprintf("%x:%x::*", h0, h1)
+	})
+	return s
+}
+
+func redactDiagnosticsPaths(s, adminPath, portalPath string) string {
+	if adminPath != "" && adminPath != "/" {
+		s = strings.ReplaceAll(s, adminPath, "/***")
+	}
+	if portalPath != "" && portalPath != "/" && portalPath != adminPath {
+		s = strings.ReplaceAll(s, portalPath, "/***")
+	}
+	return s
+}
+
+// handleDiagnosticsZip 流式打包主控诊断包（LOG1-F / DIAGFIX-E）：
+// 需管理员会话、全局单并发、写审计、总大小 ≤20MB、全量脱敏。
+// 支持查询参数 mode=redacted（默认，额外脱敏完整 IP 为前缀）与 mode=full（保留完整 IP，仍脱敏凭据与 admin_path）。
 func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
+	exportMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if exportMode == "" {
+		exportMode = "redacted"
+	}
+	if exportMode != "redacted" && exportMode != "full" {
+		writeError(w, http.StatusBadRequest, "bad_request", "mode must be 'redacted' or 'full'")
+		return
+	}
+	redactIPs := exportMode == "redacted"
+
 	release, ok := acquireSem(s.diagSem)
 	if !ok {
 		writeError(w, http.StatusTooManyRequests, "diagnostics_busy", "another diagnostics export is already in progress")
@@ -107,8 +168,16 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	zw := zip.NewWriter(cw)
 	var written int64
 
+	adminPath := s.AdminPath()
+	portalPath := s.PortalPath()
+
 	addRedacted := func(name string, content []byte) error {
-		redacted := []byte(logx.RedactString(logx.StripURLSecrets(string(content))))
+		text := logx.RedactString(logx.StripURLSecrets(string(content)))
+		text = redactDiagnosticsPaths(text, adminPath, portalPath)
+		if redactIPs {
+			text = redactIPsInText(text)
+		}
+		redacted := []byte(text)
 		// 为剩余文件预留空间，严格控制总大小 ≤20MB
 		remain := int64(diagnosticsMaxZipBytes) - written - 4096
 		if remain <= 0 {
@@ -306,5 +375,6 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 
 	s.recordAudit(r, "system.diagnostics_export", "system", map[string]any{
 		"size_bytes": cw.n,
+		"mode":       exportMode,
 	})
 }

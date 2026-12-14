@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/errlog"
@@ -128,6 +129,12 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.serverError(w, r, "handleListErrorLogs", err)
 		return
+	}
+	curVer := strings.TrimSpace(buildinfo.Version)
+	for i := range items {
+		if items[i].Source == store.ErrorSourceMaster && items[i].MasterVersion != "" && curVer != "" && items[i].MasterVersion != curVer {
+			items[i].OccurredInOldVersion = items[i].MasterVersion
+		}
 	}
 	unresolved, _ := s.store.CountUnresolvedErrors(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{

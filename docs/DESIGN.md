@@ -178,10 +178,11 @@ type Router interface {
 | 类别 | 位置 | 说明 |
 |---|---|---|
 | 主控运行日志 | stdout + `<data_dir>/logs/master.log` | `log/slog` JSON 输出，20 MB × 10 份 / 30 天压缩轮转；统一脱敏密码/令牌/私钥/UUID；支持设置页开启 30 分钟临时 Debug 级别 |
-| 运行问题库 | 数据库 `error_logs`（保留 30 天 / 5000 条） | 自动汇总主控、节点（`log.report`）与前端（`POST /api/client-errors`）的 Warn/Error，按指纹合并计数，支持标记已解决与「系统错误」告警 |
+| 运行问题库 | 数据库 `error_logs`（保留 30 天 / 5000 条） | 自动汇总主控、节点（`log.report`）与前端（`POST /api/client-errors`）的 Warn/Error，按指纹合并计数，支持标记已解决、N 天（默认 7 天，可配置或关闭）未再出现自动解决、记录主控发生版本以标注旧版本历史问题，以及「系统错误」告警 |
 | 请求编号与错误边界 | `X-Request-Id` / 前端 ErrorBoundary | 每次 HTTP 请求分配 12 位编号，5xx 错误透传至前端便于溯源；后台/门户/状态页均设错误边界防白屏 |
 | 后台任务看门狗 | 主控与 Agent 内存 + `<data_dir>/logs/stall-*.txt` | 监控所有周期任务执行耗时，超时自动记入问题库并保存全部协程堆栈快照（最多保留 5 份） |
-| 一键诊断包 | `GET /api/system/diagnostics.zip` | 管理员可导出 ≤20 MB 脱敏诊断包（版本、运行时统计、堆栈、主控日志、问题库、节点摘要、DB 检查与脱敏设置） |
+| 一键诊断包 | `GET /api/system/diagnostics.zip` | 管理员可导出 ≤20 MB 脱敏诊断包（版本、运行时统计、堆栈、主控日志、问题库、节点摘要、DB 检查与脱敏设置）；默认 `mode=redacted` 额外将完整 IP 脱敏为前缀，`mode=full` 保留完整 IP，两种模式均强制脱敏凭据与 `admin_path`/`portal_path` |
+| 心跳与断线分级 | 主控 WS `25s` Ping / `15s` 写超时；Agent `30s` Ping / `15s` Pong 超时 | 适配 Cloudflare 100s 空闲断开；优雅关闭与 60s 内单次短断重连记 Info 不进问题库，持续离线 > 60s 或 1 小时内重连超过 6 次才升级为 Warn 进入运行问题库；过期 RPC 迟到响应按 Debug 丢弃 |
 | 操作审计 | 数据库 `audit_logs` | 记录管理员操作详情与来源 IP（默认保留 180 天） |
 | Agent 实时与访问日志 | Agent 本地文件（`/var/log/zproxy-agent/`） | 实时日志按需 SSE 拉取；访问日志默认关闭，可按入站开启并设保留天数 |
 

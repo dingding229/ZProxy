@@ -56,6 +56,7 @@ type settingsDTO struct {
 	TrafficDailyKeepDays         int                        `json:"traffic_daily_keep_days"`
 	UserIPDailyKeepDays          int                        `json:"user_ip_daily_keep_days"`
 	EventsRetentionDays          int                        `json:"events_retention_days"`
+	ErrorLogsAutoResolveDays  int                        `json:"error_logs_auto_resolve_days"`
 	AccessLogKeepDays            int                        `json:"access_log_keep_days"`
 	AccessLogTotalBytes          uint64                     `json:"access_log_total_bytes"`
 	AccessLogNodesReporting      int                        `json:"access_log_nodes_reporting"`
@@ -231,6 +232,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		TrafficDailyKeepDays:         retCfg.DailyKeepDays,
 		UserIPDailyKeepDays:          retCfg.UserIPDailyKeepDays,
 		EventsRetentionDays:          eventsKeepDays,
+		ErrorLogsAutoResolveDays:  s.store.LoadErrorLogAutoResolveDays(ctx),
 		AccessLogKeepDays:            loadAccessLogKeepDays(ctx, s.store),
 		AccessLogTotalBytes:          accessLogBytes,
 		AccessLogNodesReporting:      accessLogNodes,
@@ -290,6 +292,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficDailyKeepDays      *int                        `json:"traffic_daily_keep_days"`
 		UserIPDailyKeepDays       *int                        `json:"user_ip_daily_keep_days"`
 		EventsRetentionDays       *int                        `json:"events_retention_days"`
+		ErrorLogsAutoResolveDays  *int                        `json:"error_logs_auto_resolve_days"`
 		AccessLogKeepDays         *int                        `json:"access_log_keep_days"`
 		ConfigHistoryMaxPerObject *int                        `json:"config_history_max_per_object"`
 		ConfigHistoryMaxDays      *int                        `json:"config_history_max_days"`
@@ -481,6 +484,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates["events_retention_days"] = strconv.Itoa(v)
 		changed["events_retention_days"] = v
+	}
+	if req.ErrorLogsAutoResolveDays != nil {
+		v := *req.ErrorLogsAutoResolveDays
+		if v < 0 || v > 365 {
+			writeError(w, http.StatusBadRequest, "bad_request", "error_logs_auto_resolve_days must be between 0 and 365")
+			return
+		}
+		updates[store.SettingErrorLogAutoResolveDays] = strconv.Itoa(v)
+		changed["error_logs_auto_resolve_days"] = v
 	}
 	if req.ConfigHistoryMaxPerObject != nil {
 		v := *req.ConfigHistoryMaxPerObject

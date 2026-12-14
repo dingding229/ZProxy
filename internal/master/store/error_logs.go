@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -13,27 +14,31 @@ const (
 	ErrorSourceAgent  = "agent"
 	ErrorSourceWeb    = "web"
 
-	ErrorLogRetentionDays = 30
-	ErrorLogMaxRows       = 5000
-	ErrorLogMaxDetailSize = 8192
+	ErrorLogRetentionDays          = 30
+	ErrorLogMaxRows                = 5000
+	ErrorLogMaxDetailSize          = 8192
+	SettingErrorLogAutoResolveDays = "error_logs_auto_resolve_days"
+	DefaultErrorLogAutoResolveDays = 7
 )
 
 // ErrorLog 表示问题库中的一条聚合错误/警告记录。
 type ErrorLog struct {
-	ID            int64  `json:"id"`
-	Source        string `json:"source"`
-	NodeID        int64  `json:"node_id"`
-	NodeName      string `json:"node_name,omitempty"`
-	Level         string `json:"level"`
-	Component     string `json:"component"`
-	Message       string `json:"message"`
-	Fingerprint   string `json:"fingerprint"`
-	Count         int64  `json:"count"`
-	FirstAt       int64  `json:"first_at"`
-	LastAt        int64  `json:"last_at"`
-	LastRequestID string `json:"last_request_id"`
-	Detail        string `json:"detail"`
-	ResolvedAt    int64  `json:"resolved_at"`
+	ID                   int64  `json:"id"`
+	Source               string `json:"source"`
+	NodeID               int64  `json:"node_id"`
+	NodeName             string `json:"node_name,omitempty"`
+	Level                string `json:"level"`
+	Component            string `json:"component"`
+	Message              string `json:"message"`
+	Fingerprint          string `json:"fingerprint"`
+	Count                int64  `json:"count"`
+	FirstAt              int64  `json:"first_at"`
+	LastAt               int64  `json:"last_at"`
+	LastRequestID        string `json:"last_request_id"`
+	Detail               string `json:"detail"`
+	ResolvedAt           int64  `json:"resolved_at"`
+	MasterVersion        string `json:"master_version,omitempty"`
+	OccurredInOldVersion string `json:"occurred_in_old_version,omitempty"`
 }
 
 // ErrorLogUpsert 是批量写入/聚合问题库的输入项。
@@ -49,6 +54,7 @@ type ErrorLogUpsert struct {
 	LastAt        int64
 	LastRequestID string
 	Detail        string
+	MasterVersion string
 }
 
 // ErrorLogUpsertResult 返回写入后的聚合状态，供告警判定使用。
@@ -113,12 +119,17 @@ func (s *Store) UpsertErrorLogs(ctx context.Context, items []ErrorLogUpsert) ([]
 			return nil, fmt.Errorf("error_logs: lookup fingerprint: %w", err)
 		}
 
+		masterVer := strings.TrimSpace(it.MasterVersion)
+		if src != ErrorSourceMaster {
+			masterVer = ""
+		}
+
 		var id, totalCount int64
 		err = tx.QueryRowContext(ctx, `
 INSERT INTO error_logs (
 	source, node_id, level, component, message, fingerprint,
-	count, first_at, last_at, last_request_id, detail, resolved_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+	count, first_at, last_at, last_request_id, detail, resolved_at, master_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 ON CONFLICT(fingerprint) DO UPDATE SET
 	count = error_logs.count + excluded.count,
 	last_at = CASE WHEN excluded.last_at > error_logs.last_at THEN excluded.last_at ELSE error_logs.last_at END,
@@ -126,10 +137,11 @@ ON CONFLICT(fingerprint) DO UPDATE SET
 	detail = CASE WHEN excluded.detail != '' THEN excluded.detail ELSE error_logs.detail END,
 	level = CASE WHEN excluded.level = 'error' THEN 'error' ELSE error_logs.level END,
 	message = CASE WHEN excluded.message != '' THEN excluded.message ELSE error_logs.message END,
+	master_version = CASE WHEN excluded.master_version != '' THEN excluded.master_version ELSE error_logs.master_version END,
 	resolved_at = 0
 RETURNING id, count`,
 			src, it.NodeID, lvl, it.Component, it.Message, it.Fingerprint,
-			cnt, firstAt, lastAt, it.LastRequestID, it.Detail,
+			cnt, firstAt, lastAt, it.LastRequestID, it.Detail, masterVer,
 		).Scan(&id, &totalCount)
 		if err != nil {
 			return nil, fmt.Errorf("error_logs: upsert %s: %w", it.Fingerprint, err)
@@ -201,7 +213,7 @@ func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog
 	query := `
 SELECT e.id, e.source, e.node_id, COALESCE(n.name, ''), e.level, e.component,
        e.message, e.fingerprint, e.count, e.first_at, e.last_at,
-       e.last_request_id, e.detail, e.resolved_at
+       e.last_request_id, e.detail, e.resolved_at, e.master_version
 FROM error_logs e
 LEFT JOIN nodes n ON n.id = e.node_id` + where + `
 ORDER BY e.last_at DESC, e.id DESC
@@ -220,7 +232,7 @@ LIMIT ? OFFSET ?`
 		if err := rows.Scan(
 			&e.ID, &e.Source, &e.NodeID, &e.NodeName, &e.Level, &e.Component,
 			&e.Message, &e.Fingerprint, &e.Count, &e.FirstAt, &e.LastAt,
-			&e.LastRequestID, &e.Detail, &e.ResolvedAt,
+			&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion,
 		); err != nil {
 			return nil, 0, fmt.Errorf("error_logs: scan: %w", err)
 		}
@@ -235,13 +247,13 @@ func (s *Store) GetErrorLog(ctx context.Context, id int64) (ErrorLog, error) {
 	err := s.DB.QueryRowContext(ctx, `
 SELECT e.id, e.source, e.node_id, COALESCE(n.name, ''), e.level, e.component,
        e.message, e.fingerprint, e.count, e.first_at, e.last_at,
-       e.last_request_id, e.detail, e.resolved_at
+       e.last_request_id, e.detail, e.resolved_at, e.master_version
 FROM error_logs e
 LEFT JOIN nodes n ON n.id = e.node_id
 WHERE e.id = ?`, id).Scan(
 		&e.ID, &e.Source, &e.NodeID, &e.NodeName, &e.Level, &e.Component,
 		&e.Message, &e.Fingerprint, &e.Count, &e.FirstAt, &e.LastAt,
-		&e.LastRequestID, &e.Detail, &e.ResolvedAt,
+		&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrorLog{}, ErrNotFound
@@ -292,6 +304,32 @@ func (s *Store) CountUnresolvedErrors(ctx context.Context) (int, error) {
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'error' AND resolved_at = 0`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("error_logs: count unresolved: %w", err)
 	}
+	return n, nil
+}
+
+// LoadErrorLogAutoResolveDays 读取「N 天未再出现自动标记为已解决」天数（默认 7，0 表示关闭）。
+func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
+	raw, err := s.GetSetting(ctx, SettingErrorLogAutoResolveDays)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return DefaultErrorLogAutoResolveDays
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 0 || v > 365 {
+		return DefaultErrorLogAutoResolveDays
+	}
+	return v
+}
+
+// AutoResolveStaleErrorLogs 将最近出现时间早于 cutoff 的未解决问题自动标记为已解决（DIAGFIX-D）。
+func (s *Store) AutoResolveStaleErrorLogs(ctx context.Context, cutoff int64) (int64, error) {
+	if cutoff <= 0 {
+		return 0, nil
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ? WHERE resolved_at = 0 AND last_at < ?`, Now(), cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("error_logs: auto resolve stale: %w", err)
+	}
+	n, _ := res.RowsAffected()
 	return n, nil
 }
 

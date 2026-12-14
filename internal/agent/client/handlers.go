@@ -44,7 +44,7 @@ func (c *Client) handleMessage(
 		c.handleTrafficNack(env)
 
 	case wire.TypeConnList:
-		c.handleConnList(sessCtx, env, writeMsg)
+		c.handleConnList(sessCtx, wg, env, writeMsg)
 
 	case wire.TypeAccessLogQuery:
 		req, err := wire.DecodeData[wire.AccessLogQuery](env)
@@ -384,32 +384,61 @@ func (c *Client) handleTrafficNack(env wire.Envelope) {
 	}
 }
 
-func (c *Client) handleConnList(sessCtx context.Context, env wire.Envelope, writeMsg writeMsgFunc) {
+func (c *Client) handleConnList(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {
 	req, err := wire.DecodeData[wire.ConnList](env)
 	if err != nil {
 		c.log.Warn("decode conn.list failed", "err", err)
 		return
 	}
-	resp := wire.ConnListResp{Conns: []wire.ConnInfo{}}
-	if c.mgr != nil {
-		for _, ci := range c.mgr.Tracker().List(req.UserID) {
-			resp.Conns = append(resp.Conns, wire.ConnInfo{
-				ID:          ci.ID,
-				UserID:      ci.UserID,
-				InboundTag:  ci.InboundTag,
-				Network:     ci.Network,
-				Source:      ci.Source,
-				Destination: ci.Destination,
-				Start:       ci.Start,
-				Up:          ci.Up,
-				Down:        ci.Down,
-			})
+	run := func() {
+		defer safego.Recover(c.log, "agent.conn_list", "id", env.ID)
+		resp := wire.ConnListResp{Conns: []wire.ConnInfo{}}
+		if c.mgr != nil {
+			tracked := c.mgr.Tracker().List(req.UserID)
+			if len(tracked) > 0 {
+				resp.Conns = make([]wire.ConnInfo, 0, len(tracked))
+				for _, ci := range tracked {
+					resp.Conns = append(resp.Conns, wire.ConnInfo{
+						ID:          ci.ID,
+						UserID:      ci.UserID,
+						InboundTag:  ci.InboundTag,
+						Network:     ci.Network,
+						Source:      ci.Source,
+						Destination: ci.Destination,
+						Start:       ci.Start,
+						Up:          ci.Up,
+						Down:        ci.Down,
+					})
+				}
+			}
+			resp.Conns = append(resp.Conns, c.mgr.ListSnellConns(req.UserID)...)
 		}
-		resp.Conns = append(resp.Conns, c.mgr.ListSnellConns(req.UserID)...)
+		if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
+			c.log.Warn("send conn.list.resp failed", "err", err)
+		}
 	}
-	if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
-		c.log.Warn("send conn.list.resp failed", "err", err)
+	// DIAGFIX-A3：异步执行 conn.list，避免在 WS readLoop 上被 Snell socket 枚举或 writeMu 争用阻塞 Pong 与其他消息。
+	if c.connListSem == nil {
+		run()
+		return
 	}
+	select {
+	case c.connListSem <- struct{}{}:
+	default:
+		// 并发查询已满时直接返回空响应或跳过，避免堆积 goroutine
+		c.log.Debug("conn.list concurrency limit reached, dropping request", "id", env.ID)
+		return
+	}
+	if wg != nil {
+		wg.Add(1)
+	}
+	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
+		defer func() { <-c.connListSem }()
+		run()
+	}()
 }
 
 func (c *Client) handleDiagRun(sessCtx context.Context, wg *sync.WaitGroup, env wire.Envelope, writeMsg writeMsgFunc) {

@@ -311,7 +311,7 @@ func StartUserDNSProxy(slot uint32, dnsIP string, upstreams []string, cache *DNS
 		p.tcpSrv = &dns.Server{Listener: ln2, Handler: handler}
 		startDNSServer(p.tcpSrv)
 	}
-	p.log.Warn("snell audit dns: bind :53 failed, using high-port fallback with nft DNAT",
+	p.log.Info("snell audit dns: bind :53 failed, using high-port fallback with nft DNAT",
 		"slot", slot, "dns_ip", dnsIP, "fallback_port", port)
 	return p, nil
 }

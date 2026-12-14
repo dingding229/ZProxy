@@ -140,6 +140,14 @@ func (s *session) handleMessage(env wire.Envelope) {
 		s.hub.log.Warn("agent reported error", "node_id", s.nodeID, "code", e.Code, "message", e.Message)
 
 	default:
+		if strings.HasSuffix(string(env.Type), ".resp") {
+			s.hub.log.Debug("late rpc response dropped",
+				"node_id", s.nodeID,
+				"type", env.Type,
+				"req_id", env.ID,
+			)
+			return
+		}
 		s.hub.log.Warn("ignoring unknown agent message type", "node_id", s.nodeID, "type", env.Type)
 	}
 }

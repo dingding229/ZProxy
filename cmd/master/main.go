@@ -868,6 +868,15 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old ip_block_candidates rows", "count", n)
 	}
+	if autoResolveDays := st.LoadErrorLogAutoResolveDays(ctx); autoResolveDays > 0 {
+		resolveCutoff := now - int64(autoResolveDays)*86400
+		if n, err := st.AutoResolveStaleErrorLogs(ctx, resolveCutoff); err != nil {
+			recordErr(err)
+			log.Warn("auto resolve stale error_logs failed", "days", autoResolveDays, "err", err)
+		} else if n > 0 {
+			log.Info("auto resolved stale error_logs rows", "days", autoResolveDays, "count", n)
+		}
+	}
 	errLogCutoff := now - int64(store.ErrorLogRetentionDays)*86400
 	if n, err := st.CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
 		recordErr(err)

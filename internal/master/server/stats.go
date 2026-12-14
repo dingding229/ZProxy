@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -193,6 +195,31 @@ func (s *Server) handleStatsTraffic(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	defaultConnListNodeTimeout  = 6 * time.Second
+	defaultConnListTotalTimeout = 10 * time.Second
+)
+
+func (s *Server) connListTimeouts() (perNode, total time.Duration) {
+	perNode = s.connListNodeTimeout
+	if perNode <= 0 {
+		perNode = defaultConnListNodeTimeout
+		if raw := strings.TrimSpace(os.Getenv("ZPROXY_CONN_LIST_TIMEOUT_SEC")); raw != "" {
+			if sec, err := strconv.Atoi(raw); err == nil && sec >= 1 && sec <= 60 {
+				perNode = time.Duration(sec) * time.Second
+			}
+		}
+	}
+	total = s.connListTotalTimeout
+	if total <= 0 {
+		total = defaultConnListTotalTimeout
+		if minTotal := perNode + 4*time.Second; total < minTotal {
+			total = minTotal
+		}
+	}
+	return perNode, total
+}
+
 type aggregatedConnDTO struct {
 	NodeID int64 `json:"node_id"`
 	wire.ConnInfo
@@ -238,6 +265,10 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		targetNodes = s.hub.OnlineNodeIDs()
 	}
 
+	perNodeTimeout, totalTimeout := s.connListTimeouts()
+	totalCtx, totalCancel := context.WithTimeout(r.Context(), totalTimeout)
+	defer totalCancel()
+
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
@@ -250,7 +281,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		go func(nid int64) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			reqCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			reqCtx, cancel := context.WithTimeout(totalCtx, perNodeTimeout)
 			defer cancel()
 			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: userID})
 			if err != nil {
@@ -324,7 +355,8 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 		userID = v
 	}
 
-	reqCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	perNodeTimeout, _ := s.connListTimeouts()
+	reqCtx, cancel := context.WithTimeout(r.Context(), perNodeTimeout)
 	defer cancel()
 	env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: userID})
 	if err != nil {
