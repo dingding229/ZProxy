@@ -23,6 +23,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
+	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
@@ -385,6 +386,7 @@ func run(cfgPath string) error {
 	wd.Register("ipgeo_update", "IP 库更新", 6*time.Hour, 10*time.Minute)
 	wd.Register("ip_list_refresh", "IP 名单刷新", 1*time.Minute, 5*time.Minute)
 	wd.Register("config_reconcile", "配置自愈", 30*time.Second, 2*time.Minute)
+	wd.Register(cfips.WatchdogJobName, "Cloudflare 回源 IP 更新", 1*time.Hour, 5*time.Minute)
 	watchdog.SetDefault(wd)
 	defer watchdog.SetDefault(nil)
 	wd.Start(ctx)
@@ -487,6 +489,12 @@ func run(cfgPath string) error {
 			}
 		}
 	}()
+
+	// 从数据库 settings 加载已保存的 Cloudflare 回源 IP 列表（无记录或非法时回退内置列表）
+	cfipsSvc := cfips.New(&cfg, st, log)
+	if err := cfipsSvc.LoadAndApply(ctx); err != nil {
+		log.Warn("load saved cloudflare ips failed; using builtin list", "err", err)
+	}
 
 	// 从数据库 settings 加载 trusted_proxies 与 trusted_proxies_auto（默认 true）并热生效
 	{
@@ -612,6 +620,9 @@ func run(cfgPath string) error {
 			certSvc.ReloadKeyCache()
 			alertSvc.ReloadKeyCache()
 			routingCrypto.ReloadKeyCache()
+			if err := cfipsSvc.LoadAndApply(ctx); err != nil {
+				log.Warn("reload cloudflare ips after restore failed", "err", err)
+			}
 		}),
 	)
 	backupSvc.Start(ctx)
@@ -621,6 +632,8 @@ func run(cfgPath string) error {
 
 	updateCheckSvc := updatecheck.New(st, log)
 	updateCheckSvc.Start(ctx)
+
+	cfipsSvc.Start(ctx)
 
 	ipgeoDir := os.Getenv("ZPROXY_IPGEO_DIR")
 	if ipgeoDir == "" {
@@ -680,6 +693,7 @@ func run(cfgPath string) error {
 		server.WithGeoService(geoSvc),
 		server.WithReleaseSync(releaseSyncSvc),
 		server.WithUpdateCheck(updateCheckSvc),
+		server.WithCFIPs(cfipsSvc),
 		server.WithErrorCollector(errCol),
 		server.WithWatchdog(wd),
 		server.WithLogLevelVar(logLevel),

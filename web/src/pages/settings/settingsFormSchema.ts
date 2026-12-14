@@ -66,6 +66,7 @@ export const settingsFormSchema = z.object({
   trusted_proxies_text: z.string(),
   trusted_proxies_auto: z.boolean(),
   trusted_proxies_cloudflare: z.boolean(),
+  cloudflare_ips_interval: z.enum(['daily', 'weekly', 'off']),
   timezone: z
     .string()
     .trim()
@@ -121,6 +122,7 @@ export const settingsAccessSchema = settingsFormSchema.pick({
   trusted_proxies_text: true,
   trusted_proxies_auto: true,
   trusted_proxies_cloudflare: true,
+  cloudflare_ips_interval: true,
   timezone: true,
 })
 

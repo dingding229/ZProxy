@@ -77,6 +77,7 @@ export function SettingsBasicFormCard({
       trusted_proxies_text: '',
       trusted_proxies_auto: true,
       trusted_proxies_cloudflare: false,
+      cloudflare_ips_interval: 'daily',
       timezone: 'Asia/Shanghai',
       sub_show_plan_info: false,
       sub_name_template_direct: '',
@@ -102,6 +103,7 @@ export function SettingsBasicFormCard({
       trusted_proxies_text: d.trusted_proxies.join(', '),
       trusted_proxies_auto: d.trusted_proxies_auto ?? true,
       trusted_proxies_cloudflare: d.trusted_proxies_cloudflare ?? false,
+      cloudflare_ips_interval: d.cloudflare_ips?.interval ?? 'daily',
       timezone: d.timezone || 'Asia/Shanghai',
       sub_show_plan_info: Boolean(d.sub_show_plan_info),
       sub_name_template_direct: d.sub_name_template_direct ?? '',
@@ -157,6 +159,7 @@ export function SettingsBasicFormCard({
             trusted_proxies: parseTrustedProxies(values.trusted_proxies_text),
             trusted_proxies_auto: values.trusted_proxies_auto,
             trusted_proxies_cloudflare: values.trusted_proxies_cloudflare,
+            cloudflare_ips_interval: values.cloudflare_ips_interval,
             timezone: values.timezone,
           }
         : section === 'subscription'

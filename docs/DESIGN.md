@@ -211,7 +211,7 @@ type Router interface {
 - **用户自己的反代**：
   - 只需要把整个站点（包括 WebSocket）转发到镜像的 HTTP 端口，默认绑定 `127.0.0.1:8080`；
   - `base_path` 通过环境变量 `ZPROXY_BASE_PATH` 设置；
-  - 外层代理加进 `trusted_proxies`；镜像内 nginx 与本机容器网桥默认由 `trusted_proxies_auto` 受信任，Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（新装默认关闭）；内外 Nginx 访问日志默认仅记录规范化路径 `$uri`（脱敏 `/sub/***` 与 `/s/***`）与来源主机 Referer，不写原始查询串。
+  - 外层代理加进 `trusted_proxies`；镜像内 nginx 与本机容器网桥默认由 `trusted_proxies_auto` 受信任，Cloudflare 回源段由独立的 `trusted_proxies_cloudflare` 开关控制（新装默认关闭），且主控内置 `cfips` 后台任务（接入 watchdog `cloudflare_ips_update`，默认每天更新、可配置每周或关闭；优先拉取 `https://www.cloudflare.com/ips-v4` + `/ips-v6`，失败自动回退至 `https://api.cloudflare.com/client/v4/ips`，复用 `agent_release_proxy` 代理设置），经严格 CIDR/掩码宽度（IPv4 ≥ /8、IPv6 ≥ /12）/私有保留段/条数范围校验后原子热替换并持久化到 `settings`（校验失败保留上一次有效列表并写入运行问题，内容有变化时记审计日志与系统事件，内置列表作为兜底）；内外 Nginx 访问日志默认仅记录规范化路径 `$uri`（脱敏 `/sub/***` 与 `/s/***`）与来源主机 Referer，不写原始查询串。
 - 提供 Nginx 和 Caddy 外层反代示例：`scripts/proxy/nginx.conf`、`scripts/proxy/Caddyfile`。
 - 订阅路径可以用单独的域名。
 

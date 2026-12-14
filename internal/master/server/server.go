@@ -30,6 +30,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
+	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/hub"
@@ -55,6 +56,7 @@ type Server struct {
 	alerts           *alerts.Service
 	releaseSync      *releasesync.Service
 	updateCheck      *updatecheck.Service
+	cfips            *cfips.Service
 	routingCrypto    *routing.CryptoManager
 	geoSvc           *routing.GeoService
 	warpClient       *routing.WarpClient
@@ -175,6 +177,15 @@ func WithUpdateCheck(uc *updatecheck.Service) Option {
 	return func(s *Server) {
 		if uc != nil {
 			s.updateCheck = uc
+		}
+	}
+}
+
+// WithCFIPs 注入 Cloudflare 回源 IP 更新服务实例。
+func WithCFIPs(c *cfips.Service) Option {
+	return func(s *Server) {
+		if c != nil {
+			s.cfips = c
 		}
 	}
 }
@@ -567,6 +578,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	mux.HandleFunc("POST /api/settings/cloudflare-ips/update", s.handleUpdateCloudflareIPs)
 	s.registerBackupRoutes(mux)
 	s.registerProbeRoutes(mux)
 	s.registerIPGeoRoutes(mux)

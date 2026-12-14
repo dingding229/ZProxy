@@ -19,6 +19,7 @@ import (
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
+	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/releasesync"
@@ -45,6 +46,7 @@ type settingsDTO struct {
 	TrustedProxiesAuto           bool                       `json:"trusted_proxies_auto"`
 	TrustedProxiesCloudflare     bool                       `json:"trusted_proxies_cloudflare"`
 	TrustedProxiesDetected       []config.DetectedProxy     `json:"trusted_proxies_detected"`
+	CloudflareIPs                *cfips.Status              `json:"cloudflare_ips,omitempty"`
 	Timezone                     string                     `json:"timezone"`
 	BackupEnabled                bool                       `json:"backup_enabled"`
 	BackupTime                   string                     `json:"backup_time"`
@@ -194,6 +196,14 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 			}
 		}
 	}
+	var cfStatus *cfips.Status
+	if s.cfips != nil {
+		st := s.cfips.Status(ctx)
+		cfStatus = &st
+	} else {
+		st := cfips.New(s.cfg, s.store, s.log).Status(ctx)
+		cfStatus = &st
+	}
 	return settingsDTO{
 		PanelURL:                     panelURL,
 		AdminPath:                    s.AdminPath(),
@@ -211,6 +221,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		TrustedProxiesAuto:           trustedProxiesAuto,
 		TrustedProxiesCloudflare:     trustedProxiesCF,
 		TrustedProxiesDetected:       detected,
+		CloudflareIPs:                cfStatus,
 		Timezone:                     tz,
 		BackupEnabled:                bcfg.Enabled,
 		BackupTime:                   bcfg.Time,
@@ -269,6 +280,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		TrustedProxies            *[]string                   `json:"trusted_proxies"`
 		TrustedProxiesAuto        *bool                       `json:"trusted_proxies_auto"`
 		TrustedProxiesCloudflare  *bool                       `json:"trusted_proxies_cloudflare"`
+		CloudflareIPsInterval     *string                     `json:"cloudflare_ips_interval"`
 		Timezone                  *string                     `json:"timezone"`
 		BackupEnabled             *bool                       `json:"backup_enabled"`
 		BackupTime                *string                     `json:"backup_time"`
@@ -403,6 +415,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		changed["trusted_proxies_cloudflare"] = *req.TrustedProxiesCloudflare
 		nextTrustedProxiesCF = *req.TrustedProxiesCloudflare
 		trustedProxiesChanged = true
+	}
+	if req.CloudflareIPsInterval != nil {
+		norm, ok := cfips.NormalizeInterval(*req.CloudflareIPsInterval)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad_request", "cloudflare_ips_interval must be daily, weekly, or off")
+			return
+		}
+		updates[cfips.SettingInterval] = norm
+		changed["cloudflare_ips_interval"] = norm
 	}
 	if req.Timezone != nil {
 		tz := strings.TrimSpace(*req.Timezone)
@@ -749,6 +770,27 @@ func (s *Server) readTrustedProxiesFromStore(ctx context.Context) ([]string, boo
 		cfEnabled = strings.EqualFold(strings.TrimSpace(rawCF), "true")
 	}
 	return saved, autoEnabled, cfEnabled
+}
+
+func (s *Server) handleUpdateCloudflareIPs(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	svc := s.cfips
+	if svc == nil {
+		svc = cfips.New(s.cfg, s.store, s.log)
+	}
+	updCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+
+	actor := "admin"
+	if admin.Username != "" {
+		actor = admin.Username
+	}
+	st, err := svc.UpdateNow(updCtx, actor)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "cloudflare_ips_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func validateHTTPURL(raw string) (string, error) {
