@@ -2260,6 +2260,7 @@ async function main() {
       await runInteractionUIPolish1(authCtx),
       await runInteractionUB1UserBatch(authCtx),
       await runInteractionSubNodesAndPlans(authCtx),
+      await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
@@ -3984,6 +3985,111 @@ async function runInteractionSubNodesAndPlans(context) {
         }, createdPlanId)
         .catch(() => {})
     }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionDiscardConfirmFix(context) {
+  const name = 'DISCARDFIX 新建出站切类型不误判脏状态 + 放弃确认二次模态无模糊'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  try {
+    await page.goto(`${BASE_URL}/routing`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 1. 打开新建出站 → 切换到「节点链式转发」→ 点 × 应直接关闭，不弹确认框
+    await page.getByRole('button', { name: '新建出站' }).first().click()
+    const dlg = page.locator('[role="dialog"]').last()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: /节点链式转发/ }).click()
+    await dlg.locator('button[aria-label="关闭"]').click()
+    await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+    if ((await page.locator('[role="alertdialog"]').count()) > 0) {
+      issues.push('仅切换为「节点链式转发」点关闭时误弹了放弃确认框')
+    }
+
+    // 2. 再次打开 → 切换到「节点链式转发」→ 填写名称 → 点 × 应弹出二级确认框且父弹窗/确认遮罩无 blur
+    await page.getByRole('button', { name: '新建出站' }).first().click()
+    const dlg2 = page.locator('[role="dialog"]').last()
+    await dlg2.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg2.getByRole('button', { name: /节点链式转发/ }).click()
+    await dlg2.locator('#ob-name').fill('discard-test')
+    await dlg2.locator('button[aria-label="关闭"]').click()
+
+    const confirmBox = page.locator('[role="alertdialog"]').first()
+    await confirmBox.waitFor({ state: 'visible', timeout: 5000 })
+    const styleCheck = await page.evaluate(() => {
+      const backdrop = document.querySelector('[data-discard-confirm-backdrop]')
+      const dialog = document.querySelector('[role="dialog"]')
+      if (!backdrop || !dialog) {
+        return { ok: false, reason: 'missing backdrop or dialog' }
+      }
+      const bcs = window.getComputedStyle(backdrop)
+      const dcs = window.getComputedStyle(dialog)
+      return {
+        ok: true,
+        inBody: backdrop.parentElement === document.body,
+        position: bcs.position,
+        zIndex: Number(bcs.zIndex) || 0,
+        backdropFilter: bcs.backdropFilter || 'none',
+        dialogFilter: dcs.filter || 'none',
+        dialogBackdropFilter: dcs.backdropFilter || 'none',
+      }
+    })
+    if (!styleCheck.ok) {
+      issues.push(`confirm style check failed: ${styleCheck.reason}`)
+    } else {
+      if (!styleCheck.inBody) issues.push('DiscardConfirmOverlay 未通过 portal 挂载到 document.body')
+      if (styleCheck.position !== 'fixed') issues.push(`确认框遮罩 position 应为 fixed，实际为 ${styleCheck.position}`)
+      if (styleCheck.zIndex < 60) issues.push(`确认框遮罩 z-index 应 >= 60，实际为 ${styleCheck.zIndex}`)
+      if (styleCheck.backdropFilter !== 'none') {
+        issues.push(`确认框遮罩不应带 backdrop-filter，实际为 ${styleCheck.backdropFilter}`)
+      }
+      if (styleCheck.dialogFilter !== 'none' || styleCheck.dialogBackdropFilter !== 'none') {
+        issues.push(`父弹窗不应被模糊，实际 filter=${styleCheck.dialogFilter}, backdropFilter=${styleCheck.dialogBackdropFilter}`)
+      }
+    }
+
+    // 亮色截图
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'discardfix-confirm-light.png'), fullPage: false })
+
+    // 暗色截图
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark')
+    })
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'discardfix-confirm-dark.png'), fullPage: false })
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 3. 按 Esc 等同于「继续编辑」，确认框关闭且父弹窗与已填值保留
+    await page.keyboard.press('Escape')
+    await confirmBox.waitFor({ state: 'hidden', timeout: 5000 })
+    const keptName = await dlg2.locator('#ob-name').inputValue()
+    if (keptName !== 'discard-test') {
+      issues.push(`按 Esc 继续编辑后名称丢失，实际为 ${JSON.stringify(keptName)}`)
+    }
+
+    // 4. 再次点 × 并点击「放弃修改」，确认框与父弹窗一并关闭
+    await dlg2.locator('button[aria-label="关闭"]').click()
+    await confirmBox.waitFor({ state: 'visible', timeout: 5000 })
+    await confirmBox.getByRole('button', { name: '放弃修改' }).click()
+    await confirmBox.waitFor({ state: 'hidden', timeout: 5000 })
+    await dlg2.waitFor({ state: 'hidden', timeout: 5000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    }).catch(() => {})
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

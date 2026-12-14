@@ -1,14 +1,8 @@
 import { Globe, Link2, Network, Server, Shield, Sparkles, Upload } from 'lucide-react'
 import type { SelectOption } from '@/components/ui/select'
+import type { CreateMode } from './outboundDirty'
 
-export type CreateMode =
-  | 'warp_auto'
-  | 'warp_import'
-  | 'wireguard'
-  | 'socks5'
-  | 'http'
-  | 'node'
-  | 'direct'
+export type { CreateMode }
 
 export const MODE_CARDS: Array<{
   id: CreateMode

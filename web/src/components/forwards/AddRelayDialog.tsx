@@ -518,6 +518,7 @@ export function AddRelayDialog({
             }}
             targetType={targetType}
             onTargetTypeChange={(t) => {
+              rebaselineIfClean()
               setTargetType(t)
               setSinglePort('')
             }}

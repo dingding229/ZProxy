@@ -53,7 +53,16 @@ export function AlertChannelDialog({
 }) {
   const { dirty: isDirty } = useModalDirty(
     open,
-    { chName, chType, chEnabled, whURL, tgChatID, tgAPIBase, chSecret, clearSecret },
+    {
+      chName,
+      chType: editing ? chType : '',
+      chEnabled,
+      whURL,
+      tgChatID,
+      tgAPIBase,
+      chSecret,
+      clearSecret,
+    },
     { resetKey: editing?.id ?? 'new' },
   )
 

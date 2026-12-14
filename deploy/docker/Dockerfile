@@ -74,10 +74,30 @@ RUN --mount=type=secret,id=release_private_key,target=/run/secrets/release_priva
       fi; \
     fi; \
     if [ "${BUILD_FROM_SOURCE}" = "1" ]; then \
-      if ! command -v unzip >/dev/null 2>&1; then \
-        apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*; \
+      if ! command -v unzip >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then \
+        apt-get update -qq && apt-get install -y --no-install-recommends unzip xz-utils >/dev/null && rm -rf /var/lib/apt/lists/*; \
       fi; \
-      apt-get update -qq && apt-get install -y --no-install-recommends upx-ucl >/dev/null && rm -rf /var/lib/apt/lists/*; \
+      if ! command -v upx >/dev/null 2>&1; then \
+        apt-get update -qq \
+          && (apt-get install -y --no-install-recommends upx-ucl >/dev/null 2>&1 \
+              || apt-get install -y --no-install-recommends upx >/dev/null 2>&1 \
+              || true) \
+          && rm -rf /var/lib/apt/lists/*; \
+      fi; \
+      if ! command -v upx >/dev/null 2>&1; then \
+        UPX_VER="5.3.1"; \
+        case "$(uname -m)" in \
+          x86_64|amd64) UPX_ARCH="amd64"; UPX_SHA="a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad" ;; \
+          aarch64|arm64) UPX_ARCH="arm64"; UPX_SHA="e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8" ;; \
+          *) echo "ERROR: unsupported build architecture for UPX: $(uname -m)" >&2; exit 1 ;; \
+        esac; \
+        UPX_TGZ="/tmp/upx-${UPX_VER}-${UPX_ARCH}_linux.tar.xz"; \
+        curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VER}/upx-${UPX_VER}-${UPX_ARCH}_linux.tar.xz" -o "${UPX_TGZ}"; \
+        echo "${UPX_SHA}  ${UPX_TGZ}" | sha256sum -c -; \
+        tar -xJf "${UPX_TGZ}" -C /tmp "upx-${UPX_VER}-${UPX_ARCH}_linux/upx"; \
+        install -m 0755 "/tmp/upx-${UPX_VER}-${UPX_ARCH}_linux/upx" /usr/local/bin/upx; \
+        rm -rf "${UPX_TGZ}" "/tmp/upx-${UPX_VER}-${UPX_ARCH}_linux"; \
+      fi; \
       bash ./scripts/fetch-snell.sh internal/agent/snell/bundled/bin; \
       BT="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
       mkdir -p "/out/dl/agent/${VERSION}"; \

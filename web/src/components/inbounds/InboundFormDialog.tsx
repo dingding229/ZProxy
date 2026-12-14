@@ -161,9 +161,18 @@ export function InboundFormDialog({
 
   const handleProtocolChange = (nextProto: ProtocolId) => {
     const resolved = resolveProtocolLayers(nextProto)
-    form.setValue('protocol', nextProto, { shouldDirty: true })
-    form.setValue('transport', resolved.transport, { shouldDirty: true })
-    form.setValue('security', resolved.security, { shouldDirty: true })
+    if (!isEdit && !form.formState.isDirty) {
+      form.reset({
+        ...form.getValues(),
+        protocol: nextProto,
+        transport: resolved.transport,
+        security: resolved.security,
+      })
+    } else {
+      form.setValue('protocol', nextProto, { shouldDirty: true })
+      form.setValue('transport', resolved.transport, { shouldDirty: true })
+      form.setValue('security', resolved.security, { shouldDirty: true })
+    }
     form.clearErrors()
   }
 

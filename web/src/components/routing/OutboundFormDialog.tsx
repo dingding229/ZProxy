@@ -21,6 +21,14 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, type SelectOption } from '@/components/ui/select'
+import {
+  DEFAULT_HTTP_PORT,
+  DEFAULT_SOCKS5_PORT,
+  DEFAULT_WG_ADDRESS,
+  DEFAULT_WG_ENDPOINT,
+  DEFAULT_WG_MTU,
+  isCreateOutboundDirty,
+} from './outboundDirty'
 import { parseAddressList, parseReserved, type CreateMode } from './outboundFormConfig'
 import { OutboundModeFields, OutboundModePicker } from './OutboundModeFields'
 
@@ -69,7 +77,7 @@ export function OutboundFormDialog({
   const [mtu, setMtu] = useState('1280')
   const [formErr, setFormErr] = useState('')
 
-  const { dirty: isDirty, rebaseline } = useModalDirty(open, {
+  const { dirty: editDirty, rebaseline } = useModalDirty(open && Boolean(editing), {
     mode,
     name,
     nodeId,
@@ -90,6 +98,31 @@ export function OutboundFormDialog({
     reserved,
     mtu,
   })
+  const createDirty =
+    open &&
+    !editing &&
+    isCreateOutboundDirty({
+      mode,
+      name,
+      nodeId,
+      server,
+      port,
+      username,
+      password,
+      useTls,
+      sendThrough,
+      domainStrategy,
+      targetInboundId,
+      viaUserId,
+      secretKey,
+      peerPublicKey,
+      preSharedKey,
+      endpoint,
+      address,
+      reserved,
+      mtu,
+    })
+  const isDirty = editing ? editDirty : createDirty
   const initKeyRef = useRef<string | null>(null)
   const editingId = editing?.id ?? null
 
@@ -132,7 +165,7 @@ export function OutboundFormDialog({
       setName('')
       setNodeId('')
       setServer('')
-      setPort('1080')
+      setPort(DEFAULT_SOCKS5_PORT)
       setUsername('')
       setPassword('')
       setUseTls(false)
@@ -143,10 +176,10 @@ export function OutboundFormDialog({
       setSecretKey('')
       setPeerPublicKey('')
       setPreSharedKey('')
-      setEndpoint('engage.cloudflareclient.com:2408')
-      setAddress('172.16.0.2/32')
+      setEndpoint(DEFAULT_WG_ENDPOINT)
+      setAddress(DEFAULT_WG_ADDRESS)
       setReserved('')
-      setMtu('1280')
+      setMtu(DEFAULT_WG_MTU)
     }
     rebaseline()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -437,8 +470,8 @@ export function OutboundFormDialog({
             onSelectMode={(nextMode) => {
               setMode(nextMode)
               setFormErr('')
-              if (nextMode === 'http') setPort('8080')
-              else if (nextMode === 'socks5') setPort('1080')
+              if (nextMode === 'http') setPort(DEFAULT_HTTP_PORT)
+              else if (nextMode === 'socks5') setPort(DEFAULT_SOCKS5_PORT)
             }}
           />
         )}

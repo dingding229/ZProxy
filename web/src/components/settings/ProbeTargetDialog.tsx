@@ -69,7 +69,7 @@ export function ProbeTargetDialog({
   }, [nodeInboundsQ.data?.inbounds, nodeForwardsQ.data?.forwards])
 
   const { dirty: isDirty, rebaseline, rebaselineIfClean } = useModalDirty(open, {
-    kind,
+    kind: existing ? kind : '',
     name,
     nodeId,
     port,

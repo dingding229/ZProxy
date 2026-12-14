@@ -25,7 +25,7 @@ function DiscardConfirmOverlay({
   open,
   onContinue,
   onDiscard,
-  maxWidthClass = 'max-w-[360px]',
+  maxWidthClass = 'max-w-[380px]',
 }: {
   open: boolean
   onContinue: () => void
@@ -46,9 +46,10 @@ function DiscardConfirmOverlay({
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
-      className="absolute inset-0 z-20 flex items-center justify-center bg-overlay p-4 backdrop-blur-[1px]"
+      data-discard-confirm-backdrop=""
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/25 p-4 dark:bg-black/45"
       onMouseDown={(e) => {
         // 点确认框遮罩等同于「继续编辑」，避免误触丢失已填内容
         if (e.target === e.currentTarget) {
@@ -64,7 +65,7 @@ function DiscardConfirmOverlay({
         aria-label="放弃未保存的修改？"
         tabIndex={-1}
         className={cn(
-          'w-full rounded-[14px] border border-border bg-card p-5 shadow-[var(--shadow-popover)] outline-none',
+          'w-full rounded-[14px] border border-border bg-card p-5 text-card-foreground shadow-2xl ring-1 ring-black/5 outline-none dark:ring-white/10',
           maxWidthClass,
         )}
       >
@@ -81,7 +82,8 @@ function DiscardConfirmOverlay({
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

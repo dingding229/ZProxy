@@ -124,7 +124,7 @@ export function IPListFormDialog({
   const asnsQ = useIPListASNs(asnSearch, open && kind === 'asn' && asnSearch.trim().length > 0)
 
   const { dirty: isDirty, rebaseline } = useModalDirty(open, {
-    kind,
+    kind: editing ? kind : '',
     name,
     countryCodes: [...countryCodes].sort(),
     selectedASNs: selectedASNs.map((a) => a.asn).sort((a, b) => a - b),

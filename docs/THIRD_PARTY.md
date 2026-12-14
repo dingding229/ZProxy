@@ -18,3 +18,7 @@
 
 - 来源：Surge 官方发布（`https://dl.nssurge.com/snell/`），版本 `v5.0.1` 与 `v6.0.0`（`linux-amd64` / `linux-aarch64`），SHA-256 校验值固定记录在 `scripts/fetch-snell.sh`。
 - 许可：闭源免费软件，仅用于自建部署场景。
+
+## 3. 构建期工具（不随运行镜像分发）
+
+- **UPX**（`v5.3.1`，GNU GPL-2.0+ with UPX special exception）：仅在 `deploy/docker/Dockerfile` 源码构建阶段（当基础镜像源无 `upx-ucl`/`upx` 包时）从官方 GitHub Release（`https://github.com/upx/upx/releases/tag/v5.3.1`）下载并校验 SHA-256，用于解压官方 `snell-server` 二进制以兼容 OpenWrt `ld-linux` 加载，不包含在最终运行镜像或发布的 Agent 二进制中。

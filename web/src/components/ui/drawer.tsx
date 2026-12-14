@@ -116,7 +116,6 @@ export function Drawer({
 
         <DiscardConfirmOverlay
           open={confirmDiscard}
-          maxWidthClass="max-w-[340px]"
           onContinue={() => setConfirmDiscard(false)}
           onDiscard={() => {
             setConfirmDiscard(false)
