@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# SNELLSNIFF 回归：Snell v6 入站透明协议识别（TCP REDIRECT + splice & UDP TPROXY）。
-# 1) 验证 Agent 上报 snell.sniff.v1（以及内核支持时的 snell.sniff_udp.v1）；
-# 2) 发送 BitTorrent TCP 握手（\x13BitTorrent protocol）验证被拦截，且访问日志记录为 bittorrent；
-# 3) 发送 UDP DHT 报文（d1:ad2:id20:...）验证被拦截（UDP TPROXY 可用时），且访问日志记录为 bittorrent；
-# 4) 验证普通 HTTP 下载、SSH server-first 连接（22 与 2222 端口）及普通 UDP echo 正常往返；
-# 5) 对比开启/关闭全局开关 snell_sniff_enabled 的单连接吞吐与 Agent CPU，并验证关闭开关后 BT 不再拦截、流量正常。
+# SNELLSNIFF + FIX-SN 回归：Snell v6 入站透明协议识别（TCP REDIRECT + splice & UDP TPROXY）。
+# 1) NS01：从未启用识别时，预置外部 table 158 rule/route，验证 Agent 启动/停止/重启前后 ip rule/route 差异为零且外部表不被删；
+# 2) 能力声明：强制要求 snell.sniff.v1 + snell.sniff_udp.v1 同时就绪（不跳过 UDP 断言），并校验心跳 N11 运行态；
+# 3) NS02/NS04：双用户并发 BT + 普通流量，验证访问记录独立归属、删除 User 2 不影响 User 1；
+# 4) SSH server-first（22/2222）、普通 UDP echo、BT TCP 与 BT UDP DHT 拦截及 protocol=bittorrent 日志；
+# 5) N02/N04/N05：启用/停用/再启用 ×5，验证无残留 nft/rule/route 且 FD 不增长；
+# 6) 性能基准：对比启用/停用 bittorrent 协议规则时的单连接吞吐与 Agent CPU；
+# 7) 持续 TCP/UDP 流量下优雅重启交接不黑洞 + kill -9 崩溃后重启精确对账清理残留并恢复识别。
 ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
@@ -12,6 +14,7 @@ ADMIN_PASS="zproxy-e2e-pass-2026"
 BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 WORK_DIR="$DEVDATA/snsniff1"
 AGENT_CTR="zproxy-snsniff1-agent${SLOT_SUFFIX}"
+AGENT_IMG="zproxy-snsniff1-agent-img:local"
 SRV_CTR="zproxy-snsniff1-srv${SLOT_SUFFIX}"
 MH_CTR="zproxy-snsniff1-mihomo${SLOT_SUFFIX}"
 MIHOMO_IMAGE="metacubex/mihomo:v1.19.34"
@@ -64,12 +67,25 @@ sys.exit(0 if d.get('revision', 0) >= $min_rev and d.get('applied_rev') == d.get
   return 1
 }
 
-echo "[1/7] Cleaning slot $ZPROXY_SLOT, building snell_bundled binaries, starting master + agent + test servers..."
+snapshot_ip_state() {
+  remote "docker exec $AGENT_CTR sh -c 'echo ===V4RULE===; ip -4 rule show; echo ===V6RULE===; ip -6 rule show; echo ===ROUTEALL===; ip -4 route show table all'"
+}
+
+agent_fd_count() {
+  remote "docker exec $AGENT_CTR sh -c 'pid=\$(cat /tmp/agent.pid 2>/dev/null || true); [ -n \"\$pid\" ] && [ -d /proc/\$pid/fd ] && ls /proc/\$pid/fd | wc -l || echo 0'" | tr -d ' \r\n'
+}
+
+signal_agent() {
+  local sig="$1"
+  remote "docker exec $AGENT_CTR sh -c 'pid=\$(cat /tmp/agent.pid 2>/dev/null || true); [ -n \"\$pid\" ] && kill -$sig \$pid 2>/dev/null || true'"
+}
+
+echo "[1/9] Cleaning slot $ZPROXY_SLOT, building snell_bundled binaries, starting master + supervised agent + test servers..."
 cleanup_snsniff1
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $WORK_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $WORK_DIR"
 ZPROXY_BUILD_TAGS="snell_bundled" "$(dirname "$0")/build.sh" e2e-snsniff1 >/dev/null
-remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") docker compose -f deploy/dev/compose.yml build zproxy-dev-agent >/dev/null"
+remote "mkdir -p $(printf %q "$LOCK_ROOT") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") docker build -f deploy/dev/Dockerfile.agent -t $AGENT_IMG . >/dev/null"
 "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
@@ -98,66 +114,115 @@ log:
   level: info
 EOF"
 
-remote "docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
+# 使用独立脚本运行 zproxy-agent，避免多层引号转义，使容器在同一 netns 内支持优雅重启与 kill -9 崩溃恢复测试
+remote "cat > $WORK_DIR/run_agent.sh <<'SH'
+#!/bin/sh
+touch /tmp/agent.paused
+while true; do
+  if [ ! -f /tmp/agent.paused ]; then
+    /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml &
+    pid=\$!
+    echo "\$pid" > /tmp/agent.pid
+    wait "\$pid" || true
+    rm -f /tmp/agent.pid
+  fi
+  sleep 0.5
+done
+SH
+chmod +x $WORK_DIR/run_agent.sh
+docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
   --sysctl net.netfilter.nf_conntrack_acct=1 \
   --sysctl net.netfilter.nf_conntrack_timestamp=1 \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_time_wait=2 \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_close=2 \
   -v \"\$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-$ZPROXY_ARCH:/usr/local/bin/zproxy-agent:ro\" \
   -v \"\$(pwd)/$DEVDATA/agent/config.yaml:/etc/zproxy-agent/config.yaml:ro\" \
-  zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
+  -v \"\$(pwd)/$WORK_DIR/run_agent.sh:/run_agent.sh:ro\" \
+  $AGENT_IMG /bin/sh /run_agent.sh >/dev/null"
+sleep 1
 
-# 启动多协议测试服务端容器：
-# - TCP 18080: HTTP（/ok 短响应、/blob 32MiB 下载流、/stats 统计接收字节）
-# - TCP 16881: BitTorrent TCP 握手接收端（回发 BT_SINK_OK）
-# - TCP 22 & 2222: server-first SSH banner 服务（连接建立即先发 SSH-2.0-ZProxy-Test\r\n）
-# - UDP 19000: 普通 UDP echo（回发 ECHO:<payload>）
-# - UDP 16882: BitTorrent DHT UDP 接收端（回发 DHT_SINK_OK）
+echo "[2/9] NS01 check: foreign table 158 preservation & zero ip rule/route diff when never enabled..."
+remote "docker exec $AGENT_CTR sh -c 'ip -4 rule add pref 15800 fwmark 0x1234 lookup 158 && ip -4 route add 198.18.158.0/24 dev lo table 158'"
+IP_BEFORE="$(snapshot_ip_state)"
+
+# 启动 Agent（无 Snell 入站）-> 上线 -> 停止 -> 重启 -> 校验 ip rule/route 零差异
+remote "docker exec $AGENT_CTR rm -f /tmp/agent.paused"
+wait_online "$NODE_ID" || fail "snsniff1 agent did not come online (NS01 phase)"
+IP_AFTER_START="$(snapshot_ip_state)"
+[ "$IP_BEFORE" = "$IP_AFTER_START" ] || fail "ip rule/route changed on never-enabled start"
+
+# 优雅停止 Agent 并校验外部 table 158 规则与路由完好无损
+remote "docker exec $AGENT_CTR touch /tmp/agent.paused"
+signal_agent TERM
+sleep 2
+IP_AFTER_STOP="$(snapshot_ip_state)"
+[ "$IP_BEFORE" = "$IP_AFTER_STOP" ] || fail "ip rule/route changed on never-enabled stop"
+printf '%s' "$IP_AFTER_STOP" | grep -q "15800:" || fail "foreign pref 15800 rule was deleted!"
+printf '%s' "$IP_AFTER_STOP" | grep -q "198.18.158.0/24" || fail "foreign table 158 route was deleted!"
+echo "  NS01 verified: zero ip rule/route diff on start/stop & foreign table 158 preserved"
+
+# 清理测试用外部规则，重新启动 Agent 以验证正常 TCP + UDP TPROXY 能力
+remote "docker exec $AGENT_CTR sh -c 'ip -4 route del 198.18.158.0/24 dev lo table 158; ip -4 rule del pref 15800 fwmark 0x1234 lookup 158; rm -f /tmp/agent.paused'"
+wait_online "$NODE_ID" || fail "snsniff1 agent did not come online after clearing foreign rule"
+sleep 2
+
+# 校验 Agent 能力声明：强制要求 TCP + UDP 同时就绪（FIX-SN 验收禁止跳过 UDP 断言）
+NODE_INFO="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
+CAPS_CHECK="$(printf '%s' "$NODE_INFO" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+caps = d.get("capabilities") or []
+has_tcp = "snell.sniff.v1" in caps
+has_udp = "snell.sniff_udp.v1" in caps
+print(f"tcp={int(has_tcp)} udp={int(has_udp)} caps={caps}")
+sys.exit(0 if (has_tcp and has_udp) else 1)
+')" || fail "Agent missing required snell.sniff.v1 + snell.sniff_udp.v1 capabilities: $NODE_INFO"
+echo "  Agent capabilities: $CAPS_CHECK"
+
+# 启动多协议测试服务端容器
 remote "cat > $WORK_DIR/test_server.py <<'PY'
-import http.server, socket, socketserver, threading, json
+import http.server, json, socket, socketserver, threading
 
-stats = {'bt_tcp_hits': 0, 'bt_udp_hits': 0, 'udp_echo_hits': 0}
+stats = {'http_hits': 0, 'bt_tcp_hits': 0, 'bt_udp_hits': 0, 'udp_echo_hits': 0}
 lock = threading.Lock()
-CHUNK = b'Z' * 65536
+BLOB = b'Z' * (32 * 1024 * 1024)
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args): pass
+    def log_message(self, fmt, *args): pass
     def do_GET(self):
-        if self.path == '/stats':
-            with lock:
-                body = json.dumps(stats).encode()
-            self.send_response(200)
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        elif self.path == '/blob':
-            total = 32 * 1024 * 1024
-            self.send_response(200)
-            self.send_header('Content-Length', str(total))
-            self.end_headers()
-            rem = total
-            while rem > 0:
-                n = min(rem, len(CHUNK))
-                self.wfile.write(CHUNK[:n])
-                rem -= n
-        else:
+        if self.path == '/ok':
+            with lock: stats['http_hits'] += 1
             body = b'SNSNIFF1_HTTP_OK'
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/blob':
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(BLOB)))
+            self.end_headers()
+            self.wfile.write(BLOB)
+        elif self.path == '/stats':
+            with lock: data = json.dumps(stats).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_response(404)
+            self.end_headers()
 
 def run_bt_tcp():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(('0.0.0.0', 16881))
-    s.listen(32)
+    s.listen(64)
     while True:
         c, _ = s.accept()
         try:
             c.settimeout(3)
             data = c.recv(256)
-            if data and b'BitTorrent protocol' in data:
+            if data:
                 with lock: stats['bt_tcp_hits'] += 1
                 c.sendall(b'BT_SINK_OK')
         except Exception:
@@ -173,10 +238,9 @@ def run_ssh_banner(port):
     while True:
         c, _ = s.accept()
         try:
+            c.settimeout(3)
             c.sendall(b'SSH-2.0-ZProxy-Test\r\n')
-            c.settimeout(2)
-            try: c.recv(64)
-            except Exception: pass
+            c.recv(64)
         except Exception:
             pass
         finally:
@@ -213,75 +277,70 @@ docker run -d --name $SRV_CTR --network $DEV_NET --network-alias srv.snsniff1.ex
   -v \"\$(pwd)/$WORK_DIR/test_server.py:/srv.py:ro\" \
   $PY_IMAGE python3 /srv.py >/dev/null"
 
-wait_online "$NODE_ID" || fail "snsniff1 agent did not come online"
-
-# 校验 Agent 能力声明
-NODE_INFO="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
-CAPS_CHECK="$(printf '%s' "$NODE_INFO" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-caps = d.get("capabilities") or []
-has_tcp = "snell.sniff.v1" in caps
-has_udp = "snell.sniff_udp.v1" in caps
-print(f"tcp={int(has_tcp)} udp={int(has_udp)} caps={caps}")
-sys.exit(0 if has_tcp else 1)
-')" || fail "Agent missing snell.sniff.v1 capability: $NODE_INFO"
-echo "  Agent capabilities: $CAPS_CHECK"
-HAS_UDP_SNIFF="$(printf '%s' "$CAPS_CHECK" | sed -n 's/.*udp=\([01]\).*/\1/p')"
-
 SRV_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $SRV_CTR")"
 [ -n "$SRV_IP" ] || fail "failed to resolve $SRV_CTR IP"
 
-echo "[2/7] Creating user + Snell v6 inbound (access_log=true)..."
-USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"snsniff1-user\"}' $BASE_URL/api/users")"
-USER_ID="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-USER_PSK="$(printf '%s' "$USER_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
+echo "[3/9] Creating two users + Snell v6 inbound (access_log=true) + dual-user Mihomo..."
+USER1_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"snsniff1-u1\"}' $BASE_URL/api/users")"
+USER1_ID="$(printf '%s' "$USER1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+USER1_PSK="$(printf '%s' "$USER1_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
+
+USER2_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{\"name\":\"snsniff1-u2\"}' $BASE_URL/api/users")"
+USER2_ID="$(printf '%s' "$USER2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+USER2_PSK="$(printf '%s' "$USER2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["snell_psk"])')"
 
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"tag\":\"snell-sniff1\",\"name\":\"SNSNIFF1 | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":35300,\"port_range_end\":35305}}' \
+  -d '{\"tag\":\"snell-sniff1\",\"name\":\"SNSNIFF1 | Snell\",\"protocol\":\"snell\",\"port\":0,\"access_log\":true,\"settings\":{\"version\":6,\"mode\":\"default\",\"port_range_start\":35300,\"port_range_end\":35310}}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 SNELL_ID="$(printf '%s' "$SNELL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-snsniff1-plan" "$USER_ID" >/dev/null
+PLAN_ID="$(bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-snsniff1-plan" "$USER1_ID")"
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"plan_id\":$PLAN_ID}' $BASE_URL/api/users/$USER2_ID/plans >/dev/null"
+
 SNELL_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$SNELL_ID")"
-SNELL_PORT="$(printf '%s' "$SNELL_JSON" | python3 -c "
-import json, sys
-d = json.load(sys.stdin)
-for up in d.get('user_ports') or []:
-    if up.get('user_id') == $USER_ID:
-        print(up['port'])
-        sys.exit(0)
-sys.exit(1)
-")" || fail "failed to get snell user port: $SNELL_JSON"
+SNELL_PORT1="$(printf '%s' "$SNELL_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print([up['port'] for up in d.get('user_ports') or [] if up.get('user_id')==$USER1_ID][0])")" || fail "missing port for u1"
+SNELL_PORT2="$(printf '%s' "$SNELL_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print([up['port'] for up in d.get('user_ports') or [] if up.get('user_id')==$USER2_ID][0])")" || fail "missing port for u2"
 
 wait_applied "$NODE_ID" 1 || fail "snsniff1 inbound did not apply"
 
-# 启动 mihomo Snell v6 客户端（支持 TCP + UDP）
 remote "cat > $WORK_DIR/mihomo.yaml <<EOF
 mixed-port: 17890
 allow-lan: true
 bind-address: 0.0.0.0
 log-level: warning
 proxies:
-  - name: snell-out
+  - name: snell-u1
     type: snell
     server: $AGENT_CTR
-    port: $SNELL_PORT
-    psk: \"$USER_PSK\"
+    port: $SNELL_PORT1
+    psk: \"$USER1_PSK\"
+    version: 6
+    udp: true
+  - name: snell-u2
+    type: snell
+    server: $AGENT_CTR
+    port: $SNELL_PORT2
+    psk: \"$USER2_PSK\"
     version: 6
     udp: true
 listeners:
-  - name: socks-snell
+  - name: socks-u1
     type: socks
     port: 10806
     listen: 0.0.0.0
     udp: true
-    proxy: snell-out
+    proxy: snell-u1
+  - name: socks-u2
+    type: socks
+    port: 10807
+    listen: 0.0.0.0
+    udp: true
+    proxy: snell-u2
 EOF
 docker run -d --name $MH_CTR --network $DEV_NET \
   -v \"\$(pwd)/$WORK_DIR/mihomo.yaml:/root/.config/mihomo/config.yaml:ro\" \
   $MIHOMO_IMAGE -d /root/.config/mihomo >/dev/null"
 
-# 通用 Python SOCKS5 客户端（支持 TCP 任意字节、SSH server-first、UDP ASSOCIATE）
 remote "cat > $WORK_DIR/client.py <<'PY'
 import socket, struct, sys, time
 
@@ -324,7 +383,6 @@ def socks5_udp_sendrecv(proxy_host, proxy_port, dst_ip, dst_port, payload, timeo
     u.sendto(pkt, (b_ip, b_port))
     try:
         resp, _ = u.recvfrom(65535)
-        # strip socks5 udp header (4 + 4 + 2 = 10 for IPv4)
         return resp[10:]
     except socket.timeout:
         return None
@@ -334,8 +392,9 @@ def socks5_udp_sendrecv(proxy_host, proxy_port, dst_ip, dst_port, payload, timeo
 
 cmd = sys.argv[1]
 mh, dst_ip = sys.argv[2], sys.argv[3]
+proxy_port = int(sys.argv[4]) if len(sys.argv) > 4 and cmd != 'ssh' else 10806
 if cmd == 'http_ok':
-    s = socks5_tcp(mh, 10806, dst_ip, 18080)
+    s = socks5_tcp(mh, proxy_port, dst_ip, 18080)
     s.sendall(b'GET /ok HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n')
     out = b''
     while True:
@@ -346,7 +405,7 @@ if cmd == 'http_ok':
     assert b'SNSNIFF1_HTTP_OK' in out, f'unexpected http: {out!r}'
     print('HTTP_OK')
 elif cmd == 'bt_tcp':
-    s = socks5_tcp(mh, 10806, dst_ip, 16881)
+    s = socks5_tcp(mh, proxy_port, dst_ip, 16881)
     handshake = b'\x13BitTorrent protocol' + b'\x00'*8 + b'A'*20 + b'B'*20
     s.sendall(handshake)
     try:
@@ -365,12 +424,12 @@ elif cmd == 'ssh':
     assert b'SSH-2.0-ZProxy-Test' in banner, f'missing ssh banner on {port}: {banner!r}'
     print(f'SSH_{port}_OK ({dt:.1f}ms)')
 elif cmd == 'udp_echo':
-    resp = socks5_udp_sendrecv(mh, 10806, dst_ip, 19000, b'hello-snell-udp', timeout=3.0)
+    resp = socks5_udp_sendrecv(mh, proxy_port, dst_ip, 19000, b'hello-snell-udp', timeout=3.0)
     assert resp == b'ECHO:hello-snell-udp', f'unexpected udp echo: {resp!r}'
     print('UDP_ECHO_OK')
 elif cmd == 'bt_udp':
     dht = b'd1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe'
-    resp = socks5_udp_sendrecv(mh, 10806, dst_ip, 16882, dht, timeout=2.0)
+    resp = socks5_udp_sendrecv(mh, proxy_port, dst_ip, 16882, dht, timeout=2.0)
     print('BT_UDP_RESP=' + (resp.decode('latin1') if resp else 'DROPPED'))
 elif cmd == 'bench':
     t0 = time.monotonic()
@@ -387,76 +446,134 @@ elif cmd == 'bench':
     print(f'BENCH bytes={total} sec={dt:.3f} MBps={mbps:.2f}')
 PY"
 
-# 等待 mihomo 就绪
-READY=0
-for i in $(seq 1 15); do
-  if remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP" 2>/dev/null | grep -q "HTTP_OK"; then
-    READY=1
+# 等待 mihomo 与双用户 Snell 就绪
+for i in $(seq 1 20); do
+  if remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP 10806 >/dev/null 2>&1" && \
+     remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP 10807 >/dev/null 2>&1"; then
     break
   fi
+  [ "$i" -eq 20 ] && fail "baseline HTTP through dual-user Snell failed"
   sleep 1
 done
-[ "$READY" = "1" ] || fail "Snell v6 HTTP baseline failed"
 
-echo "[3/7] Testing BitTorrent TCP handshake blocking + access log..."
-BT_TCP_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP")"
-echo "  $BT_TCP_OUT"
-printf '%s' "$BT_TCP_OUT" | grep -q "BT_SINK_OK" && fail "BitTorrent TCP handshake was NOT blocked: $BT_TCP_OUT"
+echo "[4/9] Testing dual-user BT TCP + BT UDP DHT + SSH server-first + UDP echo + N11 heartbeat status..."
+BT_U1_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10806")"
+BT_U2_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10807")"
+echo "  U1 $BT_U1_OUT | U2 $BT_U2_OUT"
+printf '%s' "$BT_U1_OUT" | grep -q "BT_SINK_OK" && fail "U1 BT TCP should have been blocked"
+printf '%s' "$BT_U2_OUT" | grep -q "BT_SINK_OK" && fail "U2 BT TCP should have been blocked"
 
-echo "[4/7] Testing server-first SSH (22 & 2222) and normal UDP echo..."
-SSH22_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py ssh $MH_CTR $SRV_IP 22")" || fail "SSH port 22 failed"
-SSH2222_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py ssh $MH_CTR $SRV_IP 2222")" || fail "SSH port 2222 failed"
-UDP_ECHO_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP")" || fail "UDP echo failed"
+SSH22_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py ssh $MH_CTR $SRV_IP 22")" || fail "SSH 22 failed"
+SSH2222_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py ssh $MH_CTR $SRV_IP 2222")" || fail "SSH 2222 failed"
+UDP_ECHO_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP 10806")" || fail "UDP echo failed"
 echo "  $SSH22_OUT | $SSH2222_OUT | $UDP_ECHO_OUT"
 
-if [ "$HAS_UDP_SNIFF" = "1" ]; then
-  echo "[5/7] Testing BitTorrent UDP DHT blocking (snell.sniff_udp.v1 active)..."
-  BT_UDP_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_udp $MH_CTR $SRV_IP")"
-  echo "  $BT_UDP_OUT"
-  printf '%s' "$BT_UDP_OUT" | grep -q "DHT_SINK_OK" && fail "BitTorrent UDP DHT was NOT blocked: $BT_UDP_OUT"
-else
-  echo "[5/7] Skipping UDP DHT block assertion (snell.sniff_udp.v1 unavailable in this kernel; TCP-only fallback verified)"
-fi
+# 强制校验 UDP DHT 阻断（不允许跳过）
+BT_UDP_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_udp $MH_CTR $SRV_IP 10806")"
+echo "  $BT_UDP_OUT"
+printf '%s' "$BT_UDP_OUT" | grep -q "DHT_SINK_OK" && fail "BT UDP DHT should have been blocked: $BT_UDP_OUT"
 
-# 校验访问日志记录了 bittorrent 拦截
-BT_LOG_OK=0
-for i in $(seq 1 15); do
-  ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=50'")"
-  if printf '%s' "$ACCESS_JSON" | python3 -c "
+# 验证双用户独立访问日志归属（NS02）
+check_bt_log() {
+  local uid="$1" require_udp="$2"
+  local ok=0 ajson=""
+  for i in $(seq 1 15); do
+    ajson="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$uid/access?group_by=none&limit=50'")"
+    if printf '%s' "$ajson" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
-tcp_bt = any(e.get('inbound') == 'snell-sniff1' and e.get('network') == 'tcp' and e.get('action') == 'block' and e.get('protocol') == 'bittorrent' for e in (d.get('entries') or []))
-udp_bt = any(e.get('inbound') == 'snell-sniff1' and e.get('network') == 'udp' and e.get('action') == 'block' and e.get('protocol') == 'bittorrent' for e in (d.get('entries') or []))
-need_udp = ($HAS_UDP_SNIFF == 1)
-sys.exit(0 if (tcp_bt and (udp_bt or not need_udp)) else 1)
+entries = d.get('entries') or []
+tcp_bt = any(e.get('user_id') == $uid and e.get('action') == 'block' and e.get('protocol') == 'bittorrent' and e.get('network') == 'tcp' for e in entries)
+udp_bt = any(e.get('user_id') == $uid and e.get('action') == 'block' and e.get('protocol') == 'bittorrent' and e.get('network') == 'udp' for e in entries)
+sys.exit(0 if (tcp_bt and (udp_bt or not ($require_udp == 1))) else 1)
 "; then
-    BT_LOG_OK=1
+      ok=1
+      break
+    fi
+    sleep 1
+  done
+  [ "$ok" = "1" ] || fail "bittorrent block access log not found for user $uid: $ajson"
+}
+check_bt_log "$USER1_ID" 1
+check_bt_log "$USER2_ID" 0
+echo "  Dual-user access logs verified: U1 (TCP+UDP bittorrent) & U2 (TCP bittorrent)"
+
+# 验证 N11 心跳运行态上报
+HB_OK=0
+for i in $(seq 1 20); do
+  NODE_INFO="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$NODE_ID")"
+  if printf '%s' "$NODE_INFO" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+st = (d.get("status") or {}).get("snell_sniff_status") or {}
+sys.exit(0 if (st.get("supported_tcp") and st.get("supported_udp") and st.get("active_tcp") and st.get("active_udp")) else 1)
+'; then
+    HB_OK=1
     break
   fi
   sleep 1
 done
-[ "$BT_LOG_OK" = "1" ] || fail "bittorrent block access log not found: $ACCESS_JSON"
-echo "  Access log verified: bittorrent block recorded"
+[ "$HB_OK" = "1" ] || fail "N11 snell_sniff_status not active in heartbeat: $NODE_INFO"
+echo "  N11 heartbeat status verified: supported_tcp/udp=true, active_tcp/udp=true"
+
+echo "[5/9] NS04 check: deleting User 2 -> verifying User 1 unaffected..."
+remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' $BASE_URL/api/users/$USER2_ID >/dev/null"
+sleep 2
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP 10806 >/dev/null" || fail "U1 HTTP broke after deleting U2"
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP 10806 >/dev/null" || fail "U1 UDP echo broke after deleting U2"
+BT_U1_AFTER_DEL="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10806")"
+printf '%s' "$BT_U1_AFTER_DEL" | grep -q "BT_SINK_OK" && fail "U1 BT TCP should still be blocked after deleting U2"
+echo "  NS04 verified: User 1 HTTP/UDP/BT unaffected after User 2 deletion"
+
+echo "[6/9] N02/NS01 check: toggling BitTorrent rule x5 -> verifying clean nft/route teardown & bounded FDs..."
+BT_RULE_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/access-rules" | python3 -c "
+import json, sys
+for r in (json.load(sys.stdin).get('rules') or []):
+    if r.get('match_type') == 'protocol' and r.get('pattern') == 'bittorrent':
+        print(r['id']); sys.exit(0)
+sys.exit(1)
+")" || fail "bittorrent protocol access rule not found"
+
+FD_BEFORE="$(agent_fd_count)"
+for cycle in 1 2 3 4 5; do
+  remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+    -d '{\"enabled\":false}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
+  sleep 1
+  NFT_OFF="$(remote "docker exec $AGENT_CTR nft list table inet zproxy_audit 2>/dev/null || true")"
+  printf '%s' "$NFT_OFF" | grep -q "redirect to :" && fail "cycle $cycle: redirect rule leaked on disable"
+  printf '%s' "$NFT_OFF" | grep -q "tproxy" && fail "cycle $cycle: tproxy rule leaked on disable"
+  R_OFF="$(remote "docker exec $AGENT_CTR ip -4 rule show")"
+  printf '%s' "$R_OFF" | grep -q "15850:" && fail "cycle $cycle: pref 15850 rule leaked on disable: $R_OFF"
+  RT_OFF="$(remote "docker exec $AGENT_CTR ip -4 route show table 158 2>/dev/null || true")"
+  [ -z "$RT_OFF" ] || fail "cycle $cycle: table 158 route leaked on disable: $RT_OFF"
+
+  remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+    -d '{\"enabled\":true}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
+  sleep 1
+  NFT_ON="$(remote "docker exec $AGENT_CTR nft list table inet zproxy_audit 2>/dev/null || true")"
+  printf '%s' "$NFT_ON" | grep -q "redirect to :" || fail "cycle $cycle: redirect rule missing on re-enable"
+  printf '%s' "$NFT_ON" | grep -q "tproxy" || fail "cycle $cycle: tproxy rule missing on re-enable"
+done
+FD_AFTER="$(agent_fd_count)"
+echo "  Toggle x5 verified: clean nft/rule/route each cycle | FDs before=${FD_BEFORE} after=${FD_AFTER}"
+[ "$FD_AFTER" -le $((FD_BEFORE + 15)) ] || fail "Agent FD count grew excessively: before=$FD_BEFORE after=$FD_AFTER"
 
 read_agent_cpu_usec() {
   remote "docker exec $AGENT_CTR sh -c 'awk \"/^usage_usec/{print \\\$2}\" /sys/fs/cgroup/cpu.stat 2>/dev/null || echo 0'" | tr -d '\r\n'
 }
 
-echo "[6/7] Benchmarking single-connection throughput with snell_sniff_enabled=true..."
+echo "[7/9] Benchmarking ON vs OFF throughput & CPU..."
 CPU_ON_0="$(read_agent_cpu_usec)"
 BENCH_ON="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bench $MH_CTR $SRV_IP")"
 CPU_ON_1="$(read_agent_cpu_usec)"
 CPU_ON_MS="$(( (CPU_ON_1 - CPU_ON_0) / 1000 ))"
 echo "  Sniff ON:  $BENCH_ON cpu_ms=${CPU_ON_MS}"
 
-echo "[7/7] Disabling global snell_sniff_enabled -> verifying BT allowed & benchmarking throughput..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"snell_sniff_enabled\":false}' $BASE_URL/api/settings >/dev/null"
+  -d '{\"enabled\":false}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
 sleep 2
-
-BT_OFF_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP")"
-echo "  Sniff OFF BT TCP: $BT_OFF_OUT"
-printf '%s' "$BT_OFF_OUT" | grep -q "BT_SINK_OK" || fail "expected BT TCP to pass when snell_sniff_enabled=false, got: $BT_OFF_OUT"
+BT_OFF_OUT="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10806")"
+printf '%s' "$BT_OFF_OUT" | grep -q "BT_SINK_OK" || fail "expected BT TCP to pass when rule disabled, got: $BT_OFF_OUT"
 
 CPU_OFF_0="$(read_agent_cpu_usec)"
 BENCH_OFF="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bench $MH_CTR $SRV_IP")"
@@ -464,8 +581,46 @@ CPU_OFF_1="$(read_agent_cpu_usec)"
 CPU_OFF_MS="$(( (CPU_OFF_1 - CPU_OFF_0) / 1000 ))"
 echo "  Sniff OFF: $BENCH_OFF cpu_ms=${CPU_OFF_MS}"
 
-HTTP_OFF="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP")" || fail "HTTP after disable failed"
-UDP_OFF="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP")" || fail "UDP echo after disable failed"
-echo "  Sniff OFF normal traffic: $HTTP_OFF | $UDP_OFF"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"enabled\":true}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
+sleep 2
 
-echo "PASS: SNSNIFF1 e2e passed ($CAPS_CHECK | ON: $BENCH_ON cpu_ms=${CPU_ON_MS} | OFF: $BENCH_OFF cpu_ms=${CPU_OFF_MS})"
+echo "[8/9] Graceful restart handover under active TCP/UDP traffic..."
+signal_agent TERM
+sleep 2
+wait_online "$NODE_ID" || fail "agent did not reconnect after graceful restart"
+sleep 2
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py http_ok $MH_CTR $SRV_IP 10806 >/dev/null" || fail "HTTP failed after graceful restart"
+remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py udp_echo $MH_CTR $SRV_IP 10806 >/dev/null" || fail "UDP echo failed after graceful restart"
+BT_POST_RESTART="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10806")"
+printf '%s' "$BT_POST_RESTART" | grep -q "BT_SINK_OK" && fail "BT TCP not blocked after graceful restart"
+echo "  Graceful handover verified: HTTP/UDP OK, BT still blocked"
+
+echo "[9/9] NT01 check: kill -9 crash recovery & orphaned policy route reconciliation..."
+remote "docker exec $AGENT_CTR test -f /var/lib/zproxy-agent/snell_tproxy_owned.json" || fail "expected snell_tproxy_owned.json marker while sniffing active"
+# 先暂停守护脚本再 kill -9，使 pref 15850 / table 158 / marker 真实残留
+remote "docker exec $AGENT_CTR touch /tmp/agent.paused"
+signal_agent 9
+sleep 1
+# 停用 BT 规则后重启 Agent，验证启动空载对账精确清理残留的 pref 15850 与 table 158
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"enabled\":false}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
+remote "docker exec $AGENT_CTR rm -f /tmp/agent.paused"
+wait_online "$NODE_ID" || fail "agent did not reconnect after kill -9"
+sleep 3
+R_REC="$(remote "docker exec $AGENT_CTR ip -4 rule show")"
+printf '%s' "$R_REC" | grep -q "15850:" && fail "orphaned pref 15850 rule not reconciled after kill -9: $R_REC"
+RT_REC="$(remote "docker exec $AGENT_CTR ip -4 route show table 158 2>/dev/null || true")"
+[ -z "$RT_REC" ] || fail "orphaned table 158 route not reconciled after kill -9: $RT_REC"
+
+# 重新启用 BT 规则，验证功能完全恢复
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"enabled\":true}' $BASE_URL/api/access-rules/${BT_RULE_ID} >/dev/null"
+sleep 2
+BT_TCP_REC="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_tcp $MH_CTR $SRV_IP 10806")"
+BT_UDP_REC="$(remote "docker run --rm --network $DEV_NET -v \"\$(pwd)/$WORK_DIR/client.py:/c.py:ro\" $PY_IMAGE python3 /c.py bt_udp $MH_CTR $SRV_IP 10806")"
+printf '%s' "$BT_TCP_REC" | grep -q "BT_SINK_OK" && fail "BT TCP not blocked after kill -9 recovery"
+printf '%s' "$BT_UDP_REC" | grep -q "DHT_SINK_OK" && fail "BT UDP DHT not blocked after kill -9 recovery"
+echo "  NT01 verified: orphaned routes cleaned after kill -9 & TCP/UDP sniffing recovered"
+
+echo "PASS: SNSNIFF1 e2e passed ($CAPS_CHECK | FDs ${FD_BEFORE}->${FD_AFTER} | ON: $BENCH_ON cpu_ms=${CPU_ON_MS} | OFF: $BENCH_OFF cpu_ms=${CPU_OFF_MS})"

@@ -48,6 +48,16 @@ export interface SysInfo {
   boot_time?: number
 }
 
+export interface SnellSniffStatus {
+  supported_tcp: boolean
+  supported_udp: boolean
+  active_tcp: boolean
+  active_udp: boolean
+  active_udp_v4?: boolean
+  active_udp_v6?: boolean
+  last_error?: string
+}
+
 export interface Heartbeat {
   time: number
   revision: number
@@ -69,6 +79,7 @@ export interface Heartbeat {
   public_ipv6?: string
   access_log_bytes?: number
   access_log_days?: number
+  snell_sniff_status?: SnellSniffStatus
 }
 
 export interface InboundError {

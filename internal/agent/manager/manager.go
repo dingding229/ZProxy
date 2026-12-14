@@ -292,7 +292,15 @@ func (m *Manager) CurrentConfigResult() (wire.ConfigResult, bool) {
 	return res, true
 }
 
-func (m *Manager) Stats() *stats.Stats        { return m.stats }
+func (m *Manager) Stats() *stats.Stats { return m.stats }
+
+// SnellSniffStatus 返回节点 Snell 透明协议识别的理论能力与当前运行状态（N11）。
+func (m *Manager) SnellSniffStatus() *wire.SnellSniffStatus {
+	if m == nil || m.snellMgr == nil {
+		return nil
+	}
+	return m.snellMgr.SniffStatus()
+}
 func (m *Manager) Tracker() *tracker.Tracker  { return m.tracker }
 func (m *Manager) Forwards() *forward.Manager { return m.forwards }
 func (m *Manager) Revision() int64            { return m.revision.Load() }
