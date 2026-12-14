@@ -28,11 +28,11 @@ CREATE INDEX idx_access_rules_scope ON access_rules(scope_type, scope_id);
 
 -- 内置默认审计规则（优先级 1000 起，位于用户自建规则之后；全局拦截；幂等插入）
 INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)
-SELECT 'BT/P2P 特征', 'domain_regex', '(BitTorrent|protocol|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)', 'block', 'global', 0, 1000, 1, '内置默认审计规则', CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)
+SELECT 'BT/P2P 特征', 'domain_regex', '(BitTorrent|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)', 'block', 'global', 0, 1000, 1, '内置默认审计规则', CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)
 WHERE NOT EXISTS (
     SELECT 1 FROM access_rules
     WHERE name = 'BT/P2P 特征'
-      AND pattern = '(BitTorrent|protocol|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)'
+      AND pattern = '(BitTorrent|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)'
 );
 
 INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)
@@ -52,11 +52,11 @@ WHERE NOT EXISTS (
 );
 
 INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)
-SELECT '矿池', 'domain_regex', '(^|\.)(pool|mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)', 'block', 'global', 0, 1030, 1, '内置默认审计规则', CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)
+SELECT '矿池', 'domain_regex', '(^|\.)(mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)', 'block', 'global', 0, 1030, 1, '内置默认审计规则', CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)
 WHERE NOT EXISTS (
     SELECT 1 FROM access_rules
     WHERE name = '矿池'
-      AND pattern = '(^|\.)(pool|mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)'
+      AND pattern = '(^|\.)(mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)'
 );
 
 INSERT INTO access_rules (name, match_type, pattern, action, scope_type, scope_id, priority, enabled, remark, created_at, updated_at)

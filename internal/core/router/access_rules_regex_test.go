@@ -38,7 +38,7 @@ func TestDefaultAuditRegexRulesMatchAndNonMatch(t *testing.T) {
 			ID:        100,
 			Name:      "BT/P2P 特征",
 			MatchType: wire.AccessRuleMatchDomainRegex,
-			Pattern:   `(BitTorrent|protocol|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)`,
+			Pattern:   `(BitTorrent|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)`,
 			Action:    wire.AccessRuleActionBlock,
 			Priority:  1000,
 			AllUsers:  true,
@@ -65,7 +65,7 @@ func TestDefaultAuditRegexRulesMatchAndNonMatch(t *testing.T) {
 			ID:        103,
 			Name:      "矿池",
 			MatchType: wire.AccessRuleMatchDomainRegex,
-			Pattern:   `(^|\.)(pool|mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)`,
+			Pattern:   `(^|\.)(mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)`,
 			Action:    wire.AccessRuleActionBlock,
 			Priority:  1030,
 			AllUsers:  true,
@@ -77,6 +77,15 @@ func TestDefaultAuditRegexRulesMatchAndNonMatch(t *testing.T) {
 			Pattern:   `(^|\.)(360\.cn|360safe\.com|qihoo\.com|guanjia\.qq\.com|speedtest\.net|fast\.com)(\.|$)`,
 			Action:    wire.AccessRuleActionBlock,
 			Priority:  1040,
+			AllUsers:  true,
+		},
+		{
+			ID:        105,
+			Name:      "BitTorrent 协议",
+			MatchType: wire.AccessRuleMatchProtocol,
+			Pattern:   wire.SniffBitTorrent,
+			Action:    wire.AccessRuleActionBlock,
+			Priority:  1050,
 			AllUsers:  true,
 		},
 	}
@@ -93,14 +102,23 @@ func TestDefaultAuditRegexRulesMatchAndNonMatch(t *testing.T) {
 		domain string
 		wantID int64 // 0 means no match
 	}{
+		// 常见合法域名反例（B01：去除过宽的 protocol/pool 后不得误拦截）
+		{"protocolbuffers.github.io", 0},
+		{"pool.ntp.org", 0},
+		{"cn.pool.ntp.org", 0},
+		{"github.com", 0},
+		{"google.com", 0},
+
 		// Rule 100: BT/P2P 特征
 		{"BitTorrent.example.com", 100},
 		{"dl.torrent.org.", 100},
 		{"example.com", 0},
 
 		// Rule 101: 迅雷与 P2P 下载
+		{"xunlei.com", 101},
 		{"www.xunlei.com", 101},
 		{"WWW.XUNLEI.COM.", 101},
+		{"tracker.example.com", 101},
 		{"tracker.example.org", 101},
 		{"dl.thunder.net", 101},
 		{"xunleix.com", 0},
@@ -113,9 +131,11 @@ func TestDefaultAuditRegexRulesMatchAndNonMatch(t *testing.T) {
 		{"epochtimes.example.com", 0},
 
 		// Rule 103: 矿池
+		{"f2pool.com", 103},
 		{"stratum.f2pool.com", 103},
+		{"nanopool.org", 103},
 		{"xmr.nanopool.org", 103},
-		{"pool.example.net", 103},
+		{"mining.example.net", 103},
 		{"carpool.example.net", 0},
 
 		// Rule 104: 安全软件与测速
