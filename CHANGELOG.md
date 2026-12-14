@@ -7,7 +7,7 @@
 ## [Unreleased]
 
 ### 新增
-- **Snell 入站协议识别（需 Agent 1.0.2+）**：对启用访问日志且存在协议类访问规则（如默认 `protocol=bittorrent`）的 Snell 用户，通过 `table inet zproxy_audit` 的 TCP `REDIRECT`（`SO_ORIGINAL_DST` / `IP6T_SO_ORIGINAL_DST` + 保留 Linux `splice` 零拷贝转发）与 UDP `TPROXY`（fwmark 策略路由 + `IP_TRANSPARENT` 透明回包）透明引流至 Agent 执行首包协议识别（BitTorrent TCP 握手、uTP、DHT 等），命中阻断即关闭连接并在访问日志记录 `protocol=bittorrent`；Agent 上报能力 `snell.sniff.v1` / `snell.sniff_udp.v1`（内核不支持 UDP TPROXY 时自动仅启用 TCP 并记录 Info 日志）；系统设置新增全局开关「Snell 流量协议识别」（默认开启），节点详情展示生效能力。
+- **Snell 入站协议识别（需 Agent 1.0.2+）**：与自研内核入站共用访问规则开关——对启用访问日志且存在启用中协议类访问规则（如默认 `protocol=bittorrent`）的 Snell 用户，通过 `table inet zproxy_audit` 的 TCP `REDIRECT`（`SO_ORIGINAL_DST` / `IP6T_SO_ORIGINAL_DST` + 保留 Linux `splice` 零拷贝转发）与 UDP `TPROXY`（fwmark 策略路由 + `IP_TRANSPARENT` 透明回包）透明引流至 Agent 执行首包协议识别（BitTorrent TCP 握手、uTP、DHT 等），命中阻断即关闭连接并在访问日志记录 `protocol=bittorrent`，规则停用或删除后自动清理对应 nft 规则；Agent 上报能力 `snell.sniff.v1` / `snell.sniff_udp.v1`（内核不支持 UDP TPROXY 时自动仅启用 TCP 并记录 Info 日志），节点详情展示生效能力。
 - **日志中心「节点日志」标签与深链**：日志中心在「主控日志」后新增「节点日志」标签（`?tab=agent&node=<id>&source=agent|access`），顶部提供带搜索与在线状态的节点选择器（默认选中首个在线节点），复用公共节点日志组件支持 Agent 运行日志 / 访问日志切换、历史行数（200 / 500 / 1000）、实时跟随、暂停、关键字/级别过滤、复制与下载；节点离线或连接异常时明确提示不无限转圈，切换节点或标签时立即关闭旧 SSE 连接防止泄漏；节点详情页日志面板新增「在日志中心打开」入口。
 - **运行问题按节点筛选与跳转**：日志中心「运行问题」标签在来源选择「节点」后新增可搜索的节点筛选下拉（对接后端 `node_id` 过滤与批量已解决），问题详情抽屉新增「查看节点日志」直达入口。
 

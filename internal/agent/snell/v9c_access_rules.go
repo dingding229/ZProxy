@@ -17,8 +17,18 @@ import (
 // ApplyAccessRules 将主控下发的 V9C 访问控制规则同步到 Snell 审计控制器（DNS NXDOMAIN + nft IP/端口拦截）。
 func (m *Manager) ApplyAccessRules(ctx context.Context, apply wire.AccessRulesApply) {
 	if m.audit != nil {
-		m.audit.SetAccessRules(ctx, apply)
+		if err := m.audit.SetAccessRules(ctx, apply); err != nil {
+			m.log.Warn("apply snell access rules failed", "err", err)
+		}
 	}
+}
+
+// SniffStatus 返回当前 Snell 透明协议识别的支持能力与运行状态（N11）。
+func (m *Manager) SniffStatus() *wire.SnellSniffStatus {
+	if m == nil || m.audit == nil {
+		return nil
+	}
+	return m.audit.SniffStatus()
 }
 
 // SetOnAccessRuleHit 注册 Snell 访问规则命中回调。
@@ -42,30 +52,101 @@ func (c *AuditController) emitHit(hit wire.AccessRuleHit) {
 	}
 }
 
-func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessRulesApply) {
-	c.accessRules.Store(router.CompileAccessRules(apply))
+func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessRulesApply) error {
 	c.nftMu.Lock()
 	defer c.nftMu.Unlock()
 
+	compiled := router.CompileAccessRules(apply)
+
 	c.mu.Lock()
-	c.rawRules = apply
-	hasActive := len(c.bindings) > 0 && !c.closed
-	var nftRules []auditNFTRule
-	var sniffPorts auditNFTSniffConfig
-	var stopSniffer *snellSniffer
-	if hasActive {
-		sniffPorts, stopSniffer, _ = c.reconcileSnifferLocked()
-		nftRules = c.buildAuditNFTRulesLocked()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
 	}
-	c.mu.Unlock()
-	if stopSniffer != nil {
-		stopSniffer.Close(ctx)
+	hasActive := len(c.bindings) > 0
+	if !hasActive {
+		c.rawRules = apply
+		c.accessRules.Store(compiled)
+		c.policyGen.Add(1)
+		c.mu.Unlock()
+		return nil
 	}
-	if hasActive {
-		if err := syncAuditNFT(ctx, nftRules, sniffPorts); err != nil {
-			c.log.Warn("snell audit nft sync on access rules failed", "err", err)
+
+	needAny := false
+	for _, b := range c.bindings {
+		if userNeedsProtocolSniff(apply, b.UserID) {
+			needAny = true
+			break
 		}
 	}
+
+	curSniffer := c.sniffer
+	var newSniffer *snellSniffer
+	var targetPorts auditNFTSniffConfig
+	var degradeReason string
+
+	if needAny {
+		if curSniffer != nil {
+			targetPorts = curSniffer.Ports()
+			degradeReason = curSniffer.UDPDegradeReason()
+		} else {
+			if !c.sniffProbed {
+				c.sniffCapOK, c.sniffUDPOK = ProbeSnellSniffCapabilities(c.log)
+				c.sniffProbed = true
+			}
+			if c.sniffCapOK {
+				sn, deg, err := startSnellSniffer(c, c.sniffUDPOK, c.dataDir, c.log)
+				if err != nil {
+					msg := "snell protocol sniffer start failed: " + err.Error()
+					c.log.Warn(msg)
+					degradeReason = msg
+				} else {
+					newSniffer = sn
+					targetPorts = sn.Ports()
+					degradeReason = deg
+				}
+			}
+		}
+	}
+
+	nftRules := c.buildAuditNFTRulesWithLocked(c.bindings, apply, targetPorts)
+	c.mu.Unlock()
+
+	// N02：先提交 nft，失败时保留上一份完整可用状态并回滚本次新建的 sniffer
+	if err := syncAuditNFT(ctx, nftRules, targetPorts); err != nil {
+		c.log.Warn("snell audit nft sync on access rules failed; preserving previous state", "err", err)
+		if newSniffer != nil {
+			newSniffer.Close(ctx, true)
+		}
+		c.mu.Lock()
+		c.sniffLastErr = "nft sync failed: " + err.Error()
+		c.mu.Unlock()
+		return err
+	}
+
+	var stopOld *snellSniffer
+	c.mu.Lock()
+	c.hadAuditNFT = true
+	c.rawRules = apply
+	c.accessRules.Store(compiled)
+	c.policyGen.Add(1)
+	if needAny {
+		if newSniffer != nil {
+			c.sniffer = newSniffer
+		}
+		c.sniffLastErr = degradeReason
+	} else {
+		stopOld = c.sniffer
+		c.sniffer = nil
+		c.sniffLastErr = ""
+	}
+	c.mu.Unlock()
+
+	// N02：仅在 nft 确认不再重定向后才关闭旧监听与清理精确路由
+	if stopOld != nil {
+		stopOld.Close(ctx, true)
+	}
+	return nil
 }
 
 func (c *AuditController) bindingByUID(uid uint32) (auditUserBinding, bool) {
@@ -77,55 +158,6 @@ func (c *AuditController) bindingByUID(uid uint32) (auditUserBinding, bool) {
 		}
 	}
 	return auditUserBinding{}, false
-}
-
-func (c *AuditController) singleSniffBinding() (auditUserBinding, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var matched auditUserBinding
-	count := 0
-	for _, b := range c.bindings {
-		if userNeedsProtocolSniff(c.rawRules, b.UserID) {
-			matched = b
-			count++
-		}
-	}
-	if count == 1 {
-		return matched, true
-	}
-	return auditUserBinding{}, false
-}
-
-func (c *AuditController) reconcileSnifferLocked() (auditNFTSniffConfig, *snellSniffer, string) {
-	needAny := false
-	for _, b := range c.bindings {
-		if userNeedsProtocolSniff(c.rawRules, b.UserID) {
-			needAny = true
-			break
-		}
-	}
-	if !needAny {
-		old := c.sniffer
-		c.sniffer = nil
-		return auditNFTSniffConfig{}, old, ""
-	}
-	if !c.sniffProbed {
-		c.sniffCapOK, c.sniffUDPOK = ProbeSnellSniffCapabilities(c.log)
-		c.sniffProbed = true
-	}
-	if !c.sniffCapOK {
-		return auditNFTSniffConfig{}, nil, ""
-	}
-	if c.sniffer == nil {
-		sn, err := startSnellSniffer(c, c.sniffUDPOK, c.log)
-		if err != nil {
-			msg := "snell protocol sniffer start failed: " + err.Error()
-			c.log.Warn(msg)
-			return auditNFTSniffConfig{}, nil, msg
-		}
-		c.sniffer = sn
-	}
-	return c.sniffer.Ports(), nil, ""
 }
 
 func (c *AuditController) buildDNSHooks(b auditUserBinding) userDNSHooks {
@@ -239,15 +271,19 @@ func dedupSortedStrings(in []string) []string {
 	return out
 }
 
-func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
-	out := make([]auditNFTRule, 0, len(c.bindings))
-	for slot, b := range c.bindings {
+func (c *AuditController) buildAuditNFTRulesWithLocked(
+	bindings map[uint32]auditUserBinding,
+	rawRules wire.AccessRulesApply,
+	portsCfg auditNFTSniffConfig,
+) []auditNFTRule {
+	out := make([]auditNFTRule, 0, len(bindings))
+	for slot, b := range bindings {
 		fbPort := 0
 		if p := c.dnsProxies[slot]; p != nil {
 			fbPort = p.FallbackPort()
 		}
 		var v4CIDRs, v6CIDRs, ports []string
-		for _, r := range c.rawRules.Rules {
+		for _, r := range rawRules.Rules {
 			if r.Action != wire.AccessRuleActionBlock || !ruleAppliesToUser(r, b.UserID) {
 				continue
 			}
@@ -276,8 +312,7 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 				}
 			}
 		}
-		needSniff := userNeedsProtocolSniff(c.rawRules, b.UserID) && c.sniffer != nil
-		portsCfg := c.sniffer.Ports()
+		needSniff := userNeedsProtocolSniff(rawRules, b.UserID)
 		out = append(out, auditNFTRule{
 			UID:          b.Slot.UID,
 			CTMark:       b.Slot.CTMark,
@@ -286,8 +321,8 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 			BlockCIDRsV4: mergeOverlappingCIDRs(v4CIDRs),
 			BlockCIDRsV6: mergeOverlappingCIDRs(v6CIDRs),
 			BlockPorts:   mergeOverlappingPorts(ports),
-			SniffTCP:     needSniff && portsCfg.TCPPort > 0,
-			SniffUDP:     needSniff && (portsCfg.UDPV4Port > 0 || portsCfg.UDPV6Port > 0),
+			SniffTCP:     needSniff && portsCfg.hasTCP(),
+			SniffUDP:     needSniff && portsCfg.hasUDP(),
 		})
 	}
 	return out

@@ -487,6 +487,19 @@ type Heartbeat struct {
 	LocalAddrs []LocalAddr `json:"local_addrs,omitempty"`
 	// LocalAddrsReported 表示本条心跳已执行本机地址采集（用于区分「支持上报且结果为空」与「旧端不支持/采集失败」，B14）。
 	LocalAddrsReported bool `json:"local_addrs_reported,omitempty"`
+	// SnellSniffStatus 上报节点 Snell 透明协议识别的理论能力、当前运行态与最近错误（N11）。// SNELLSNIFF
+	SnellSniffStatus *SnellSniffStatus `json:"snell_sniff_status,omitempty"` // SNELLSNIFF
+}
+
+// SnellSniffStatus 描述节点 Snell 透明协议识别的支持能力与当前实际运行状态。// SNELLSNIFF
+type SnellSniffStatus struct {
+	SupportedTCP bool   `json:"supported_tcp"`
+	SupportedUDP bool   `json:"supported_udp"`
+	ActiveTCP    bool   `json:"active_tcp"`
+	ActiveUDP    bool   `json:"active_udp"`
+	ActiveUDPV4  bool   `json:"active_udp_v4,omitempty"`
+	ActiveUDPV6  bool   `json:"active_udp_v6,omitempty"`
+	LastError    string `json:"last_error,omitempty"`
 }
 
 // EGRESSIP
@@ -1051,7 +1064,6 @@ type AccessRulesApply struct {
 	Revision          int64            `json:"revision"`
 	Rules             []AccessRuleSpec `json:"rules"`
 	AccessControlMode string           `json:"access_control_mode,omitempty"`
-	SnellSniffEnabled *bool            `json:"snell_sniff_enabled,omitempty"` // SNELLSNIFF
 }
 
 type AccessRuleSpec struct {

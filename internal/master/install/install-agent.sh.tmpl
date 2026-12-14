@@ -224,6 +224,14 @@ do_uninstall() {
         nft delete table inet zproxy_audit 2>/dev/null || true
     fi
 
+    # 精确清理 ZProxy Snell UDP TPROXY 策略路由（固定 priority 15850 + fwmark 0x5a500002 + table 158，绝不 flush 整表）
+    if command -v ip >/dev/null 2>&1; then
+        ip -4 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true
+        ip -4 route del local 0.0.0.0/0 dev lo table 158 2>/dev/null || true
+        ip -6 rule del pref 15850 fwmark 0x5a500002 lookup 158 2>/dev/null || true
+        ip -6 route del local ::/0 dev lo table 158 2>/dev/null || true
+    fi
+
     rm -f "$BIN_PATH" "${BIN_PATH}.prev" "${BIN_PATH}.prev.pre-upgrade"
     rm -rf "$LIB_DIR"
 

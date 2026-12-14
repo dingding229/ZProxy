@@ -25,9 +25,23 @@ type auditNFTRule struct {
 	SniffUDP     bool
 }
 
+// 可注入钩子，便于单测对 N02 规则提交失败与回滚进行故障注入。
+var (
+	syncAuditNFTFn    = syncAuditNFTReal
+	cleanupAuditNFTFn = cleanupAuditNFTReal
+)
+
 // syncAuditNFT 原子同步 table inet zproxy_audit（独立于既有 inet zproxy_snell 表）。
 // 若 rules 为空则清理表。
 func syncAuditNFT(ctx context.Context, rules []auditNFTRule, sniff auditNFTSniffConfig) error {
+	return syncAuditNFTFn(ctx, rules, sniff)
+}
+
+func cleanupAuditNFT(ctx context.Context) error {
+	return cleanupAuditNFTFn(ctx)
+}
+
+func syncAuditNFTReal(ctx context.Context, rules []auditNFTRule, sniff auditNFTSniffConfig) error {
 	if len(rules) == 0 {
 		return cleanupAuditNFT(ctx)
 	}
@@ -51,18 +65,18 @@ func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string
 		if r.FallbackPort > 0 {
 			hasNAT = true
 		}
-		if r.SniffTCP && sniff.TCPPort > 0 {
+		if r.SniffTCP && sniff.hasTCP() {
 			hasSniffTCP = true
 		}
-		if r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0) {
+		if r.SniffUDP && sniff.hasUDP() {
 			hasSniffUDP = true
 		}
 	}
 
 	var b strings.Builder
-	// 先建空表再 flush，保证首次创建和重复下发都幂等且原子
+	// 先确保表存在再原子 delete + 重建，保证首次创建与重复下发幂等且不遗留已停用的空链（如 tproxy_prerouting）
 	fmt.Fprintf(&b, "table inet %s\n", auditNFTTable)
-	fmt.Fprintf(&b, "flush table inet %s\n", auditNFTTable)
+	fmt.Fprintf(&b, "delete table inet %s\n", auditNFTTable)
 	fmt.Fprintf(&b, "table inet %s {\n", auditNFTTable)
 	b.WriteString("  chain output {\n")
 	b.WriteString("    type filter hook output priority 0; policy accept;\n")
@@ -98,13 +112,27 @@ func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string
 				fmt.Fprintf(&b, "    meta skuid %d udp dport { %s } drop\n", r.UID, pset)
 			}
 		}
-		// 对已由透明嗅探器接管的 TCP/UDP 不再打 conntrack 标记，避免与嗅探器访问日志重复记录
-		if !(r.SniffTCP && sniff.TCPPort > 0) && !(r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0)) {
+		// 对已由透明嗅探器接管的地址族/协议不再打 conntrack 标记，避免与嗅探器访问日志重复记录；
+		// 未被接管的地址族（如 IPv6 未就绪时）保留 conntrack 标记继续审计。
+		tcpV4 := r.SniffTCP && sniff.TCPV4Port > 0
+		tcpV6 := r.SniffTCP && sniff.TCPV6Port > 0
+		udpV4 := r.SniffUDP && sniff.UDPV4Port > 0
+		udpV6 := r.SniffUDP && sniff.UDPV6Port > 0
+		if !tcpV4 && !tcpV6 && !udpV4 && !udpV6 {
 			fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
-		} else if !(r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0)) {
-			fmt.Fprintf(&b, "    meta skuid %d meta l4proto udp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
-		} else if !(r.SniffTCP && sniff.TCPPort > 0) {
-			fmt.Fprintf(&b, "    meta skuid %d meta l4proto tcp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+		} else {
+			if !tcpV4 {
+				fmt.Fprintf(&b, "    meta skuid %d ip protocol tcp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+			}
+			if !tcpV6 {
+				fmt.Fprintf(&b, "    meta skuid %d ip6 nexthdr tcp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+			}
+			if !udpV4 {
+				fmt.Fprintf(&b, "    meta skuid %d ip protocol udp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+			}
+			if !udpV6 {
+				fmt.Fprintf(&b, "    meta skuid %d ip6 nexthdr udp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+			}
 		}
 	}
 	b.WriteString("  }\n")
@@ -124,8 +152,14 @@ func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string
 			b.WriteString("    ip daddr 127.0.0.0/8 return\n")
 			b.WriteString("    ip6 daddr ::1/128 return\n")
 			for _, r := range sorted {
-				if r.SniffTCP {
-					fmt.Fprintf(&b, "    meta skuid %d meta l4proto tcp redirect to :%d\n", r.UID, sniff.TCPPort)
+				if !r.SniffTCP {
+					continue
+				}
+				if sniff.TCPV4Port > 0 {
+					fmt.Fprintf(&b, "    meta skuid %d ip protocol tcp redirect to :%d\n", r.UID, sniff.TCPV4Port)
+				}
+				if sniff.TCPV6Port > 0 {
+					fmt.Fprintf(&b, "    meta skuid %d ip6 nexthdr tcp redirect to :%d\n", r.UID, sniff.TCPV6Port)
 				}
 			}
 		}
@@ -148,7 +182,13 @@ func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string
 			if r.DNSIP != "" {
 				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s udp dport 53 return\n", r.UID, r.DNSIP)
 			}
-			fmt.Fprintf(&b, "    meta skuid %d meta l4proto udp meta mark set 0x%08x\n", r.UID, snellSniffTProxyMark)
+			// N03：仅对完整就绪的地址族打 TPROXY 标记
+			if sniff.UDPV4Port > 0 {
+				fmt.Fprintf(&b, "    meta skuid %d ip protocol udp meta mark set 0x%08x\n", r.UID, snellSniffTProxyMark)
+			}
+			if sniff.UDPV6Port > 0 {
+				fmt.Fprintf(&b, "    meta skuid %d ip6 nexthdr udp meta mark set 0x%08x\n", r.UID, snellSniffTProxyMark)
+			}
 		}
 		b.WriteString("  }\n")
 		b.WriteString("  chain tproxy_prerouting {\n")
@@ -165,7 +205,7 @@ func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string
 	return b.String()
 }
 
-func cleanupAuditNFT(ctx context.Context) error {
+func cleanupAuditNFTReal(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, "nft", "delete", "table", "inet", auditNFTTable)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

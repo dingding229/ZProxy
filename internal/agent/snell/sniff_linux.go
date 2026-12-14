@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -66,7 +67,7 @@ func ProbeSnellSniffCapabilities(log *slog.Logger) (tcpOK bool, udpOK bool) {
 		return tcpOK, false
 	}
 
-	// 2. 校验 ip 命令与策略路由权限
+	// 2. 校验 ip 命令与策略路由权限（同时检查表/标记冲突，NS01）
 	if _, err := exec.LookPath("ip"); err != nil {
 		if log != nil {
 			log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing", "reason", "ip binary not found")
@@ -75,12 +76,28 @@ func ProbeSnellSniffCapabilities(log *slog.Logger) (tcpOK bool, udpOK bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "ip", "-4", "rule", "show").CombinedOutput(); err != nil {
+	out, err := exec.CommandContext(ctx, "ip", "-4", "rule", "show").CombinedOutput()
+	if err != nil {
 		if log != nil {
 			log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing",
 				"reason", fmt.Sprintf("ip rule show failed: %v (%s)", err, strings.TrimSpace(string(out))))
 		}
 		return tcpOK, false
+	}
+	if _, conflict := inspectTProxyRulesOutput(string(out)); conflict != "" {
+		if log != nil {
+			log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing", "reason", conflict)
+		}
+		return tcpOK, false
+	}
+	routeOut, rErr := exec.CommandContext(ctx, "ip", "-4", "route", "show", "table", strconv.Itoa(snellSniffTProxyTable)).CombinedOutput()
+	if rErr == nil {
+		if _, conflict := inspectTProxyRoutesOutput(string(routeOut), false); conflict != "" {
+			if log != nil {
+				log.Info("snell udp tproxy unavailable; falling back to tcp-only sniffing", "reason", conflict)
+			}
+			return tcpOK, false
+		}
 	}
 
 	// 3. 使用 nft -c（dry-run，不修改现网规则）校验内核 nft_tproxy 模块可用性
@@ -177,43 +194,112 @@ func getOriginalDst(conn *net.TCPConn) (netip.AddrPort, error) {
 	return out, nil
 }
 
-// lookupLocalSocketUID 从 /proc/net/{tcp,tcp6,udp,udp6} 查找指定本机源端口对应的 Snell 审计 UID。
-func lookupLocalSocketUID(network string, srcPort uint16) (uint32, bool) {
-	if srcPort == 0 {
-		return 0, false
-	}
-	var files []string
-	if network == "udp" {
-		files = []string{"/proc/net/udp", "/proc/net/udp6"}
-	} else {
-		files = []string{"/proc/net/tcp", "/proc/net/tcp6"}
-	}
-	wantHex := fmt.Sprintf(":%04X", srcPort)
-	for _, path := range files {
-		if uid, ok := findUIDInProcNet(path, wantHex); ok {
-			return uid, true
-		}
-	}
-	return 0, false
+// formatProcNetAddrV4 将 IPv4 地址编码为 /proc/net/{tcp,udp} 的小端 8 位十六进制。
+func formatProcNetAddrV4(ip netip.Addr) string {
+	b := ip.As4()
+	// /proc/net/tcp & udp on little-endian x86_64/arm64 store IPv4 as host-order u32.
+	v := binary.NativeEndian.Uint32(b[:])
+	return fmt.Sprintf("%08X", v)
 }
 
-func findUIDInProcNet(path, wantPortSuffix string) (uint32, bool) {
+// formatProcNetAddrV6 将 IPv6 地址编码为 /proc/net/{tcp6,udp6} 的 4 个小端 32 位十六进制。
+func formatProcNetAddrV6(ip netip.Addr) string {
+	b := ip.As16()
+	w0 := binary.NativeEndian.Uint32(b[0:4])
+	w1 := binary.NativeEndian.Uint32(b[4:8])
+	w2 := binary.NativeEndian.Uint32(b[8:12])
+	w3 := binary.NativeEndian.Uint32(b[12:16])
+	return fmt.Sprintf("%08X%08X%08X%08X", w0, w1, w2, w3)
+}
+
+// lookupLocalSocketUID 从 /proc/net/{tcp,tcp6,udp,udp6} 精确反查套接字归属的 Snell 审计 UID（NS02）。
+// - TCP：精确匹配四元组 (local_ip:local_port, origDst_ip:origDst_port)；
+// - UDP：精确匹配 (local_port) 且 local_ip 为 srcIP 或通配地址（0.0.0.0 / ::）；
+// - 若同时匹配到多个不同的审计 UID，标记 ambiguous=true，拒绝猜测归属。
+func lookupLocalSocketUID(network string, srcAddr, origDst netip.AddrPort) (uid uint32, ambiguous bool, ok bool) {
+	if !srcAddr.IsValid() || srcAddr.Port() == 0 {
+		return 0, false, false
+	}
+	srcIP := srcAddr.Addr().Unmap()
+	portHex := fmt.Sprintf("%04X", srcAddr.Port())
+
+	if network == "tcp" {
+		dstIP := origDst.Addr().Unmap()
+		dstPortHex := fmt.Sprintf("%04X", origDst.Port())
+		if srcIP.Is4() {
+			localExact := formatProcNetAddrV4(srcIP) + ":" + portHex
+			remExact := ""
+			if dstIP.Is4() && origDst.Port() > 0 {
+				remExact = formatProcNetAddrV4(dstIP) + ":" + dstPortHex
+			}
+			if u, amb, found := findUIDInProcNetTCP("/proc/net/tcp", localExact, remExact); found || amb {
+				return u, amb, found
+			}
+			// 双栈套接字可能以 IPv4-mapped IPv6 形式出现在 /proc/net/tcp6
+			localV6 := formatProcNetAddrV6(netip.AddrFrom16(srcIP.As16())) + ":" + portHex
+			remV6 := ""
+			if dstIP.Is4() && origDst.Port() > 0 {
+				remV6 = formatProcNetAddrV6(netip.AddrFrom16(dstIP.As16())) + ":" + dstPortHex
+			}
+			return findUIDInProcNetTCP("/proc/net/tcp6", localV6, remV6)
+		}
+		localV6 := formatProcNetAddrV6(srcIP) + ":" + portHex
+		remV6 := ""
+		if dstIP.Is6() && origDst.Port() > 0 {
+			remV6 = formatProcNetAddrV6(dstIP) + ":" + dstPortHex
+		}
+		return findUIDInProcNetTCP("/proc/net/tcp6", localV6, remV6)
+	}
+
+	// UDP：检查对应地址族及双栈通配绑定
+	if srcIP.Is4() {
+		srcHex4 := formatProcNetAddrV4(srcIP)
+		anyHex4 := "00000000"
+		u4, amb4, ok4 := findUIDInProcNetUDP("/proc/net/udp", portHex, srcHex4, anyHex4)
+		if amb4 {
+			return 0, true, false
+		}
+		srcHex6 := formatProcNetAddrV6(netip.AddrFrom16(srcIP.As16()))
+		anyHex6 := "00000000000000000000000000000000"
+		u6, amb6, ok6 := findUIDInProcNetUDP("/proc/net/udp6", portHex, srcHex6, anyHex6)
+		if amb6 {
+			return 0, true, false
+		}
+		if ok4 && ok6 && u4 != u6 {
+			return 0, true, false
+		}
+		if ok4 {
+			return u4, false, true
+		}
+		return u6, false, ok6
+	}
+	srcHex6 := formatProcNetAddrV6(srcIP)
+	anyHex6 := "00000000000000000000000000000000"
+	return findUIDInProcNetUDP("/proc/net/udp6", portHex, srcHex6, anyHex6)
+}
+
+func findUIDInProcNetTCP(path, wantLocal, wantRemote string) (uint32, bool, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	defer f.Close()
 
 	sc := bufio.NewScanner(f)
 	if !sc.Scan() {
-		return 0, false
+		return 0, false, false
 	}
+	var matchedUID uint32
+	found := false
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 8 {
 			continue
 		}
-		if !strings.HasSuffix(fields[1], wantPortSuffix) {
+		if fields[1] != wantLocal {
+			continue
+		}
+		if wantRemote != "" && fields[2] != wantRemote {
 			continue
 		}
 		uid64, err := strconv.ParseUint(fields[7], 10, 32)
@@ -221,62 +307,188 @@ func findUIDInProcNet(path, wantPortSuffix string) (uint32, bool) {
 			continue
 		}
 		uid := uint32(uid64)
-		if uid > AuditBaseUID {
-			return uid, true
+		if uid <= AuditBaseUID {
+			continue
 		}
+		if found && matchedUID != uid {
+			return 0, true, false
+		}
+		matchedUID = uid
+		found = true
 	}
-	return 0, false
+	return matchedUID, false, found
 }
 
-func ensureSniffTProxyRoutes(ctx context.Context, hasV6 bool, log *slog.Logger) error {
-	markSpec := fmt.Sprintf("0x%08x", snellSniffTProxyMark)
-	tblSpec := strconv.Itoa(snellSniffTProxyTable)
-
-	// 先幂等检查 ip -4 rule 是否已存在
-	out, err := exec.CommandContext(ctx, "ip", "-4", "rule", "show").CombinedOutput()
+func findUIDInProcNetUDP(path, portHex, srcIPHex, anyIPHex string) (uint32, bool, bool) {
+	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("ip -4 rule show: %w (%s)", err, strings.TrimSpace(string(out)))
+		return 0, false, false
 	}
-	if !strings.Contains(string(out), fmt.Sprintf("fwmark %s lookup %s", markSpec, tblSpec)) &&
-		!strings.Contains(string(out), fmt.Sprintf("fwmark 0x%x lookup %s", snellSniffTProxyMark, tblSpec)) {
-		if addOut, err := exec.CommandContext(ctx, "ip", "-4", "rule", "add", "fwmark", markSpec, "lookup", tblSpec).CombinedOutput(); err != nil {
-			return fmt.Errorf("ip -4 rule add: %w (%s)", err, strings.TrimSpace(string(addOut)))
-		}
-	}
-	if routeOut, err := exec.CommandContext(ctx, "ip", "-4", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", tblSpec).CombinedOutput(); err != nil {
-		return fmt.Errorf("ip -4 route replace: %w (%s)", err, strings.TrimSpace(string(routeOut)))
-	}
+	defer f.Close()
 
-	if hasV6 {
-		out6, err6 := exec.CommandContext(ctx, "ip", "-6", "rule", "show").CombinedOutput()
-		if err6 == nil {
-			if !strings.Contains(string(out6), fmt.Sprintf("fwmark %s lookup %s", markSpec, tblSpec)) &&
-				!strings.Contains(string(out6), fmt.Sprintf("fwmark 0x%x lookup %s", snellSniffTProxyMark, tblSpec)) {
-				_ = exec.CommandContext(ctx, "ip", "-6", "rule", "add", "fwmark", markSpec, "lookup", tblSpec).Run()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() {
+		return 0, false, false
+	}
+	wantExact := srcIPHex + ":" + portHex
+	wantAny := anyIPHex + ":" + portHex
+
+	var exactUID uint32
+	exactFound := false
+	var anyUID uint32
+	anyFound := false
+
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 8 {
+			continue
+		}
+		local := fields[1]
+		if local != wantExact && local != wantAny {
+			continue
+		}
+		uid64, err := strconv.ParseUint(fields[7], 10, 32)
+		if err != nil {
+			continue
+		}
+		uid := uint32(uid64)
+		if uid <= AuditBaseUID {
+			continue
+		}
+		if local == wantExact {
+			if exactFound && exactUID != uid {
+				return 0, true, false
 			}
-			_ = exec.CommandContext(ctx, "ip", "-6", "route", "replace", "local", "::/0", "dev", "lo", "table", tblSpec).Run()
-		} else if log != nil {
-			log.Debug("snell udp tproxy ipv6 rule unavailable", "err", err6)
+			exactUID = uid
+			exactFound = true
+		} else {
+			if anyFound && anyUID != uid {
+				return 0, true, false
+			}
+			anyUID = uid
+			anyFound = true
 		}
 	}
-	return nil
+	if exactFound {
+		return exactUID, false, true
+	}
+	return anyUID, false, anyFound
 }
 
-func cleanupSniffTProxyRoutes(ctx context.Context) {
+// ---------- 策略路由按地址族三阶段管理与精确所有权清理（NS01 / N03 / NT01） ----------
+
+// 可注入命令执行器，便于单测验证策略路由冲突、部分失败回滚与精确删除。
+var runIPCmdFn = func(ctx context.Context, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, "ip", args...).CombinedOutput()
+}
+
+func ipFamilyFlag(isV6 bool) string {
+	if isV6 {
+		return "-6"
+	}
+	return "-4"
+}
+
+func tproxyLocalPrefix(isV6 bool) string {
+	if isV6 {
+		return "::/0"
+	}
+	return "0.0.0.0/0"
+}
+
+func ensureFamilyTProxyRoute(ctx context.Context, isV6 bool) (tproxyFamilyOwnership, error) {
+	fam := ipFamilyFlag(isV6)
 	markSpec := fmt.Sprintf("0x%08x", snellSniffTProxyMark)
 	tblSpec := strconv.Itoa(snellSniffTProxyTable)
-	for range 4 {
-		if err := exec.CommandContext(ctx, "ip", "-4", "rule", "del", "fwmark", markSpec, "lookup", tblSpec).Run(); err != nil {
-			break
+	prefSpec := strconv.Itoa(snellSniffTProxyPriority)
+	prefix := tproxyLocalPrefix(isV6)
+
+	// 1. 检查规则冲突（NS01）
+	ruleOut, err := runIPCmdFn(ctx, fam, "rule", "show")
+	if err != nil {
+		return tproxyFamilyOwnership{}, fmt.Errorf("ip %s rule show: %w (%s)", fam, err, strings.TrimSpace(string(ruleOut)))
+	}
+	ruleExists, ruleConflict := inspectTProxyRulesOutput(string(ruleOut))
+	if ruleConflict != "" {
+		return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy rule conflict: %s", fam, ruleConflict)
+	}
+
+	// 2. 检查路由表冲突（NS01）
+	routeOut, rErr := runIPCmdFn(ctx, fam, "route", "show", "table", tblSpec)
+	routeExists := false
+	if rErr == nil {
+		var routeConflict string
+		routeExists, routeConflict = inspectTProxyRoutesOutput(string(routeOut), isV6)
+		if routeConflict != "" {
+			return tproxyFamilyOwnership{}, fmt.Errorf("tproxy %s policy route conflict: %s", fam, routeConflict)
 		}
 	}
-	_ = exec.CommandContext(ctx, "ip", "-4", "route", "flush", "table", tblSpec).Run()
-	for range 4 {
-		if err := exec.CommandContext(ctx, "ip", "-6", "rule", "del", "fwmark", markSpec, "lookup", tblSpec).Run(); err != nil {
-			break
+
+	var own tproxyFamilyOwnership
+	addedRule := false
+	if !ruleExists {
+		if out, err := runIPCmdFn(ctx, fam, "rule", "add", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec); err != nil {
+			return tproxyFamilyOwnership{}, fmt.Errorf("ip %s rule add: %w (%s)", fam, err, strings.TrimSpace(string(out)))
+		}
+		addedRule = true
+	}
+	own.RuleOwned = true
+
+	if !routeExists {
+		if out, err := runIPCmdFn(ctx, fam, "route", "add", "local", prefix, "dev", "lo", "table", tblSpec); err != nil {
+			// N03：route 失败时回滚刚刚添加的 rule
+			if addedRule {
+				_, _ = runIPCmdFn(ctx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+			}
+			return tproxyFamilyOwnership{}, fmt.Errorf("ip %s route add: %w (%s)", fam, err, strings.TrimSpace(string(out)))
 		}
 	}
-	_ = exec.CommandContext(ctx, "ip", "-6", "route", "flush", "table", tblSpec).Run()
+	own.RouteOwned = true
+	return own, nil
+}
+
+// cleanupFamilyTProxyRoute 仅删除由本项目拥有的精确规则与精确路由，绝不执行 route flush table（NS01）。
+func cleanupFamilyTProxyRoute(ctx context.Context, isV6 bool, own tproxyFamilyOwnership) {
+	if !own.Any() {
+		return
+	}
+	fam := ipFamilyFlag(isV6)
+	markSpec := fmt.Sprintf("0x%08x", snellSniffTProxyMark)
+	tblSpec := strconv.Itoa(snellSniffTProxyTable)
+	prefSpec := strconv.Itoa(snellSniffTProxyPriority)
+	prefix := tproxyLocalPrefix(isV6)
+
+	if own.RouteOwned {
+		_, _ = runIPCmdFn(ctx, fam, "route", "del", "local", prefix, "dev", "lo", "table", tblSpec)
+	}
+	if own.RuleOwned {
+		_, _ = runIPCmdFn(ctx, fam, "rule", "del", "pref", prefSpec, "fwmark", markSpec, "lookup", tblSpec)
+	}
+}
+
+func cleanupOwnedTProxyRoutes(ctx context.Context, st tproxyRouteState, dataDir string) {
+	if st.V4.Any() {
+		cleanupFamilyTProxyRoute(ctx, false, st.V4)
+	}
+	if st.V6.Any() {
+		cleanupFamilyTProxyRoute(ctx, true, st.V6)
+	}
+	_ = removeTProxyOwnedMarker(dataDir)
+}
+
+// reconcileOrphanedTProxyRoutes 启动/空载对账（NT01）：
+// 仅当持久化所有权标记文件存在（说明上一代实例曾实际创建过策略路由，例如 kill -9 残留）时，
+// 才精确清理本项目的规则与路由；从未启用过识别的节点绝不执行任何 ip 命令。
+func reconcileOrphanedTProxyRoutes(ctx context.Context, dataDir string, log *slog.Logger) {
+	st, ok := loadTProxyOwnedMarker(dataDir)
+	if !ok || !st.Any() {
+		return
+	}
+	if log != nil {
+		log.Info("reconciling orphaned snell tproxy policy routes from previous generation",
+			"v4_owned", st.V4.Any(), "v6_owned", st.V6.Any())
+	}
+	cleanupOwnedTProxyRoutes(ctx, st, dataDir)
 }
 
 func listenUDPTProxy(network, addr string, isV6 bool) (*net.UDPConn, error) {
@@ -413,99 +625,204 @@ func parseUDPOrigDstOOB(oob []byte) (netip.AddrPort, error) {
 	return netip.AddrPort{}, errors.New("missing IP_ORIGDSTADDR control message")
 }
 
+func isTransientUDPErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.EINTR) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func waitGroupWithContext(wg *sync.WaitGroup, ctx context.Context) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+type trackedTCPPair struct {
+	mu       sync.Mutex
+	client   *net.TCPConn
+	upstream *net.TCPConn
+}
+
+func (p *trackedTCPPair) setUpstream(u *net.TCPConn) {
+	p.mu.Lock()
+	p.upstream = u
+	p.mu.Unlock()
+}
+
+func (p *trackedTCPPair) forceClose() {
+	p.mu.Lock()
+	c, u := p.client, p.upstream
+	p.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+	if u != nil {
+		_ = u.Close()
+	}
+}
+
 // snellSniffer 承接 Snell 审计用户的 TCP REDIRECT 与 UDP TPROXY 透明协议嗅探和转发。
 type snellSniffer struct {
-	ctrl   *AuditController
-	log    *slog.Logger
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ctrl       *AuditController
+	log        *slog.Logger
+	dataDir    string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	localAddrs map[netip.Addr]struct{}
 
-	tcpLn     *net.TCPListener
-	tcpPort   int
+	readWG  sync.WaitGroup // TCP accept + UDP read + UDP reap 生产者协程
+	replyWG sync.WaitGroup // UDP 上游回包协程
+	tcpWG   sync.WaitGroup // 活跃透明 TCP 连接协程（N05）
+
+	tcpMu     sync.Mutex
+	activeTCP map[*trackedTCPPair]struct{}
+
+	tcpV4Ln   *net.TCPListener
+	tcpV4Port int
+	tcpV6Ln   *net.TCPListener
+	tcpV6Port int
+
 	udpV4     *net.UDPConn
 	udpV4Port int
 	udpV6     *net.UDPConn
 	udpV6Port int
-	udpRoutes bool
 
-	udpSessions *snellUDPSessionTable
+	routeState       tproxyRouteState
+	udpDegradeReason string
+	udpSessions      *snellUDPSessionTable
+
+	unattrLogMu  sync.Mutex
+	unattrLogAt  time.Time
+	closeOnce    sync.Once
 }
 
-func startSnellSniffer(ctrl *AuditController, enableUDP bool, log *slog.Logger) (*snellSniffer, error) {
+func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, log *slog.Logger) (*snellSniffer, string, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	ln, err := net.ListenTCP("tcp", &net.TCPAddr{Port: 0})
+	// NS03：TCP 透明监听仅绑定回环地址（127.0.0.1 与 ::1），拒绝来自外部网卡的直接连接。
+	ln4, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
-		return nil, fmt.Errorf("snell sniffer tcp listen: %w", err)
+		return nil, "", fmt.Errorf("snell sniffer tcp4 listen: %w", err)
 	}
-	tcpPort := ln.Addr().(*net.TCPAddr).Port
+	tcpV4Port := ln4.Addr().(*net.TCPAddr).Port
+
+	var ln6 *net.TCPListener
+	var tcpV6Port int
+	if l6, err6 := net.ListenTCP("tcp6", &net.TCPAddr{IP: net.IPv6loopback, Port: 0}); err6 == nil {
+		ln6 = l6
+		tcpV6Port = l6.Addr().(*net.TCPAddr).Port
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &snellSniffer{
-		ctrl:    ctrl,
-		log:     log.With("component", "snell-sniff"),
-		ctx:     ctx,
-		cancel:  cancel,
-		tcpLn:   ln,
-		tcpPort: tcpPort,
+		ctrl:       ctrl,
+		log:        log.With("component", "snell-sniff"),
+		dataDir:    dataDir,
+		ctx:        ctx,
+		cancel:     cancel,
+		localAddrs: collectHostLocalAddrs(),
+		activeTCP:  make(map[*trackedTCPPair]struct{}),
+		tcpV4Ln:    ln4,
+		tcpV4Port:  tcpV4Port,
+		tcpV6Ln:    ln6,
+		tcpV6Port:  tcpV6Port,
 	}
 
 	if enableUDP {
-		uv4, err := listenUDPTProxy("udp4", "0.0.0.0:0", false)
-		if err != nil {
-			s.log.Info("snell udp tproxy ipv4 listen failed; continuing with tcp-only", "err", err)
+		var degradeReasons []string
+
+		// N03：IPv4 三阶段独立初始化（监听 -> rule -> route），任一阶段失败回滚该族
+		if uv4, err4 := listenUDPTProxy("udp4", "127.0.0.1:0", false); err4 != nil {
+			degradeReasons = append(degradeReasons, "ipv4 listen: "+err4.Error())
 		} else {
-			s.udpV4 = uv4
-			s.udpV4Port = uv4.LocalAddr().(*net.UDPAddr).Port
-			uv6, err6 := listenUDPTProxy("udp6", "[::]:0", true)
-			if err6 == nil {
-				s.udpV6 = uv6
-				s.udpV6Port = uv6.LocalAddr().(*net.UDPAddr).Port
-			}
 			rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
-			rErr := ensureSniffTProxyRoutes(rCtx, s.udpV6 != nil, s.log)
+			own4, rErr := ensureFamilyTProxyRoute(rCtx, false)
 			rCancel()
 			if rErr != nil {
-				s.log.Info("snell udp tproxy policy route setup failed; continuing with tcp-only", "err", rErr)
-				_ = s.udpV4.Close()
-				s.udpV4 = nil
-				s.udpV4Port = 0
-				if s.udpV6 != nil {
-					_ = s.udpV6.Close()
-					s.udpV6 = nil
-					s.udpV6Port = 0
-				}
+				_ = uv4.Close()
+				degradeReasons = append(degradeReasons, "ipv4 route: "+rErr.Error())
 			} else {
-				s.udpRoutes = true
-				s.udpSessions = newSnellUDPSessionTable(snellSniffUDPMaxSessions, snellSniffUDPIdleTimeout, s.logUDPSessionComplete)
+				s.udpV4 = uv4
+				s.udpV4Port = uv4.LocalAddr().(*net.UDPAddr).Port
+				s.routeState.V4 = own4
+			}
+		}
+
+		// N03：IPv6 三阶段独立初始化（监听 -> rule -> route），任一阶段失败仅回滚 IPv6
+		if uv6, err6 := listenUDPTProxy("udp6", "[::1]:0", true); err6 != nil {
+			degradeReasons = append(degradeReasons, "ipv6 listen: "+err6.Error())
+		} else {
+			rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+			own6, rErr := ensureFamilyTProxyRoute(rCtx, true)
+			rCancel()
+			if rErr != nil {
+				_ = uv6.Close()
+				degradeReasons = append(degradeReasons, "ipv6 route: "+rErr.Error())
+			} else {
+				s.udpV6 = uv6
+				s.udpV6Port = uv6.LocalAddr().(*net.UDPAddr).Port
+				s.routeState.V6 = own6
+			}
+		}
+
+		if s.routeState.Any() {
+			if err := saveTProxyOwnedMarker(dataDir, s.routeState); err != nil {
+				s.log.Warn("save snell tproxy ownership marker failed", "err", err)
+			}
+			maxSess := computeSnellUDPMaxSessions(readMemTotalBytes())
+			s.udpSessions = newSnellUDPSessionTable(maxSess, snellSniffUDPIdleTimeout, s.logUDPSessionComplete)
+		}
+		if len(degradeReasons) > 0 {
+			s.udpDegradeReason = strings.Join(degradeReasons, "; ")
+			if s.udpV4 == nil && s.udpV6 == nil {
+				s.log.Info("snell udp tproxy unavailable; continuing with tcp-only", "reason", s.udpDegradeReason)
+			} else {
+				s.log.Info("snell udp tproxy partial family degradation", "reason", s.udpDegradeReason)
 			}
 		}
 	}
 
-	s.wg.Add(1)
-	go s.acceptTCPLoop()
+	s.readWG.Add(1)
+	go s.acceptTCPLoop(s.tcpV4Ln)
+	if s.tcpV6Ln != nil {
+		s.readWG.Add(1)
+		go s.acceptTCPLoop(s.tcpV6Ln)
+	}
 
 	if s.udpV4 != nil {
-		s.wg.Add(1)
+		s.readWG.Add(1)
 		go s.readUDPLoop(s.udpV4)
 	}
 	if s.udpV6 != nil {
-		s.wg.Add(1)
+		s.readWG.Add(1)
 		go s.readUDPLoop(s.udpV6)
 	}
 	if s.udpSessions != nil {
-		s.wg.Add(1)
+		s.readWG.Add(1)
 		go s.reapUDPLoop()
 	}
 
 	s.log.Info("snell transparent sniffer started",
-		"tcp_port", s.tcpPort,
+		"tcp_v4_port", s.tcpV4Port,
+		"tcp_v6_port", s.tcpV6Port,
 		"udp_v4_port", s.udpV4Port,
 		"udp_v6_port", s.udpV6Port,
 	)
-	return s, nil
+	return s, s.udpDegradeReason, nil
 }
 
 func (s *snellSniffer) Ports() auditNFTSniffConfig {
@@ -513,112 +830,214 @@ func (s *snellSniffer) Ports() auditNFTSniffConfig {
 		return auditNFTSniffConfig{}
 	}
 	return auditNFTSniffConfig{
-		TCPPort:   s.tcpPort,
+		TCPV4Port: s.tcpV4Port,
+		TCPV6Port: s.tcpV6Port,
 		UDPV4Port: s.udpV4Port,
 		UDPV6Port: s.udpV6Port,
 	}
 }
 
-func (s *snellSniffer) Close(ctx context.Context) {
+func (s *snellSniffer) UDPDegradeReason() string {
+	if s == nil {
+		return ""
+	}
+	return s.udpDegradeReason
+}
+
+func (s *snellSniffer) CloseUserSessions(userID int64) int {
+	if s == nil || s.udpSessions == nil {
+		return 0
+	}
+	return s.udpSessions.CloseUserSessions(userID)
+}
+
+// Close 按严格顺序释放嗅探器资源（N01 / N04 / N05 / NS01 / NT05）：
+// 1) UDP 会话表标记关闭、拒绝新 Put；
+// 2) 取消 ctx 并关闭 TCP/UDP 监听器，等待 readWG（受 ctx 约束）；
+// 3) UDP CloseAll（关闭上游/回包套接字并触发访问日志回调），等待 replyWG（受 ctx 约束）；
+// 4) TCP 三阶段关闭：停止接收 -> 有限排空 -> 强制关闭剩余连接并等待；
+// 5) 仅在 cleanupShared==true 且本实例实际拥有路由时，精确删除本项目路由与标记文件（Detach 传 false 保留共享路由）。
+func (s *snellSniffer) Close(ctx context.Context, cleanupShared bool) {
 	if s == nil {
 		return
 	}
-	s.cancel()
-	if s.tcpLn != nil {
-		_ = s.tcpLn.Close()
+	s.closeOnce.Do(func() {
+		if ctx == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+		}
+
+		// 1. 先拒绝新 UDP 会话写入（N04）
+		if s.udpSessions != nil {
+			s.udpSessions.MarkClosed()
+		}
+
+		// 2. 停止接收并关闭所有监听器
+		s.cancel()
+		if s.tcpV4Ln != nil {
+			_ = s.tcpV4Ln.Close()
+		}
+		if s.tcpV6Ln != nil {
+			_ = s.tcpV6Ln.Close()
+		}
+		if s.udpV4 != nil {
+			_ = s.udpV4.Close()
+		}
+		if s.udpV6 != nil {
+			_ = s.udpV6.Close()
+		}
+
+		// 等待收包/accept/reap 生产者退出（可被 ctx 打断，N04）
+		if !waitGroupWithContext(&s.readWG, ctx) {
+			s.log.Warn("snell sniffer close timed out waiting for reader loops")
+		}
+
+		// 3. 关闭全部存量 UDP 会话并写入访问日志（N04 / NT05），再等待回包协程退出
+		if s.udpSessions != nil {
+			s.udpSessions.CloseAll()
+		}
+		if !waitGroupWithContext(&s.replyWG, ctx) {
+			s.log.Warn("snell sniffer close timed out waiting for udp reply loops")
+		}
+
+		// 4. TCP 三阶段关闭：有限排空 -> 强制关闭活跃连接 -> 短等待（N05）
+		drainCtx, drainCancel := context.WithTimeout(ctx, snellSniffTCPShutdownDrainTimeout)
+		drained := waitGroupWithContext(&s.tcpWG, drainCtx)
+		drainCancel()
+		if !drained {
+			s.forceCloseAllTCP()
+			forceCtx, forceCancel := context.WithTimeout(context.Background(), 1*time.Second)
+			_ = waitGroupWithContext(&s.tcpWG, forceCtx)
+			forceCancel()
+		}
+
+		// 5. 仅非 Detach 且确实拥有路由时精确清理（N01 / NS01）
+		if cleanupShared && s.routeState.Any() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			cleanupOwnedTProxyRoutes(rCtx, s.routeState, s.dataDir)
+			rCancel()
+		}
+	})
+}
+
+func (s *snellSniffer) registerTCP(pair *trackedTCPPair) {
+	s.tcpMu.Lock()
+	s.activeTCP[pair] = struct{}{}
+	s.tcpMu.Unlock()
+}
+
+func (s *snellSniffer) unregisterTCP(pair *trackedTCPPair) {
+	s.tcpMu.Lock()
+	delete(s.activeTCP, pair)
+	s.tcpMu.Unlock()
+}
+
+func (s *snellSniffer) forceCloseAllTCP() {
+	s.tcpMu.Lock()
+	pairs := make([]*trackedTCPPair, 0, len(s.activeTCP))
+	for p := range s.activeTCP {
+		pairs = append(pairs, p)
 	}
-	if s.udpV4 != nil {
-		_ = s.udpV4.Close()
-	}
-	if s.udpV6 != nil {
-		_ = s.udpV6.Close()
-	}
-	if s.udpSessions != nil {
-		s.udpSessions.CloseAll()
-	}
-	s.wg.Wait()
-	if s.udpRoutes {
-		cleanupSniffTProxyRoutes(ctx)
+	s.tcpMu.Unlock()
+	for _, p := range pairs {
+		p.forceClose()
 	}
 }
 
-func (s *snellSniffer) acceptTCPLoop() {
-	defer s.wg.Done()
+func (s *snellSniffer) acceptTCPLoop(ln *net.TCPListener) {
+	defer s.readWG.Done()
 	for {
-		conn, err := s.tcpLn.AcceptTCP()
+		conn, err := ln.AcceptTCP()
 		if err != nil {
 			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			continue
 		}
+		s.tcpWG.Add(1)
 		go s.handleTCPConn(conn)
 	}
 }
 
 func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
-	defer conn.Close()
+	defer s.tcpWG.Done()
+	pair := &trackedTCPPair{client: conn}
+	s.registerTCP(pair)
+	defer func() {
+		s.unregisterTCP(pair)
+		_ = conn.Close()
+	}()
+
 	startTime := time.Now()
+
+	// NS03：验证来源地址为本机地址
+	var srcAddr netip.AddrPort
+	if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok && ra != nil {
+		if ip, ok := netip.AddrFromSlice(ra.IP); ok {
+			srcAddr = netip.AddrPortFrom(ip.Unmap(), uint16(ra.Port))
+		}
+	}
+	if !srcAddr.IsValid() || !isLocalOriginAddr(srcAddr.Addr(), s.localAddrs) {
+		s.log.Warn("snell sniff tcp rejected non-local origin", "remote", conn.RemoteAddr())
+		return
+	}
 
 	origDst, err := getOriginalDst(conn)
 	if err != nil {
 		s.log.Debug("snell sniff tcp getOriginalDst failed", "err", err)
 		return
 	}
-	if isSnellAntiLoopDest(origDst, uint16(s.tcpPort), uint16(s.udpV4Port)) {
+	if isSnellAntiLoopDest(origDst, s.localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
 		s.log.Debug("snell sniff tcp anti-loop dropped", "dst", origDst.String())
 		return
 	}
 
-	var srcPort uint16
-	if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok && ra != nil {
-		srcPort = uint16(ra.Port)
-	}
-	binding, ok := s.resolveBinding("tcp", srcPort)
-	if !ok {
-		s.log.Debug("snell sniff tcp unable to map socket to audit user", "src_port", srcPort, "dst", origDst.String())
-		return
-	}
-
-	cachedDomain := s.ctrl.dnsCache.Lookup(binding.Slot.Slot, origDst.Addr().Unmap().String())
-	ar := s.ctrl.accessRules.Load()
+	// NS02：严格按唯一可验证的 UID 归属，不猜给唯一在线用户；无法确认时安全放行且不记归属。
+	binding, attributed := s.resolveBinding("tcp", srcAddr, origDst)
 
 	var prefix []byte
-	var sniffedProto, sniffedDomain string
-	if !isSnellServerFirstPort(origDst.Port()) {
-		var perr error
-		prefix, sniffedProto, sniffedDomain, perr = router.PeekAndSniffTCPWithErr(conn, snellSniffTCPTimeout)
-		if perr != nil {
+	var dec snellSniffDecision
+	if attributed {
+		cachedDomain := s.ctrl.dnsCache.Lookup(binding.Slot.Slot, origDst.Addr().Unmap().String())
+		ar := s.ctrl.accessRules.Load()
+
+		var sniffedProto, sniffedDomain string
+		if !isSnellServerFirstPort(origDst.Port()) {
+			var perr error
+			prefix, sniffedProto, sniffedDomain, perr = router.PeekAndSniffTCPWithErr(conn, snellSniffTCPTimeout)
+			if perr != nil {
+				return
+			}
+		}
+
+		dec = evalSnellSniffRules(ar, binding.UserID, origDst, cachedDomain, sniffedProto, sniffedDomain)
+		if dec.Hit {
+			s.ctrl.emitHit(wire.AccessRuleHit{
+				RuleID:      dec.Rule.ID,
+				RuleName:    dec.Rule.Name,
+				UserID:      binding.UserID,
+				Inbound:     binding.Tag,
+				Destination: dec.DestText,
+				DestIP:      dec.DestIP,
+				Action:      dec.Rule.Action,
+				Time:        startTime.Unix(),
+			})
+		}
+		if dec.Blocked {
+			s.logAccessRecord(accesslog.Record{
+				Time:        startTime.Format(time.RFC3339),
+				Inbound:     binding.Tag,
+				UserID:      binding.UserID,
+				Destination: dec.DestText,
+				DestIP:      dec.DestIP,
+				Network:     "tcp",
+				RuleID:      dec.Rule.ID,
+				Action:      wire.AccessRuleActionBlock,
+				Protocol:    dec.Protocol,
+			})
 			return
 		}
-	}
-
-	dec := evalSnellSniffRules(ar, binding.UserID, origDst, cachedDomain, sniffedProto, sniffedDomain)
-	if dec.Hit {
-		s.ctrl.emitHit(wire.AccessRuleHit{
-			RuleID:      dec.Rule.ID,
-			RuleName:    dec.Rule.Name,
-			UserID:      binding.UserID,
-			Inbound:     binding.Tag,
-			Destination: dec.DestText,
-			DestIP:      dec.DestIP,
-			Action:      dec.Rule.Action,
-			Time:        startTime.Unix(),
-		})
-	}
-	if dec.Blocked {
-		s.logAccessRecord(accesslog.Record{
-			Time:        startTime.Format(time.RFC3339),
-			Inbound:     binding.Tag,
-			UserID:      binding.UserID,
-			Destination: dec.DestText,
-			DestIP:      dec.DestIP,
-			Network:     "tcp",
-			RuleID:      dec.Rule.ID,
-			Action:      wire.AccessRuleActionBlock,
-			Protocol:    dec.Protocol,
-		})
-		return
 	}
 
 	dialer := net.Dialer{
@@ -634,6 +1053,7 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 		_ = rawUp.Close()
 		return
 	}
+	pair.setUpstream(upConn)
 	defer upConn.Close()
 
 	var upBytes, downBytes int64
@@ -645,7 +1065,8 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 		}
 	}
 
-	// 直接对原始 *net.TCPConn 双向 io.Copy，保留 Linux splice(2) 零拷贝路径。
+	// 直接对原始 *net.TCPConn 双向 io.Copy，保留 Linux splice(2) 零拷贝路径；
+	// 任一方向半关闭后对另一方向设置有限排空超时，避免半关闭连接永久挂起（N05）。
 	var relayWG sync.WaitGroup
 	relayWG.Add(1)
 	go func() {
@@ -653,12 +1074,17 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 		n, _ := io.Copy(conn, upConn)
 		downBytes = n
 		_ = conn.CloseWrite()
+		_ = conn.SetReadDeadline(time.Now().Add(snellSniffTCPHalfCloseDrainTimeout))
 	}()
 	nUp, _ := io.Copy(upConn, conn)
 	upBytes += nUp
 	_ = upConn.CloseWrite()
+	_ = upConn.SetReadDeadline(time.Now().Add(snellSniffTCPHalfCloseDrainTimeout))
 	relayWG.Wait()
 
+	if !attributed {
+		return
+	}
 	var ruleID int64
 	var ruleAction string
 	if dec.Hit {
@@ -682,7 +1108,7 @@ func (s *snellSniffer) handleTCPConn(conn *net.TCPConn) {
 }
 
 func (s *snellSniffer) readUDPLoop(conn *net.UDPConn) {
-	defer s.wg.Done()
+	defer s.readWG.Done()
 	buf := make([]byte, 65536)
 	oob := make([]byte, 256)
 	for {
@@ -696,11 +1122,15 @@ func (s *snellSniffer) readUDPLoop(conn *net.UDPConn) {
 		if n <= 0 {
 			continue
 		}
+		// NS03：仅接受来自本机地址的 TPROXY 重定向报文
+		if !isLocalOriginAddr(srcAddr.Addr(), s.localAddrs) {
+			continue
+		}
 		origDst, err := parseUDPOrigDstOOB(oob[:oobn])
 		if err != nil {
 			continue
 		}
-		if isSnellAntiLoopDest(origDst, uint16(s.tcpPort), uint16(s.udpV4Port)) {
+		if isSnellAntiLoopDest(origDst, s.localAddrs, uint16(s.tcpV4Port), uint16(s.tcpV6Port), uint16(s.udpV4Port), uint16(s.udpV6Port)) {
 			continue
 		}
 		s.handleUDPPacket(srcAddr, origDst, buf[:n])
@@ -710,60 +1140,116 @@ func (s *snellSniffer) readUDPLoop(conn *net.UDPConn) {
 func (s *snellSniffer) handleUDPPacket(srcAddr, origDst netip.AddrPort, payload []byte) {
 	now := time.Now()
 	key := snellUDPKey{Src: srcAddr, Dst: origDst}
+	curPolicyGen := s.ctrl.policyGen.Load()
 
 	if sess, ok := s.udpSessions.Get(key, now); ok {
 		if sess.blocked {
 			return
 		}
+		// NS04：规则更新后，存量会话下一个包重新评估
+		if sess.attributed && sess.policyGen.Load() != curPolicyGen {
+			cachedDomain := s.ctrl.dnsCache.Lookup(sess.binding.Slot.Slot, origDst.Addr().Unmap().String())
+			ar := s.ctrl.accessRules.Load()
+			proto, domain := router.SniffUDPPayload(payload)
+			if proto == "" {
+				proto = sess.proto
+			}
+			dec := evalSnellSniffRules(ar, sess.binding.UserID, origDst, cachedDomain, proto, domain)
+			if dec.Blocked {
+				s.udpSessions.DeleteIf(key, sess)
+				blockedSess := &snellUDPSession{
+					key:        key,
+					blocked:    true,
+					blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
+				}
+				_, _ = s.udpSessions.Put(key, blockedSess, now)
+				s.ctrl.emitHit(wire.AccessRuleHit{
+					RuleID:      dec.Rule.ID,
+					RuleName:    dec.Rule.Name,
+					UserID:      sess.binding.UserID,
+					Inbound:     sess.binding.Tag,
+					Destination: dec.DestText,
+					DestIP:      dec.DestIP,
+					Action:      dec.Rule.Action,
+					Time:        now.Unix(),
+				})
+				s.logAccessRecord(accesslog.Record{
+					Time:        now.Format(time.RFC3339),
+					Inbound:     sess.binding.Tag,
+					UserID:      sess.binding.UserID,
+					Destination: dec.DestText,
+					DestIP:      dec.DestIP,
+					Network:     "udp",
+					RuleID:      dec.Rule.ID,
+					Action:      wire.AccessRuleActionBlock,
+					Protocol:    dec.Protocol,
+				})
+				return
+			}
+			sess.policyGen.Store(curPolicyGen)
+			if dec.Hit {
+				sess.ruleID.Store(dec.Rule.ID)
+				sess.ruleAction.Store(dec.Rule.Action)
+			}
+		}
 		if sess.upstream != nil {
-			if n, err := sess.upstream.Write(payload); err == nil && n > 0 {
+			n, err := sess.upstream.Write(payload)
+			if err != nil {
+				// N06：上游写入出现终止性错误时条件删除失效会话，下个包可立即重建
+				if !isTransientUDPErr(err) {
+					s.udpSessions.DeleteIf(key, sess)
+				}
+				return
+			}
+			if n > 0 {
 				sess.upBytes.Add(uint64(n))
 			}
 		}
 		return
 	}
 
-	binding, ok := s.resolveBinding("udp", srcAddr.Port())
-	if !ok {
-		return
-	}
+	// NS02：唯一可验证的用户归属；无法确认时安全放行但不记归属
+	binding, attributed := s.resolveBinding("udp", srcAddr, origDst)
 
-	cachedDomain := s.ctrl.dnsCache.Lookup(binding.Slot.Slot, origDst.Addr().Unmap().String())
-	ar := s.ctrl.accessRules.Load()
-	proto, domain := router.SniffUDPPayload(payload)
-	dec := evalSnellSniffRules(ar, binding.UserID, origDst, cachedDomain, proto, domain)
+	var dec snellSniffDecision
+	if attributed {
+		cachedDomain := s.ctrl.dnsCache.Lookup(binding.Slot.Slot, origDst.Addr().Unmap().String())
+		ar := s.ctrl.accessRules.Load()
+		proto, domain := router.SniffUDPPayload(payload)
+		dec = evalSnellSniffRules(ar, binding.UserID, origDst, cachedDomain, proto, domain)
 
-	if dec.Hit {
-		s.ctrl.emitHit(wire.AccessRuleHit{
-			RuleID:      dec.Rule.ID,
-			RuleName:    dec.Rule.Name,
-			UserID:      binding.UserID,
-			Inbound:     binding.Tag,
-			Destination: dec.DestText,
-			DestIP:      dec.DestIP,
-			Action:      dec.Rule.Action,
-			Time:        now.Unix(),
-		})
-	}
-	if dec.Blocked {
-		blockedSess := &snellUDPSession{
-			key:        key,
-			blocked:    true,
-			blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
+		if dec.Hit {
+			s.ctrl.emitHit(wire.AccessRuleHit{
+				RuleID:      dec.Rule.ID,
+				RuleName:    dec.Rule.Name,
+				UserID:      binding.UserID,
+				Inbound:     binding.Tag,
+				Destination: dec.DestText,
+				DestIP:      dec.DestIP,
+				Action:      dec.Rule.Action,
+				Time:        now.Unix(),
+			})
 		}
-		s.udpSessions.Put(key, blockedSess, now)
-		s.logAccessRecord(accesslog.Record{
-			Time:        now.Format(time.RFC3339),
-			Inbound:     binding.Tag,
-			UserID:      binding.UserID,
-			Destination: dec.DestText,
-			DestIP:      dec.DestIP,
-			Network:     "udp",
-			RuleID:      dec.Rule.ID,
-			Action:      wire.AccessRuleActionBlock,
-			Protocol:    dec.Protocol,
-		})
-		return
+		if dec.Blocked {
+			blockedSess := &snellUDPSession{
+				key:        key,
+				blocked:    true,
+				blockUntil: now.Add(snellSniffUDPBlockedTTL).UnixNano(),
+			}
+			_, _ = s.udpSessions.Put(key, blockedSess, now)
+			s.logAccessRecord(accesslog.Record{
+				Time:        now.Format(time.RFC3339),
+				Inbound:     binding.Tag,
+				UserID:      binding.UserID,
+				Destination: dec.DestText,
+				DestIP:      dec.DestIP,
+				Network:     "udp",
+				RuleID:      dec.Rule.ID,
+				Action:      wire.AccessRuleActionBlock,
+				Protocol:    dec.Protocol,
+			})
+			return
+		}
 	}
 
 	upstream, err := dialUpstreamUDPWithMark(origDst)
@@ -776,52 +1262,65 @@ func (s *snellSniffer) handleUDPPacket(srcAddr, origDst netip.AddrPort, payload 
 		return
 	}
 
-	var ruleID int64
-	var ruleAction string
-	if dec.Hit {
-		ruleID = dec.Rule.ID
-		ruleAction = dec.Rule.Action
-	}
 	sess := &snellUDPSession{
 		key:        key,
 		startTime:  now,
 		binding:    binding,
+		bindingGen: binding.Gen,
+		attributed: attributed,
 		destText:   dec.DestText,
 		destIP:     dec.DestIP,
 		proto:      dec.Protocol,
-		ruleID:     ruleID,
-		ruleAction: ruleAction,
 		upstream:   upstream,
 		replyConn:  replyConn,
+	}
+	sess.policyGen.Store(curPolicyGen)
+	if dec.Hit {
+		sess.ruleID.Store(dec.Rule.ID)
+		sess.ruleAction.Store(dec.Rule.Action)
 	}
 	actual, inserted := s.udpSessions.Put(key, sess, now)
 	if !inserted {
 		sess.Close()
-		if actual.blocked {
+		if actual == nil || actual.blocked {
 			return
 		}
 		if actual.upstream != nil {
-			if n, err := actual.upstream.Write(payload); err == nil && n > 0 {
+			if n, werr := actual.upstream.Write(payload); werr == nil && n > 0 {
 				actual.upBytes.Add(uint64(n))
+			} else if werr != nil && !isTransientUDPErr(werr) {
+				s.udpSessions.DeleteIf(key, actual)
 			}
 		}
 		return
 	}
 
-	if n, err := upstream.Write(payload); err == nil && n > 0 {
+	if n, werr := upstream.Write(payload); werr == nil && n > 0 {
 		sess.upBytes.Add(uint64(n))
+	} else if werr != nil && !isTransientUDPErr(werr) {
+		s.udpSessions.DeleteIf(key, sess)
+		return
 	}
 
-	s.wg.Add(1)
+	s.replyWG.Add(1)
 	go s.pumpUDPReply(sess)
 }
 
 func (s *snellSniffer) pumpUDPReply(sess *snellUDPSession) {
-	defer s.wg.Done()
-	buf := make([]byte, 65536)
+	defer s.replyWG.Done()
+	// N07：池化 8 KiB 回包缓冲区，减少低内存节点常驻内存与 GC 压力
+	bufPtr := snellUDPReplyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer snellUDPReplyBufPool.Put(bufPtr)
+
 	for {
 		n, err := sess.upstream.Read(buf)
 		if err != nil {
+			if isTransientUDPErr(err) && s.ctx.Err() == nil {
+				continue
+			}
+			// N06：终止性读取错误时按会话实例条件删除，避免后续包继续命中无回包协程的僵尸会话
+			s.udpSessions.DeleteIf(sess.key, sess)
 			return
 		}
 		if n <= 0 {
@@ -829,12 +1328,17 @@ func (s *snellSniffer) pumpUDPReply(sess *snellUDPSession) {
 		}
 		sess.touch(time.Now())
 		sess.downBytes.Add(uint64(n))
-		_, _ = sess.replyConn.WriteToUDPAddrPort(buf[:n], sess.key.Src)
+		if _, werr := sess.replyConn.WriteToUDPAddrPort(buf[:n], sess.key.Src); werr != nil {
+			if !isTransientUDPErr(werr) {
+				s.udpSessions.DeleteIf(sess.key, sess)
+				return
+			}
+		}
 	}
 }
 
 func (s *snellSniffer) reapUDPLoop() {
-	defer s.wg.Done()
+	defer s.readWG.Done()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -848,9 +1352,10 @@ func (s *snellSniffer) reapUDPLoop() {
 }
 
 func (s *snellSniffer) logUDPSessionComplete(sess *snellUDPSession) {
-	if sess == nil || sess.blocked {
+	if sess == nil || sess.blocked || !sess.attributed {
 		return
 	}
+	ruleAction, _ := sess.ruleAction.Load().(string)
 	s.logAccessRecord(accesslog.Record{
 		Time:        sess.startTime.Format(time.RFC3339),
 		Inbound:     sess.binding.Tag,
@@ -861,20 +1366,37 @@ func (s *snellSniffer) logUDPSessionComplete(sess *snellUDPSession) {
 		Up:          sess.upBytes.Load(),
 		Down:        sess.downBytes.Load(),
 		DurationMs:  time.Since(sess.startTime).Milliseconds(),
-		RuleID:      sess.ruleID,
-		Action:      sess.ruleAction,
+		RuleID:      sess.ruleID.Load(),
+		Action:      ruleAction,
 		Protocol:    sess.proto,
 	})
 }
 
-func (s *snellSniffer) resolveBinding(network string, srcPort uint16) (auditUserBinding, bool) {
-	if uid, ok := lookupLocalSocketUID(network, srcPort); ok {
+// resolveBinding 仅返回唯一、可验证的用户归属（NS02）。无法确认或存在歧义时返回 false 并限频计数。
+func (s *snellSniffer) resolveBinding(network string, srcAddr, origDst netip.AddrPort) (auditUserBinding, bool) {
+	uid, ambiguous, ok := lookupLocalSocketUID(network, srcAddr, origDst)
+	if ok {
 		if b, found := s.ctrl.bindingByUID(uid); found {
 			return b, true
 		}
 	}
-	// 兜底：若并发短连接在 /proc 扫描前已进入 TIME_WAIT/关闭，且当前仅有一名启用协议嗅探的用户，则安全归属该用户
-	return s.ctrl.singleSniffBinding()
+	cnt := s.ctrl.unattributedCount.Add(1)
+	s.unattrLogMu.Lock()
+	shouldLog := time.Since(s.unattrLogAt) >= 10*time.Second
+	if shouldLog {
+		s.unattrLogAt = time.Now()
+	}
+	s.unattrLogMu.Unlock()
+	if shouldLog {
+		s.log.Warn("snell sniff connection attribution unresolved; passing through without user attribution",
+			"network", network,
+			"src", srcAddr.String(),
+			"dst", origDst.String(),
+			"ambiguous", ambiguous,
+			"unattributed_total", cnt,
+		)
+	}
+	return auditUserBinding{}, false
 }
 
 func (s *snellSniffer) logAccessRecord(rec accesslog.Record) {

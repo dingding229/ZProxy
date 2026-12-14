@@ -919,6 +919,7 @@ func (c *Client) startHeartbeatWorker(
 				if om := c.mgr.Outbounds(); om != nil {
 					hb.Outbounds = om.HealthSnapshot(sessCtx)
 				}
+				hb.SnellSniffStatus = c.mgr.SnellSniffStatus()
 			}
 			return writeMsg(sessCtx, wire.TypeHeartbeat, "", hb)
 		}

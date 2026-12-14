@@ -180,16 +180,35 @@ export function NodeOverviewTab({
                   const caps = node.capabilities ?? []
                   const hasSnell = caps.includes('snell.v1')
                   if (!hasSnell || !node.online) return null
-                  const hasTCP = caps.includes('snell.sniff.v1')
-                  const hasUDP = caps.includes('snell.sniff_udp.v1')
-                  const label = hasTCP && hasUDP
+                  const st = node.status?.snell_sniff_status
+                  const hasTCP = st ? st.supported_tcp : caps.includes('snell.sniff.v1')
+                  const hasUDP = st ? st.supported_udp : caps.includes('snell.sniff_udp.v1')
+                  const supportedLabel = hasTCP && hasUDP
                     ? 'TCP + UDP'
                     : hasTCP
                       ? '仅 TCP（UDP TPROXY 不可用）'
                       : '未支持（需 Agent 1.0.2+）'
+                  let runtimeLabel = ''
+                  if (st && hasTCP) {
+                    if (st.active_tcp && st.active_udp) {
+                      runtimeLabel = '运行中（TCP + UDP）'
+                    } else if (st.active_tcp) {
+                      runtimeLabel = hasUDP ? '运行中（仅 TCP，UDP 已降级）' : '运行中（仅 TCP）'
+                    } else {
+                      runtimeLabel = '待命中（无生效协议规则）'
+                    }
+                  }
                   return (
-                    <div className="mt-1 text-[11px] text-muted-foreground">
-                      Snell 协议识别：{label}
+                    <div className="mt-1 flex flex-col gap-0.5 text-[11px] text-muted-foreground">
+                      <div>
+                        Snell 协议识别：{supportedLabel}
+                        {runtimeLabel ? ` · ${runtimeLabel}` : ''}
+                      </div>
+                      {st?.last_error ? (
+                        <div className="text-warning truncate" title={st.last_error}>
+                          最近异常：{st.last_error}
+                        </div>
+                      ) : null}
                     </div>
                   )
                 })()}

@@ -90,7 +90,6 @@ export function SettingsBasicFormCard({
       sub_leak_country_threshold: 3,
       online_ip_window_sec: 300,
       access_control_remote_dns_compat: false,
-      snell_sniff_enabled: true,
     },
   })
 
@@ -117,7 +116,6 @@ export function SettingsBasicFormCard({
       sub_leak_country_threshold: d.sub_leak_country_threshold ?? 3,
       online_ip_window_sec: d.online_ip_window_sec ?? 300,
       access_control_remote_dns_compat: d.access_control_mode === 'remote_dns_compat',
-      snell_sniff_enabled: d.snell_sniff_enabled ?? true,
     }
   }
 
@@ -139,7 +137,6 @@ export function SettingsBasicFormCard({
   const timezoneVal = settingsForm.watch('timezone')
   const subShowPlanInfoVal = settingsForm.watch('sub_show_plan_info')
   const remoteDNSCompatVal = settingsForm.watch('access_control_remote_dns_compat')
-  const snellSniffVal = settingsForm.watch('snell_sniff_enabled')
   const timezoneOptions = useMemo(() => {
     const list = new Set(COMMON_TIMEZONES)
     if (timezoneVal) list.add(timezoneVal)
@@ -182,7 +179,6 @@ export function SettingsBasicFormCard({
               access_control_mode: values.access_control_remote_dns_compat
                 ? ('remote_dns_compat' as const)
                 : ('strict' as const),
-              snell_sniff_enabled: values.snell_sniff_enabled,
             }
 
     try {
@@ -269,25 +265,6 @@ export function SettingsBasicFormCard({
                 <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3 py-2.5 text-[12px] text-warning">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <span>部分设置变更需要重启主控后生效。</span>
-                  <div className="flex items-start justify-between gap-4 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="s-snell-sniff-enabled" className="text-[13px] font-medium">
-                        Snell 流量协议识别
-                      </Label>
-                      <p className="text-[12px] text-muted-foreground">
-                        开启后，对命中协议类访问规则（如 BitTorrent）的 Snell 审计用户透明重定向至 Agent 识别首包，会增加一层本机用户态转发（需 Agent 1.0.2+）
-                      </p>
-                    </div>
-                    <Switch
-                      id="s-snell-sniff-enabled"
-                      checked={Boolean(snellSniffVal)}
-                      onChange={(next) =>
-                        settingsForm.setValue('snell_sniff_enabled', next, {
-                          shouldDirty: true,
-                        })
-                      }
-                    />
-                  </div>
                 </div>
               )}
 
@@ -633,25 +610,6 @@ export function SettingsBasicFormCard({
                         </div>
                       </div>
                     )}
-                  <div className="flex items-start justify-between gap-4 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-3">
-                    <div className="flex flex-col gap-1">
-                      <Label htmlFor="s-snell-sniff-enabled" className="text-[13px] font-medium">
-                        Snell 流量协议识别
-                      </Label>
-                      <p className="text-[12px] text-muted-foreground">
-                        开启后，对命中协议类访问规则（如 BitTorrent）的 Snell 审计用户透明重定向至 Agent 识别首包，会增加一层本机用户态转发（需 Agent 1.0.2+）
-                      </p>
-                    </div>
-                    <Switch
-                      id="s-snell-sniff-enabled"
-                      checked={Boolean(snellSniffVal)}
-                      onChange={(next) =>
-                        settingsForm.setValue('snell_sniff_enabled', next, {
-                          shouldDirty: true,
-                        })
-                      }
-                    />
-                  </div>
                 </div>
               )}
 
