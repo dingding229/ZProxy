@@ -111,6 +111,7 @@ export const settingsFormSchema = z.object({
     .min(60, '最少 60 秒')
     .max(3600, '最多 3600 秒'),
   access_control_remote_dns_compat: z.boolean(),
+  snell_sniff_enabled: z.boolean(),
 })
 
 export type SettingsFormValues = z.infer<typeof settingsFormSchema>
@@ -141,6 +142,7 @@ export const settingsRetentionSchema = settingsFormSchema.pick({
   config_history_max_days: true,
   online_ip_window_sec: true,
   access_control_remote_dns_compat: true,
+  snell_sniff_enabled: true,
 })
 
 export const passwordSchema = z

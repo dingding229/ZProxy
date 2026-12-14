@@ -12,7 +12,9 @@ type auditNFTRule struct {
 	BlockCIDRsV4 []string
 	BlockCIDRsV6 []string
 	BlockPorts   []string
+	SniffTCP     bool
+	SniffUDP     bool
 }
 
-func syncAuditNFT(_ context.Context, _ []auditNFTRule) error { return nil }
-func cleanupAuditNFT(_ context.Context) error                { return nil }
+func syncAuditNFT(_ context.Context, _ []auditNFTRule, _ auditNFTSniffConfig) error { return nil }
+func cleanupAuditNFT(_ context.Context) error                                      { return nil }

@@ -196,7 +196,7 @@ func TestFinal_A08_AuditNFTAllowsLocalDNSBeforeDrop(t *testing.T) {
 			BlockCIDRsV4: []string{"127.0.0.0/8"},
 			BlockPorts:   []string{"53", "53002"},
 		},
-	})
+	}, auditNFTSniffConfig{})
 
 	// 用户 1：放行 127.18.0.1:53 必须出现在 drop 之前
 	allow1 := "meta skuid 3000000001 ip daddr 127.18.0.1 udp dport 53 accept"

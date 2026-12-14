@@ -95,6 +95,7 @@ type Router interface {
 - 官方 `snell-server` v5/v6 已通过构建标签 `snell_bundled` 直接内置于 Agent 发布二进制；启动时若未显式配置可执行路径，自动原子释放至 `/usr/local/lib/zproxy-agent/snell/<sha256>/` 并上报 `snell.v1` 能力，开箱可用。
 - 每个 (Snell 入站, 用户) 分配一个端口，启动一个 `snell-server` 进程，Agent 负责拉起、守护和重启。
 - 流量用 nftables 按端口计数（`table inet zproxy`），Agent 定时读取增量。
+- **Snell 透明协议识别（需 Agent 1.0.2+）**：当全局开关「Snell 流量协议识别」（`snell_sniff_enabled`，默认开启）打开、Snell 入站启用访问日志且该用户存在 `protocol` 类访问规则（如默认 `protocol=bittorrent`）时，Agent 在 `table inet zproxy_audit` 中对对应 `meta skuid` 原子下发 TCP `REDIRECT`（豁免本机/回环/DNS 与 Agent 出站 bypass mark `0x5a500001`，通过 `SO_ORIGINAL_DST` / `IP6T_SO_ORIGINAL_DST` 还原原目标，`PeekAndSniffTCP` 识别首包并跳过 server-first 端口，放行后保留 Linux `splice` 零拷贝转发）与 UDP `TPROXY`（`fwmark 0x5a500002` + 路由表 `158` + `IP_TRANSPARENT` 透明回包，支持 uTP/DHT 识别与空闲会话回收）。内核不支持 UDP TPROXY 时自动仅做 TCP 并记 Info 日志，通过能力 `snell.sniff.v1` / `snell.sniff_udp.v1` 上报主控。
 
 ## 4. 主控 ↔ Agent 通信
 

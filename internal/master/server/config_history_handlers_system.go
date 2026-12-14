@@ -330,6 +330,11 @@ func (s *Server) restoreSettingFromHistory(ctx context.Context, _ string, snapsh
 			}
 			updates[k] = mode
 			accessControlModeChanged = true
+		case store.SettingSnellSniffEnabled:
+			t := strings.TrimSpace(v)
+			enabled := !strings.EqualFold(t, "false") && t != "0"
+			updates[k] = strconv.FormatBool(enabled)
+			accessControlModeChanged = true
 		case store.SettingPortalPath:
 			validPP, verr := ValidatePortalPath(v)
 			if verr != nil {

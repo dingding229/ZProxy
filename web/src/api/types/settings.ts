@@ -106,6 +106,7 @@ export const settingsSchema = z.object({
     .array(z.string())
     .nullish()
     .transform((v) => v ?? []),
+  snell_sniff_enabled: z.boolean().optional().default(true),
   ipgeo_auto_update: z.boolean().optional(),
   agent_release_proxy: z.string().optional(),
   master_update_check_enabled: z.boolean().optional().default(true),
@@ -142,6 +143,7 @@ export interface UpdateSettingsRequest {
   sub_leak_country_threshold?: number
   online_ip_window_sec?: number
   access_control_mode?: 'strict' | 'remote_dns_compat'
+  snell_sniff_enabled?: boolean
   ipgeo_auto_update?: boolean
   agent_release_proxy?: string
   master_update_check_enabled?: boolean

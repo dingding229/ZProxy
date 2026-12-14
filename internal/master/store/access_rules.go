@@ -316,6 +316,23 @@ func (s *Store) LoadAccessControlMode(ctx context.Context) string {
 	return wire.AccessControlModeStrict
 }
 
+// SettingSnellSniffEnabled 控制是否启用 Snell 流量协议识别（默认开启，SNELLSNIFF）。
+const SettingSnellSniffEnabled = "snell_sniff_enabled"
+
+// LoadSnellSniffEnabled 读取 Snell 流量协议识别全局开关（默认 true）。
+func (s *Store) LoadSnellSniffEnabled(ctx context.Context) bool {
+	v, err := s.GetSetting(ctx, SettingSnellSniffEnabled)
+	if err != nil {
+		slog.Warn("store: load snell_sniff_enabled failed, falling back to true", "err", err)
+		return true
+	}
+	t := strings.TrimSpace(v)
+	if strings.EqualFold(t, "false") || t == "0" {
+		return false
+	}
+	return true
+}
+
 // BuildAccessRulesApply 构建下发给 Agent 的全量访问控制规则快照（将 plan 作用域展开为当前活跃用户 ID 列表）。
 func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesApply, error) {
 	all, err := s.ListAccessRules(ctx)
@@ -385,9 +402,11 @@ func (s *Store) BuildAccessRulesApply(ctx context.Context) (wire.AccessRulesAppl
 	if strings.EqualFold(strings.TrimSpace(rawMode), wire.AccessControlModeRemoteDNSCompat) {
 		mode = wire.AccessControlModeRemoteDNSCompat
 	}
+	snellSniff := s.LoadSnellSniffEnabled(ctx)
 	return wire.AccessRulesApply{
 		Revision:          maxRev,
 		Rules:             specs,
 		AccessControlMode: mode,
+		SnellSniffEnabled: &snellSniff,
 	}, nil
 }

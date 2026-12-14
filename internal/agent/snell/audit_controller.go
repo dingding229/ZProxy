@@ -33,6 +33,10 @@ type AuditController struct {
 	bindings    map[uint32]auditUserBinding // slot -> binding
 	dnsProxies  map[uint32]*UserDNSProxy    // slot -> proxy
 	ctMon       *conntrackMonitor
+	sniffer     *snellSniffer
+	sniffCapOK  bool
+	sniffUDPOK  bool
+	sniffProbed bool
 	warnings    []string
 	closed      bool
 	rawRules    wire.AccessRulesApply
@@ -106,10 +110,15 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		c.bindings = make(map[uint32]auditUserBinding)
 		oldCTMon := c.ctMon
 		c.ctMon = nil
+		oldSniffer := c.sniffer
+		c.sniffer = nil
 		c.warnings = nil
 		c.mu.Unlock()
 		for _, p := range removedProxies {
 			p.Close()
+		}
+		if oldSniffer != nil {
+			oldSniffer.Close(ctx)
 		}
 		if oldCTMon != nil {
 			oldCTMon.Close()
@@ -140,7 +149,12 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	}
 	c.bindings = want
 
-	// 4. 构造 nft 规则快照，先释放 c.mu 再执行外部 nft 事务
+	// 4. 按需启停透明协议嗅探器（仅当存在至少一位需要协议嗅探的审计用户时启动）
+	var stopSniffer *snellSniffer
+	sniffPorts, stopSniffer, sniffWarn := c.reconcileSnifferLocked()
+	if sniffWarn != "" {
+		warns = append(warns, sniffWarn)
+	}
 	nftRules := c.buildAuditNFTRulesLocked()
 
 	// 5. 确保 conntrack 监听已启动
@@ -159,8 +173,11 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 	for _, p := range removedProxies {
 		p.Close()
 	}
+	if stopSniffer != nil {
+		stopSniffer.Close(ctx)
+	}
 
-	if nftErr := syncAuditNFT(ctx, nftRules); nftErr != nil {
+	if nftErr := syncAuditNFT(ctx, nftRules, sniffPorts); nftErr != nil {
 		msg := "snell audit nft sync failed: " + nftErr.Error()
 		c.log.Warn(msg)
 		warns = append(warns, msg)
@@ -258,11 +275,18 @@ func (c *AuditController) Detach() {
 	}
 	oldCTMon := c.ctMon
 	c.ctMon = nil
+	oldSniffer := c.sniffer
+	c.sniffer = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
 
 	for _, p := range proxies {
 		p.Close()
+	}
+	if oldSniffer != nil {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		oldSniffer.Close(dCtx)
+		dCancel()
 	}
 	if oldCTMon != nil {
 		oldCTMon.Close()
@@ -284,17 +308,22 @@ func (c *AuditController) Close() {
 	}
 	oldCTMon := c.ctMon
 	c.ctMon = nil
+	oldSniffer := c.sniffer
+	c.sniffer = nil
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
 
 	for _, p := range proxies {
 		p.Close()
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if oldSniffer != nil {
+		oldSniffer.Close(ctx)
+	}
 	if oldCTMon != nil {
 		oldCTMon.Close()
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	_ = cleanupAuditNFT(ctx)
+	cleanupSniffTProxyRoutes(ctx)
 }

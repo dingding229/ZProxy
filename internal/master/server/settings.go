@@ -70,6 +70,7 @@ type settingsDTO struct {
 	OnlineIPWindowSec         int                        `json:"online_ip_window_sec"`
 	AccessControlMode         string                     `json:"access_control_mode"`
 	AccessControlUnknownNodes []string                   `json:"access_control_unknown_nodes,omitempty"`
+	SnellSniffEnabled         bool                       `json:"snell_sniff_enabled"`
 	RestartRequired           bool                       `json:"restart_required,omitempty"`
 }
 
@@ -246,6 +247,7 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		OnlineIPWindowSec:         s.store.LoadOnlineIPWindowSec(ctx),
 		AccessControlMode:         acMode,
 		AccessControlUnknownNodes: unknownNodes,
+		SnellSniffEnabled:         s.store.LoadSnellSniffEnabled(ctx),
 	}, nil
 }
 
@@ -304,6 +306,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		AgentReleaseProxy         *string                     `json:"agent_release_proxy"`
 		MasterUpdateCheckEnabled  *bool                       `json:"master_update_check_enabled"`
 		AccessControlMode         *string                     `json:"access_control_mode"`
+		SnellSniffEnabled         *bool                       `json:"snell_sniff_enabled"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -642,6 +645,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates[store.SettingAccessControlMode] = mode
 		changed["access_control_mode"] = mode
+		accessControlModeChanged = true
+	}
+
+	if req.SnellSniffEnabled != nil {
+		v := strconv.FormatBool(*req.SnellSniffEnabled)
+		updates[store.SettingSnellSniffEnabled] = v
+		changed["snell_sniff_enabled"] = *req.SnellSniffEnabled
 		accessControlModeChanged = true
 	}
 

@@ -213,6 +213,9 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
   - 彻底卸载：`wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- uninstall --purge`。
 - **防火墙与 `fw4` 兼容**：Agent 仅操作独立的 `inet zproxy` / `inet zproxy_ipblock` / `inet zproxy_iplist` / `inet zproxy_portguard` 表，绝不修改或清空 OpenWrt 的 `inet fw4` 表；若精简固件未安装 `nft`，相关内核规则功能不会生效，并记入日志。
 - **Snell 支持与运行原理**：官方 `snell-server` v5/v6 依赖 glibc，Agent 已随 `snell_bundled` 构建嵌入一套最小 Debian 12 glibc 运行时（压缩约 2 MiB，仅在 OpenWrt 节点上按需释放约 5.2 MiB 至 `/usr/local/lib/zproxy-agent/glibc/`），并通过 `ld-linux-*.so.* --library-path` 隔离启动 `snell-server`（不修改系统 `/lib`，不依赖 `opkg` 安装 glibc），所有协议（含 Snell v5/v6、VLESS、Trojan、VMess、SS2022、Hysteria2、AnyTLS、SOCKS5）与端口转发均开箱可用；运行库来源、版本与 LGPL 源码获取方式见 [docs/THIRD_PARTY.md](THIRD_PARTY.md)。
+- **Snell 流量协议识别（BitTorrent 等，需 Agent 1.0.2+）内核要求**：
+  - **TCP 协议识别（`snell.sniff.v1`）**：需要 `nftables`（`nft`）及常规 `CAP_NET_ADMIN`（支持 `redirect` 与 `SO_ORIGINAL_DST` / `IP6T_SO_ORIGINAL_DST`），主流 Linux 发行版开箱可用。
+  - **UDP 协议识别（`snell.sniff_udp.v1`，uTP / DHT）**：额外需要内核支持 `nft_tproxy`（或 `xt_TPROXY`）、`IP_TRANSPARENT` / `IP_RECVORIGDSTADDR` 与策略路由（`ip rule` / `ip route`，使用路由表 `158` 与 `fwmark 0x5a500002`）。若容器或宿主机内核未启用 TPROXY / 策略路由，Agent 启动探测后会自动仅启用 TCP 协议识别并记录一条 `Info` 日志，节点详情页将标注「仅 TCP（UDP TPROXY 不可用）」。
 - **存储与内存建议**：建议路由器剩余可用 Overlay / 存储空间 **≥ 64 MiB**（Agent 二进制、在线升级 `.prev` 备份、Snell 二进制与 5.2 MiB 最小 glibc 运行时共需约 50–55 MiB，另留日志与流量队列空间），可用内存 **≥ 128 MiB**（Agent 启动自动按内存设置 `GOMEMLIMIT` 软上限）。
 
 ### 3.3 防火墙端口放行说明
