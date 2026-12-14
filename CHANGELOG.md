@@ -18,13 +18,13 @@
 - 修复通用 `Table` 组件及证书库表格在窄屏下操作列按钮溢出卡片边界与域名列首个域名被挤没的问题：在组件层为 `Table` 统一启用内部横向滚动（`overflow-x-auto`）与 `table-auto` 自适应列宽（表头默认单行 `whitespace-nowrap`），同时修复 `CertDomainsCell` 缺少 `min-w-0 flex-1` 导致长域名被挤压且过滤空白域名，并在证书库表格收紧辅助列与操作列宽度，确保操作按钮全部留在卡片内且首个域名优先完整展示。
 - **出站支持分别选择服务器本机 IPv4 / IPv6 出口地址**（需 Agent `1.0.2` 及以上版本声明 `outbound.send_through_dual.v1` 能力）：
   - Agent 心跳自动采集并上报宿主机可用网卡 IPv4/IPv6 地址列表（`local_addrs`，排除回环、链路本地、组播、常见容器虚拟网卡及 IPv6 临时隐私地址，保留 NAT 内网地址并标注 `public`/`private`），主控经迁移 `00006_node_local_addrs.sql` 持久化并在节点详情页展示「本机 IP」列表。
-  - 自定义直连（`direct`）以及 SOCKS5 / HTTP 代理出站新增 `send_through_v4` 与 `send_through_v6` 字段（兼容旧单字段 `send_through`）；内核按目标地址族分别绑定 IPv4/IPv6 源地址，绑定失败显式报错不静默回退；对不支持双栈能力的老 Agent 自动降级为单个 `send_through`（IPv4 优先）。
+  - 自定义直连（`direct`）以及 SOCKS5 / HTTP 代理出站新增 `send_through_v4` 与 `send_through_v6` 字段（兼容旧单字段 `send_through`）；内核按目标地址族分别绑定 IPv4/IPv6 源地址，绑定失败显式报错不静默回退；对不支持双栈能力的老 Agent 自动回退为单个 `send_through`（IPv4 优先）。
   - 出站表单将出口源 IP 拆分为「IPv4 出口」与「IPv6 出口」下拉框（选定具体节点时列出该节点本机地址及系统默认/手动输入；选全局时锁定系统默认并提示；老 Agent 提示升级），路由方案出站选择器同步展示 V4/V6 出口摘要。
 - **Cloudflare 回源 IP 段定期自动更新**：主控新增后台定时更新服务（`cloudflare_ips_update`，接入 watchdog 可在日志中心「后台任务」查看），支持按每天（默认）、每周或关闭自动从 Cloudflare 官方源（`https://www.cloudflare.com/ips-v4` + `/ips-v6`，失败自动回退至 `https://api.cloudflare.com/client/v4/ips`）拉取最新回源网段，并复用主控代理设置；拉取结果须通过严格安全校验（CIDR 格式、IPv4/IPv6 非空、拒绝过宽前缀与私有/保留网段、条数合理区间校验），校验失败时保留上一次有效列表并写入「运行问题」告警；内容实际变化时原子热替换生效、持久化至 `settings` 表（重启优先恢复，缺失时回退内置兜底列表）并记录审计日志与系统事件；系统设置页新增来源/条数/上次检查与变更时间展示、更新周期选择、「立即更新」按钮、失败原因提示及全部网段展开查看（未开启信任开关时后台仍可自动更新，开启后立即生效）。
 ### 修复与优化（Master 1.0.7 / Agent 1.0.2）
 - **实时连接查询与迟到 RPC 响应**：Hub 为近期超时/取消的 RPC 请求保留有界过期 ID 表，迟到的 `.resp` 响应改为记 `Debug`（`late rpc response dropped`，含类型、节点与迟到时长）不再误报 `Warn`「未知消息类型」；`/api/conns` 单节点超时默认由 3s 提升至 6s（可通过 `ZPROXY_CONN_LIST_TIMEOUT_SEC` 配置，聚合总上限 10s），超时节点继续通过 `partial_nodes` 返回；Agent 侧 `conn.list` 改为异步并发受控执行，避免阻塞 WebSocket 读循环与 Pong 处理，并为 Netlink `sock_diag` 增加接收超时。
-- **WebSocket 短断重连降噪与 Cloudflare 心跳适配**：主控与 Agent 优雅停机（`StatusGoingAway`/`StatusNormalClosure`）及单次短断（60 秒内重连、1 小时内不超过 6 次）降级为 `Info` 不再进入运行问题库，仅持续离线超过 60 秒或 1 小时内重连超过 6 次时升级为 `Warn` 并注明重连次数与最近原因；主控 Ping 间隔调整为 25s（最多连续跳过 2 次，最大 75s < Cloudflare 100s 空闲阈值），Agent Pong 超时放宽至 15s。
-- **Snell 审计 DNS 高端口回退日志降级**：绑定 `:53` 失败并成功回退至高端口 + nft DNAT 改为 `Info` 日志，仅回退也失败时才报 `Warn`。
+- **WebSocket 短断重连降噪与 Cloudflare 心跳适配**：主控与 Agent 优雅停机（`StatusGoingAway`/`StatusNormalClosure`）及单次短断（60 秒内重连、1 小时内不超过 6 次）调整为 `Info` 不再进入运行问题库，仅持续离线超过 60 秒或 1 小时内重连超过 6 次时升级为 `Warn` 并注明重连次数与最近原因；主控 Ping 间隔调整为 25s（最多连续跳过 2 次，最大 75s < Cloudflare 100s 空闲阈值），Agent Pong 超时放宽至 15s。
+- **Snell 审计 DNS 高端口回退日志降噪**：绑定 `:53` 失败并成功回退至高端口 + nft DNAT 改为 `Info` 日志，仅回退也失败时才报 `Warn`。
 - **运行问题库自动解决与旧版本标记**：数据库迁移 `00006_error_logs_version.sql` 为 `error_logs` 新增 `master_version` 列，主控升级后对历史主控问题标注 `occurred_in_old_version`；后台清理任务新增「N 天（默认 7 天，可于设置 `error_logs_auto_resolve_days` 调整或设为 0 关闭）未再出现自动标记为已解决」。
 - **诊断包导出脱敏模式**：`GET /api/system/diagnostics.zip` 支持 `mode=redacted`（默认，额外将完整 IPv4/IPv6 脱敏为前缀）与 `mode=full`（保留完整 IP），两种模式均对凭据及 `admin_path`/`portal_path` 全量脱敏。
 - 端口转发列表与移动端卡片新增「延迟」展示：单目标显示探测延迟，多目标显示可用目标最低延迟与可用数（悬停查看逐目标延迟/错误与探测时间），按 `<80ms` / `80–200ms` / `>200ms` 阈值着色；多跳链路在目标列每跳旁标注各跳延迟，并在延迟列展示端到端估算值（或「部分未探测」）；未开启健康检查的转发显示「—」并支持二次确认后一键开启探测；转发详情页同步按阈值着色展示各目标当前延迟。

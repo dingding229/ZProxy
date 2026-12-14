@@ -21,7 +21,8 @@ function baseDraft(overrides = {}) {
     username: '',
     password: '',
     useTls: false,
-    sendThrough: '',
+    sendThroughV4: '',
+    sendThroughV6: '',
     domainStrategy: '',
     targetInboundId: '',
     viaUserId: '',
@@ -70,7 +71,8 @@ test('DISCARDFIX: editing actual fields marks create outbound dirty, reverting c
   assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'http', port: '8081' })), true)
   assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'http', port: DEFAULT_HTTP_PORT, useTls: true })), true)
   assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'socks5', server: '1.2.3.4' })), true)
-  assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'direct', sendThrough: '10.0.0.1' })), true)
+  assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'direct', sendThroughV4: '10.0.0.1' })), true)
+  assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'direct', sendThroughV6: '2001:db8::1' })), true)
   assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'warp_auto', mtu: '1400' })), true)
   assert.equal(isCreateOutboundDirty(baseDraft({ mode: 'wireguard', secretKey: 'abc' })), true)
 

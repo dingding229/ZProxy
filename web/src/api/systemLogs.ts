@@ -185,8 +185,10 @@ export function masterLogsDownloadURL(params: MasterLogsQuery): string {
   return apiURL(`api/system/logs?${qs.toString()}`)
 }
 
-export function diagnosticsDownloadURL(): string {
-  return apiURL('api/system/diagnostics.zip')
+export type DiagnosticsMode = 'redacted' | 'full'
+
+export function diagnosticsDownloadURL(mode: DiagnosticsMode = 'redacted'): string {
+  return apiURL(`api/system/diagnostics.zip?mode=${mode}`)
 }
 
 export function useWatchdogTasks() {

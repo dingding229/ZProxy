@@ -4940,6 +4940,59 @@ async function runInteractionAgentLogsTab(context) {
     }
     await page.waitForTimeout(200)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'audit-logs-light.png'), fullPage: false })
+
+    // 6. 诊断包导出下拉：测试「脱敏导出（mode=redacted）」与「完整导出（mode=full，需二级确认）」并截亮色图
+    const diagTrigger = page.getByRole('button', { name: '下载诊断包' })
+    await diagTrigger.waitFor({ state: 'visible', timeout: 8000 })
+    await diagTrigger.click()
+    const redactedOpt = page.getByRole('menuitem', { name: /脱敏导出/ })
+    const fullOpt = page.getByRole('menuitem', { name: /完整导出/ })
+    await redactedOpt.waitFor({ state: 'visible', timeout: 5000 })
+    await fullOpt.waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'diag-export-light.png'), fullPage: false })
+
+    const redactedRespPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/system/diagnostics.zip') && r.url().includes('mode=redacted'),
+      { timeout: 15000 },
+    )
+    await redactedOpt.click()
+    const redactedResp = await redactedRespPromise
+    if (redactedResp.status() !== 200) {
+      issues.push(`脱敏诊断包导出期望 HTTP 200，实际 ${redactedResp.status()}`)
+    }
+    await page.getByText('脱敏诊断包已开始下载').waitFor({ state: 'visible', timeout: 8000 })
+
+    // 完整导出必须先经过二级确认弹窗（点击菜单项时不得直接发起请求）
+    let fullRequestedBeforeConfirm = false
+    const onReq = (req) => {
+      if (req.url().includes('/api/system/diagnostics.zip') && req.url().includes('mode=full')) {
+        fullRequestedBeforeConfirm = true
+      }
+    }
+    page.on('request', onReq)
+    await diagTrigger.click()
+    await fullOpt.waitFor({ state: 'visible', timeout: 5000 })
+    await fullOpt.click()
+    const confirmDlg = page.locator('[role="dialog"]').last()
+    await confirmDlg.waitFor({ state: 'visible', timeout: 5000 })
+    await confirmDlg.getByText(/真实 IP/).waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(200)
+    page.off('request', onReq)
+    if (fullRequestedBeforeConfirm) {
+      issues.push('点击「完整导出」菜单项后未经二级确认就直接发起了 mode=full 请求')
+    }
+
+    const fullRespPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/system/diagnostics.zip') && r.url().includes('mode=full'),
+      { timeout: 15000 },
+    )
+    await confirmDlg.getByRole('button', { name: '确认完整导出' }).click()
+    const fullResp = await fullRespPromise
+    if (fullResp.status() !== 200) {
+      issues.push(`完整诊断包导出期望 HTTP 200，实际 ${fullResp.status()}`)
+    }
+    await confirmDlg.waitFor({ state: 'hidden', timeout: 8000 })
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {

@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { useRouterState } from '@tanstack/react-router'
-import { Download, FileText, RefreshCw } from 'lucide-react'
+import { FileText, RefreshCw } from 'lucide-react'
 import { useAuditLogs, type AuditLogItem } from '@/api/audit'
-import { diagnosticsDownloadURL, useErrorLogsSummary } from '@/api/systemLogs'
+import { useErrorLogsSummary } from '@/api/systemLogs'
 import { formatAuditActionLabel } from '@/lib/audit'
 import { fmtTime } from '@/lib/format'
 import { formatShortUA } from '@/lib/ua'
 import { useUrlIntParam, useUrlParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
-import { buttonVariants } from '@/components/ui/button-variants'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
@@ -22,6 +21,7 @@ import { IssuesTab } from '@/components/logs/IssuesTab'
 import { MasterLogsTab } from '@/components/logs/MasterLogsTab'
 import { AgentLogsTab } from '@/components/logs/AgentLogsTab'
 import { BackgroundTasksTab } from '@/components/logs/BackgroundTasksTab'
+import { DiagnosticsExportButton } from '@/components/logs/DiagnosticsExportButton'
 
 type LogCenterTab = 'issues' | 'master' | 'agent' | 'tasks' | 'audit' | 'events'
 
@@ -80,14 +80,7 @@ export function AuditLogsPage() {
               刷新
             </Button>
           )}
-          <a
-            href={diagnosticsDownloadURL()}
-            download
-            className={buttonVariants({ variant: 'outline' })}
-          >
-            <Download className="size-3.5" />
-            下载诊断包
-          </a>
+          <DiagnosticsExportButton />
         </div>
       </div>
 
