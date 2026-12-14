@@ -228,12 +228,12 @@ export function CertificatesPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>名称</TableHead>
-                      <TableHead>域名</TableHead>
-                      <TableHead>来源</TableHead>
-                      <TableHead>到期时间</TableHead>
-                      <TableHead>状态标记</TableHead>
-                      <TableHead>引用入站</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
+                      <TableHead className="min-w-[180px]">域名</TableHead>
+                      <TableHead className="w-[1%] whitespace-nowrap">来源</TableHead>
+                      <TableHead className="w-[1%] whitespace-nowrap">到期时间</TableHead>
+                      <TableHead className="w-[1%] whitespace-nowrap">状态标记</TableHead>
+                      <TableHead className="w-[1%] whitespace-nowrap">引用入站</TableHead>
+                      <TableHead className="w-[1%] whitespace-nowrap text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -272,10 +272,10 @@ export function CertificatesPage() {
                               )}
                             </div>
                           </TableCell>
-                          <TableCell className="max-w-[260px]">
+                          <TableCell className="min-w-[180px] max-w-[280px]">
                             <CertDomainsCell domains={c.domains} />
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="w-[1%] whitespace-nowrap">
                             <div className="flex flex-col items-start gap-1">
                               <CertSourceBadge source={c.source} />
                               {c.source === 'acme' && (
@@ -285,10 +285,10 @@ export function CertificatesPage() {
                               )}
                             </div>
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="w-[1%] whitespace-nowrap">
                             <CertExpiryDisplay notAfter={c.not_after} />
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="w-[1%] whitespace-nowrap">
                             {c.needs_reentry || c.expiring_soon || c.last_error ? (
                               <div className="flex flex-col items-start gap-1">
                                 <CertAlertBadges
@@ -306,13 +306,13 @@ export function CertificatesPage() {
                               <Badge variant="success">正常</Badge>
                             )}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="w-[1%] whitespace-nowrap">
                             <span className="tabular-mono inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[12px] font-medium text-foreground">
                               {c.in_use_count}
                             </span>
                           </TableCell>
-                          <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center justify-end gap-1">
+                          <TableCell className="w-[1%] whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                               <Button
                                 size="xs"
                                 variant="outline"

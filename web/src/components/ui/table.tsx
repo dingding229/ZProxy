@@ -5,8 +5,8 @@ import { cn } from '@/lib/utils'
 
 export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="w-full min-w-0">
-      <table className={cn('w-full table-fixed border-collapse text-[13px]', className)} {...props} />
+    <div data-allow-h-scroll className="w-full min-w-0 overflow-x-auto">
+      <table className={cn('w-full table-auto border-collapse text-[13px]', className)} {...props} />
     </div>
   )
 }
@@ -32,7 +32,7 @@ export function TableHead({ className, ...props }: ThHTMLAttributes<HTMLTableCel
   return (
     <th
       className={cn(
-        'bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground first:pl-4 last:pr-4',
+        'bg-muted px-3 py-2.5 text-left text-[12px] font-semibold whitespace-nowrap text-muted-foreground first:pl-4 last:pr-4',
         className,
       )}
       {...props}

@@ -76,12 +76,12 @@ export function TrafficIpsTab({ params }: { params: TrafficQueryParams }) {
             <Table className="min-w-[680px]">
               <TableHeader>
                 <TableRow>
-                  <TableHead>日期</TableHead>
-                  <TableHead>用户</TableHead>
-                  <TableHead>来源 IP</TableHead>
-                  <TableHead>归属地 / 运营商</TableHead>
-                  <TableHead>首次 / 最后出现</TableHead>
-                  <TableHead className="text-right">连接峰值</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">日期</TableHead>
+                  <TableHead className="whitespace-nowrap">用户</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">来源 IP</TableHead>
+                  <TableHead className="whitespace-nowrap">归属地 / 运营商</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">首次 / 最后出现</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap text-right">连接峰值</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -92,22 +92,32 @@ export function TrafficIpsTab({ params }: { params: TrafficQueryParams }) {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  (ipsQ.data?.items ?? []).map((item, idx) => (
-                    <TableRow key={`${item.user_id}-${item.day}-${item.ip}-${idx}`}>
-                      <TableCell className="tabular-mono whitespace-nowrap text-[12px]">
-                        {fmtDateYMD(item.day)}
-                      </TableCell>
-                      <TableCell className="font-semibold">{item.user_name}</TableCell>
-                      <TableCell className="tabular-mono">{item.ip}</TableCell>
-                      <TableCell className="text-[12px] text-muted-foreground">
-                        {fmtTrafficGeo(item.geo)}
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground">
-                        {fmtTime(item.first_seen, 'hm')} ~ {fmtTime(item.last_seen, 'hm')}
-                      </TableCell>
-                      <TableCell className="tabular-mono text-right">{item.max_conns}</TableCell>
-                    </TableRow>
-                  ))
+                  (ipsQ.data?.items ?? []).map((item, idx) => {
+                    const geoText = fmtTrafficGeo(item.geo)
+                    return (
+                      <TableRow key={`${item.user_id}-${item.day}-${item.ip}-${idx}`}>
+                        <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-[12px]">
+                          {fmtDateYMD(item.day)}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap font-semibold" title={item.user_name}>
+                          {item.user_name}
+                        </TableCell>
+                        <TableCell className="tabular-mono w-[1%] whitespace-nowrap">{item.ip}</TableCell>
+                        <TableCell
+                          className="max-w-[260px] truncate whitespace-nowrap text-[12px] text-muted-foreground"
+                          title={geoText}
+                        >
+                          {geoText}
+                        </TableCell>
+                        <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-[12px] text-muted-foreground">
+                          {fmtTime(item.first_seen, 'hm')} ~ {fmtTime(item.last_seen, 'hm')}
+                        </TableCell>
+                        <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-right">
+                          {item.max_conns}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })
                 )}
               </TableBody>
             </Table>
@@ -180,14 +190,14 @@ export function TrafficPeaksTab({
           </div>
         </CardHeader>
         <div data-allow-h-scroll className="w-full overflow-x-auto">
-          <Table className="min-w-[640px]">
+          <Table className="min-w-[680px]">
             <TableHeader>
               <TableRow>
-                <TableHead>用户</TableHead>
-                <TableHead>入站 / 节点</TableHead>
-                <TableHead>峰值上行</TableHead>
-                <TableHead>峰值下行</TableHead>
-                <TableHead>峰值时刻</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">用户</TableHead>
+                <TableHead className="whitespace-nowrap">入站 / 节点</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">峰值上行</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">峰值下行</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">峰值时刻</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -198,25 +208,32 @@ export function TrafficPeaksTab({
                   </TableCell>
                 </TableRow>
               ) : (
-                (peaksQ.data?.user_inbounds ?? []).map((p) => (
-                  <TableRow key={`${p.user_id}-${p.inbound_id}`}>
-                    <TableCell className="font-semibold">{p.user_name}</TableCell>
-                    <TableCell>
-                      <span
-                        className="font-medium"
-                        title={`${inboundNameMap.get(p.inbound_id) || p.inbound_tag}（${p.inbound_tag}）`}
-                      >
-                        {inboundNameMap.get(p.inbound_id) || p.inbound_tag}
-                      </span>{' '}
-                      <span className="text-muted-foreground">({p.node_name})</span>
-                    </TableCell>
-                    <TableCell className="tabular-mono">↑ {fmtRate(p.peak_up)}</TableCell>
-                    <TableCell className="tabular-mono font-semibold">↓ {fmtRate(p.peak_down)}</TableCell>
-                    <TableCell className="tabular-mono text-[12px] text-muted-foreground">
-                      {fmtTime(p.peak_down_at || p.peak_up_at, 'full')}
-                    </TableCell>
-                  </TableRow>
-                ))
+                (peaksQ.data?.user_inbounds ?? []).map((p) => {
+                  const inbLabel = inboundNameMap.get(p.inbound_id) || p.inbound_tag
+                  const fullTitle = `${inbLabel} (${p.node_name}) · ${p.inbound_tag}`
+                  return (
+                    <TableRow key={`${p.user_id}-${p.inbound_id}`}>
+                      <TableCell className="w-[1%] whitespace-nowrap font-semibold" title={p.user_name}>
+                        {p.user_name}
+                      </TableCell>
+                      <TableCell className="max-w-[420px] whitespace-nowrap" title={fullTitle}>
+                        <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                          <span className="shrink-0 font-medium">{inbLabel}</span>
+                          <span className="min-w-0 truncate text-muted-foreground">({p.node_name})</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                        ↑ {fmtRate(p.peak_up)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap font-semibold">
+                        ↓ {fmtRate(p.peak_down)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-[12px] text-muted-foreground">
+                        {fmtTime(p.peak_down_at || p.peak_up_at, 'full')}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })
               )}
             </TableBody>
           </Table>
@@ -231,10 +248,10 @@ export function TrafficPeaksTab({
           <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
-                <TableHead>节点</TableHead>
-                <TableHead>网卡峰值 RX</TableHead>
-                <TableHead>网卡峰值 TX</TableHead>
-                <TableHead>峰值时刻</TableHead>
+                <TableHead className="whitespace-nowrap">节点</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">网卡峰值 RX</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">网卡峰值 TX</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">峰值时刻</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -247,10 +264,16 @@ export function TrafficPeaksTab({
               ) : (
                 (peaksQ.data?.nodes ?? []).map((n) => (
                   <TableRow key={n.node_id}>
-                    <TableCell className="font-semibold">{n.node_name}</TableCell>
-                    <TableCell className="tabular-mono">↓ {fmtRate(n.peak_rx)}</TableCell>
-                    <TableCell className="tabular-mono font-semibold">↑ {fmtRate(n.peak_tx)}</TableCell>
-                    <TableCell className="tabular-mono text-[12px] text-muted-foreground">
+                    <TableCell className="whitespace-nowrap font-semibold" title={n.node_name}>
+                      {n.node_name}
+                    </TableCell>
+                    <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                      ↓ {fmtRate(n.peak_rx)}
+                    </TableCell>
+                    <TableCell className="tabular-mono w-[1%] whitespace-nowrap font-semibold">
+                      ↑ {fmtRate(n.peak_tx)}
+                    </TableCell>
+                    <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-[12px] text-muted-foreground">
                       {fmtTime(n.peak_tx_at || n.peak_rx_at, 'full')}
                     </TableCell>
                   </TableRow>
@@ -303,11 +326,11 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
           <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
-                <TableHead>转发名称</TableHead>
-                <TableHead>节点 / 监听</TableHead>
-                <TableHead>上行</TableHead>
-                <TableHead>下行</TableHead>
-                <TableHead>总计</TableHead>
+                <TableHead className="whitespace-nowrap">转发名称</TableHead>
+                <TableHead className="whitespace-nowrap">节点 / 监听</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">上行</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">下行</TableHead>
+                <TableHead className="w-[1%] whitespace-nowrap">总计</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -318,17 +341,35 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
                   </TableCell>
                 </TableRow>
               ) : (
-                (forwardsQ.data?.forwards ?? []).map((f) => (
-                  <TableRow key={f.forward_id}>
-                    <TableCell className="font-semibold">{f.name}</TableCell>
-                    <TableCell className="tabular-mono text-[12px] text-muted-foreground">
-                      {f.node_name} · {f.listen}:{f.port} ({f.network.toUpperCase()})
-                    </TableCell>
-                    <TableCell className="tabular-mono">↑ {fmtBytes(f.up)}</TableCell>
-                    <TableCell className="tabular-mono">↓ {fmtBytes(f.down)}</TableCell>
-                    <TableCell className="tabular-mono font-semibold">{fmtBytes(f.total)}</TableCell>
-                  </TableRow>
-                ))
+                (forwardsQ.data?.forwards ?? []).map((f) => {
+                  const listenLabel = `${f.listen}:${f.port} (${f.network.toUpperCase()})`
+                  const fullLabel = `${f.node_name} · ${listenLabel}`
+                  return (
+                    <TableRow key={f.forward_id}>
+                      <TableCell className="whitespace-nowrap font-semibold" title={f.name}>
+                        {f.name}
+                      </TableCell>
+                      <TableCell
+                        className="tabular-mono max-w-[360px] whitespace-nowrap text-[12px] text-muted-foreground"
+                        title={fullLabel}
+                      >
+                        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+                          <span className="min-w-0 truncate">{f.node_name}</span>
+                          <span className="shrink-0">· {listenLabel}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                        ↑ {fmtBytes(f.up)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                        ↓ {fmtBytes(f.down)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap font-semibold">
+                        {fmtBytes(f.total)}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })
               )}
             </TableBody>
           </Table>
@@ -417,11 +458,11 @@ export function TrafficUnattributedTab({ params }: { params: TrafficQueryParams 
             <Table className="min-w-[680px]">
               <TableHeader>
                 <TableRow>
-                  <TableHead>节点</TableHead>
-                  <TableHead>网卡总量</TableHead>
-                  <TableHead>已归属流量</TableHead>
-                  <TableHead>未归属（其他）</TableHead>
-                  <TableHead>未归属占比</TableHead>
+                  <TableHead className="whitespace-nowrap">节点</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">网卡总量</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">已归属流量</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">未归属（其他）</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">未归属占比</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -429,13 +470,19 @@ export function TrafficUnattributedTab({ params }: { params: TrafficQueryParams 
                   const ratio = n.nic_total > 0 ? (n.other / n.nic_total) * 100 : 0
                   return (
                     <TableRow key={n.node_id}>
-                      <TableCell className="font-semibold">{n.node_name}</TableCell>
-                      <TableCell className="tabular-mono">{fmtBytes(n.nic_total)}</TableCell>
-                      <TableCell className="tabular-mono">{fmtBytes(n.attributed)}</TableCell>
-                      <TableCell className="tabular-mono font-semibold text-warning">
+                      <TableCell className="whitespace-nowrap font-semibold" title={n.node_name}>
+                        {n.node_name}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                        {fmtBytes(n.nic_total)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
+                        {fmtBytes(n.attributed)}
+                      </TableCell>
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap font-semibold text-warning">
                         {fmtBytes(n.other)}
                       </TableCell>
-                      <TableCell className="tabular-mono">
+                      <TableCell className="tabular-mono w-[1%] whitespace-nowrap">
                         <Badge variant={ratio >= 30 ? 'warning' : 'default'}>
                           {ratio.toFixed(1)}%
                         </Badge>

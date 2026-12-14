@@ -2262,6 +2262,7 @@ async function main() {
       await runInteractionSubNodesAndPlans(authCtx),
       await runInteractionSubNodeCustomName(authCtx),
       await runInteractionTlsDomainWildcard(authCtx),
+      await runInteractionSelectPopInDialog(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -4369,6 +4370,409 @@ async function runInteractionTlsDomainWildcard(context) {
             headers: { 'X-ZProxy-Request': '1' },
           }).catch(() => {})
         }, createdCertId)
+        .catch(() => {})
+    }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionSelectPopInDialog(context) {
+  const name = 'interaction:selectpop-portal-flip-and-esc'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  const tempNodeIds = []
+
+  try {
+    await page.goto(`${BASE_URL}/routing`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 临时创建 6 个节点，确保「适用节点范围」选项数量超过面板高度，覆盖滚动与向上翻转
+    for (let i = 1; i <= 6; i += 1) {
+      const nid = await page.evaluate(async (idx) => {
+        const r = await fetch('/api/nodes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: JSON.stringify({ name: `selectpop-node-${idx}`, address: `10.98.0.${idx}` }),
+        })
+        if (!r.ok) return 0
+        const d = await r.json()
+        return d?.node?.id || 0
+      }, i)
+      if (nid > 0) tempNodeIds.push(nid)
+    }
+
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const newBtn = page.getByRole('button', { name: '新建出站' }).first()
+    await newBtn.waitFor({ state: 'visible', timeout: 10000 })
+    await newBtn.click()
+
+    const dialog = page.locator('[role="dialog"]').first()
+    await dialog.waitFor({ state: 'visible', timeout: 8000 })
+    await dialog.getByRole('button', { name: /自定义直连/ }).first().click()
+
+    const scopeTrigger = dialog
+      .locator('label', { hasText: '适用节点范围' })
+      .locator('xpath=following-sibling::div[1]//button[@aria-haspopup="listbox"]')
+      .first()
+    await scopeTrigger.waitFor({ state: 'visible', timeout: 8000 })
+
+    // 1. 1440x900 视口：打开下拉框，断言 Portal 挂在 body、完全在视口内、宽度 >= 触发器宽度、无障碍属性完整
+    await scopeTrigger.click()
+    const listbox = page.locator('body > [role="listbox"]').first()
+    try {
+      await listbox.waitFor({ state: 'visible', timeout: 5000 })
+    } catch (waitErr) {
+      const dbg = await page.evaluate(() => {
+        const dlg = document.querySelector('[role="dialog"]')
+        const lbs = Array.from(document.querySelectorAll('[role="listbox"]')).map((el) => ({
+          parent: el.parentElement?.tagName,
+          id: el.id,
+          style: el.getAttribute('style'),
+          vis: getComputedStyle(el).visibility,
+          disp: getComputedStyle(el).display,
+          rect: el.getBoundingClientRect(),
+        }))
+        const btns = dlg
+          ? Array.from(dlg.querySelectorAll('button[aria-haspopup="listbox"]')).map((b) => ({
+              text: (b.textContent || '').trim(),
+              expanded: b.getAttribute('aria-expanded'),
+              controls: b.getAttribute('aria-controls'),
+              disabled: b.hasAttribute('disabled'),
+            }))
+          : []
+        return { lbs, btns }
+      })
+      throw new Error(`${waitErr.message} | dbg=${JSON.stringify(dbg)}`)
+    }
+    await page.waitForTimeout(100)
+
+    const downCheck = await page.evaluate(() => {
+      const lb = document.querySelector('body > [role="listbox"]')
+      const dlg = document.querySelector('[role="dialog"]')
+      if (!lb || !dlg) return { ok: false, reason: 'missing listbox or dialog' }
+      const ctrlId = lb.id
+      const trig = dlg.querySelector(`button[aria-controls="${ctrlId}"]`)
+      if (!trig) return { ok: false, reason: `missing trigger with aria-controls=${ctrlId}` }
+      const lr = lb.getBoundingClientRect()
+      const tr = trig.getBoundingClientRect()
+      const inVp =
+        lr.top >= 0 && lr.bottom <= window.innerHeight && lr.left >= 0 && lr.right <= window.innerWidth
+      const widthOk = lr.width >= tr.width - 1
+      const expanded = trig.getAttribute('aria-expanded') === 'true'
+      return {
+        ok: inVp && widthOk && expanded,
+        side: lb.getAttribute('data-side'),
+        inVp,
+        widthOk,
+        expanded,
+        lr: { top: lr.top, bottom: lr.bottom, left: lr.left, right: lr.right, width: lr.width, height: lr.height },
+        tr: { top: tr.top, bottom: tr.bottom, width: tr.width },
+        vh: window.innerHeight,
+      }
+    })
+    if (!downCheck.ok) {
+      issues.push(`向下展开几何/无障碍校验失败: ${JSON.stringify(downCheck)}`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'selectpop-down-light.png'), fullPage: false })
+
+    // 2. 滚动到最后一项并点击选中，随后重新打开断言当前选中项已滚动到可见位置
+    const lastOpt = listbox.locator('[role="option"]').last()
+    const lastOptText = ((await lastOpt.innerText()) || '').trim().split('\n')[0].trim()
+    await lastOpt.scrollIntoViewIfNeeded()
+    await lastOpt.click()
+    await listbox.waitFor({ state: 'hidden', timeout: 5000 })
+
+    const triggerTextAfter = ((await scopeTrigger.innerText()) || '').trim()
+    if (!triggerTextAfter.includes(lastOptText)) {
+      issues.push(`点击末尾选项后触发器未更新：got=${JSON.stringify(triggerTextAfter)} want含=${JSON.stringify(lastOptText)}`)
+    }
+
+    await scopeTrigger.click()
+    await listbox.waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(100)
+    const selVisible = await page.evaluate(() => {
+      const lb = document.querySelector('body > [role="listbox"]')
+      const sel = lb?.querySelector('[role="option"][aria-selected="true"]')
+      if (!lb || !sel) return false
+      const lr = lb.getBoundingClientRect()
+      const sr = sel.getBoundingClientRect()
+      return sr.top >= lr.top - 2 && sr.bottom <= lr.bottom + 2
+    })
+    if (!selVisible) {
+      issues.push('重新打开多选项下拉框后，当前选中项未滚动到可见区域')
+    }
+
+    // 3. 在 Dialog 内按 Escape，只关下拉框，不关弹窗
+    await page.keyboard.press('Escape')
+    await listbox.waitFor({ state: 'hidden', timeout: 5000 })
+    if ((await dialog.count()) === 0 || !(await dialog.isVisible())) {
+      issues.push('Dialog 内按 Escape 后误关闭了弹窗')
+    }
+
+    // 4. 较矮视口（1280x720）且触发器靠下时，断言面板向上翻转展开且完全在视口内
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.evaluate(() => {
+      // 在弹窗内容滚动区底部留出定位空间，并将触发器定位到下半屏
+      const dlg = document.querySelector('[role="dialog"]')
+      if (!dlg) return
+      const body = dlg.querySelector('.overflow-y-auto')
+      if (body) body.scrollTop = 0
+    })
+    // 若 1280x720 下触发器上方空间仍小于下方空间，微调视口高度至 1280x620 模拟靠下触发器
+    const trigPos720 = await scopeTrigger.boundingBox()
+    if (trigPos720 && 720 - (trigPos720.y + trigPos720.height) >= 260) {
+      await page.setViewportSize({ width: 1280, height: Math.max(520, Math.ceil(trigPos720.y + trigPos720.height + 110)) })
+    }
+    await scopeTrigger.click()
+    await listbox.waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(120)
+
+    const upCheck = await page.evaluate(() => {
+      const lb = document.querySelector('body > [role="listbox"]')
+      const dlg = document.querySelector('[role="dialog"]')
+      if (!lb || !dlg) return { ok: false, reason: 'missing listbox or dialog' }
+      const trig = dlg.querySelector(`button[aria-controls="${lb.id}"]`)
+      if (!trig) return { ok: false, reason: 'missing trigger' }
+      const lr = lb.getBoundingClientRect()
+      const tr = trig.getBoundingClientRect()
+      const side = lb.getAttribute('data-side')
+      const inVp = lr.top >= 0 && lr.bottom <= window.innerHeight && lr.left >= 0 && lr.right <= window.innerWidth
+      const aboveTrigger = lr.bottom <= tr.top + 1
+      return { ok: side === 'top' && inVp && aboveTrigger, side, inVp, aboveTrigger, lr, tr, vh: window.innerHeight }
+    })
+    if (!upCheck.ok) {
+      issues.push(`较矮视口向上翻转校验失败: ${JSON.stringify(upCheck)}`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'selectpop-up-light.png'), fullPage: false })
+
+    // 5. 暗色模式截图
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark')
+    })
+    await page.waitForTimeout(100)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'selectpop-dark.png'), fullPage: false })
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+
+    // 5b. 带搜索的下拉框（弹窗内）：/nodes -> 添加节点 -> 地区选择器，验证 Portal、搜索框自动聚焦、过滤、Esc 只关下拉不关弹窗
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const addNodeBtn = page.getByRole('button', { name: /添加节点/ }).first()
+    if ((await addNodeBtn.count()) > 0) {
+      await addNodeBtn.click()
+      const nodeDlg = page.locator('[role="dialog"]').first()
+      await nodeDlg.waitFor({ state: 'visible', timeout: 8000 })
+      const regionTrigger = nodeDlg.locator('button[aria-haspopup="listbox"]').first()
+      await regionTrigger.waitFor({ state: 'visible', timeout: 5000 })
+      await regionTrigger.click()
+      const regionMenu = page.locator('body > [role="listbox"], body > div:has(> [role="listbox"])').last()
+      await regionMenu.waitFor({ state: 'visible', timeout: 5000 })
+      await page.waitForTimeout(100)
+      const searchCheck = await page.evaluate(() => {
+        const inp = document.querySelector('body > div input[type="text"]')
+        if (!inp) return { ok: false, reason: 'missing search input in portal' }
+        const focused = document.activeElement === inp
+        const r = inp.getBoundingClientRect()
+        const inVp = r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth
+        return { ok: focused && inVp, focused, inVp }
+      })
+      if (!searchCheck.ok) {
+        issues.push(`弹窗内可搜索下拉框校验失败: ${JSON.stringify(searchCheck)}`)
+      }
+      await page.keyboard.type('日本')
+      await page.waitForTimeout(100)
+      const jpOpt = page.locator('body [role="option"]', { hasText: '日本' }).first()
+      if ((await jpOpt.count()) === 0) {
+        issues.push('弹窗内可搜索下拉框输入「日本」后未出现匹配项')
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(100)
+      if ((await nodeDlg.count()) === 0 || !(await nodeDlg.isVisible())) {
+        issues.push('弹窗内可搜索下拉框按 Escape 后误关闭了弹窗')
+      }
+      // 再次打开并选中日本
+      await regionTrigger.click()
+      await page.waitForTimeout(100)
+      await page.keyboard.type('JP')
+      await page.waitForTimeout(100)
+      const jpOpt2 = page.locator('body [role="option"]', { hasText: 'JP' }).first()
+      if ((await jpOpt2.count()) > 0) {
+        await jpOpt2.click()
+        const txt = ((await regionTrigger.innerText()) || '').trim()
+        if (!txt.includes('JP') && !txt.includes('日本')) {
+          issues.push(`可搜索下拉框点击「JP」后触发器未更新: got=${JSON.stringify(txt)}`)
+        }
+      }
+      await page.keyboard.press('Escape')
+    }
+
+    // 6. 流量明细 -> 网速峰值页：1280px 下截图并校验「入站 / 节点」等列为单行不换行（whitespace-nowrap）
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(`${BASE_URL}/traffic`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    const peaksTab = page.getByRole('tab', { name: /网速峰值/ }).first()
+    await peaksTab.waitFor({ state: 'visible', timeout: 10000 })
+    await peaksTab.click()
+    await page.waitForTimeout(500)
+    const wrapIssues = await page.evaluate(() => {
+      const bad = []
+      document.querySelectorAll('table tbody tr').forEach((tr) => {
+        const cells = tr.querySelectorAll('td')
+        if (cells.length < 4) return
+        const cell = cells[1]
+        const cs = window.getComputedStyle(cell)
+        if (cs.whiteSpace !== 'nowrap') {
+          bad.push(`td[1] whiteSpace=${cs.whiteSpace} text=${(cell.textContent || '').trim()}`)
+        }
+      })
+      return bad
+    })
+    if (wrapIssues.length > 0) {
+      issues.push(`网速峰值表格存在非 nowrap 单元格: ${wrapIssues.join('; ')}`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'traffic-peaks-1280.png'), fullPage: false })
+
+    // 7. 证书库域名列首个域名显示 + 操作列不溢出卡片（1440 & 1280 截图）+ 全站列表页 1440/1280/1024 表格溢出巡检
+    let tempCertId = 0
+    try {
+      tempCertId = await page.evaluate(async () => {
+        const r = await fetch('/api/certificates/selfsigned', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: JSON.stringify({
+            name: '194211.xyz',
+            domains: ['*.194211.xyz', '194211.xyz'],
+            days: 365,
+          }),
+        })
+        if (!r.ok) return 0
+        const d = await r.json()
+        return d?.id || d?.certificate?.id || 0
+      })
+
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(`${BASE_URL}/certificates`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await page.locator('table tbody tr', { hasText: '194211.xyz' }).first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.waitForTimeout(150)
+
+      const certCheck = await page.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('table tbody tr'))
+        const target = rows.find((tr) => (tr.textContent || '').includes('194211.xyz'))
+        if (!target) return { ok: false, reason: '未找到 194211.xyz 证书行' }
+        const cells = target.querySelectorAll('td')
+        if (cells.length < 7) return { ok: false, reason: `列数不足: ${cells.length}` }
+        const domainCell = cells[1]
+        const domainSpan = domainCell.querySelector('span')
+        const domainText = (domainSpan?.textContent || '').trim()
+        const domainW = domainSpan ? domainSpan.getBoundingClientRect().width : 0
+        const hasPlus = (domainCell.textContent || '').includes('+1')
+        const card = target.closest('[class*="rounded-"]')
+        const cardRight = card ? card.getBoundingClientRect().right : window.innerWidth
+        const btns = Array.from(cells[cells.length - 1].querySelectorAll('button'))
+        const overflowBtns = btns.filter((b) => b.getBoundingClientRect().right > cardRight + 1.5)
+        return {
+          ok: domainText === '*.194211.xyz' && domainW > 40 && hasPlus && overflowBtns.length === 0,
+          domainText,
+          domainW,
+          hasPlus,
+          overflowBtnCount: overflowBtns.length,
+          cardRight,
+        }
+      })
+      if (!certCheck.ok) {
+        issues.push(`证书库域名列/操作列校验失败: ${JSON.stringify(certCheck)}`)
+      }
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'certificates-1440.png'), fullPage: false })
+
+      await page.setViewportSize({ width: 1280, height: 800 })
+      await page.waitForTimeout(200)
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'certificates-1280.png'), fullPage: false })
+
+      // 全站列表页在 1440 / 1280 / 1024 下校验表格内容不溢出所属卡片
+      const tableRoutes = [
+        '/nodes',
+        '/users',
+        '/plans',
+        '/sub-nodes',
+        '/inbounds',
+        '/forwards',
+        '/certificates',
+        '/routing',
+        '/access-rules',
+      ]
+      for (const route of tableRoutes) {
+        await page.goto(`${BASE_URL}${route}`, { waitUntil: 'load', timeout: 25000 })
+        await waitForPageReady(page)
+        for (const w of [1440, 1280, 1024]) {
+          await page.setViewportSize({ width: w, height: 800 })
+          await page.waitForTimeout(80)
+          const ov = await page.evaluate(() => {
+            const errs = []
+            document.querySelectorAll('table').forEach((tbl) => {
+              const rect = tbl.getBoundingClientRect()
+              if (rect.width === 0 || rect.height === 0) return
+              const scrollWrap = tbl.closest('[data-allow-h-scroll], .overflow-x-auto')
+              const card = (scrollWrap || tbl).closest('.rounded-\\[12px\\], .rounded-\\[14px\\], .border.bg-card')
+              if (!card) return
+              const cardRect = card.getBoundingClientRect()
+              const boundRight = scrollWrap ? Math.min(scrollWrap.getBoundingClientRect().right, cardRect.right) : cardRect.right
+              if (scrollWrap && scrollWrap.getBoundingClientRect().right > cardRect.right + 2) {
+                errs.push(`scrollWrap overflows card (${scrollWrap.getBoundingClientRect().right} > ${cardRect.right})`)
+              }
+              // 若未发生内部横向滚动（整表可见），所有可见单元格及按钮不得超出卡片右边界
+              if (!scrollWrap || tbl.scrollWidth <= scrollWrap.clientWidth + 1) {
+                tbl.querySelectorAll('tbody td button').forEach((btn) => {
+                  const br = btn.getBoundingClientRect()
+                  if (br.width > 0 && br.right > boundRight + 2) {
+                    errs.push(`button "${(btn.textContent || btn.getAttribute('aria-label') || '').trim()}" right=${Math.round(br.right)} > cardRight=${Math.round(boundRight)}`)
+                  }
+                })
+              }
+            })
+            return errs
+          })
+          if (ov.length > 0) {
+            issues.push(`${route}@${w}px 表格溢出卡片: ${ov.slice(0, 3).join('; ')}`)
+          }
+        }
+      }
+    } finally {
+      if (tempCertId > 0) {
+        await page
+          .evaluate(async (id) => {
+            await fetch(`/api/certificates/${id}`, {
+              method: 'DELETE',
+              headers: { 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }, tempCertId)
+          .catch(() => {})
+      }
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    for (const nid of tempNodeIds) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/nodes/${id}`, {
+            method: 'DELETE',
+            headers: { 'X-ZProxy-Request': '1' },
+          }).catch(() => {})
+        }, nid)
         .catch(() => {})
     }
     await page.close()
