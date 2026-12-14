@@ -3,13 +3,17 @@ package cfips
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +22,8 @@ import (
 	"time"
 
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/releasesync"
+	"zproxy/internal/master/safehttp"
 	"zproxy/internal/master/store"
 	"zproxy/internal/watchdog"
 )
@@ -459,5 +465,189 @@ func TestPeriodicScheduleAndWatchdog(t *testing.T) {
 	}
 	if hits.Load() < 2 {
 		t.Fatalf("expected 2nd fetch after 25h elapsed, got %d", hits.Load())
+	}
+}
+
+// startLocalConnectProxy 启动本地 HTTP CONNECT 代理，将所有 CONNECT 隧道转发到 targetAddr，
+// 用于在单元测试中真实走 releasesync.BuildProxyHTTPClient 代理路径并验证官方主机名白名单。
+func startLocalConnectProxy(t *testing.T, targetAddr string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "only CONNECT supported", http.StatusMethodNotAllowed)
+			return
+		}
+		dst, err := net.DialTimeout("tcp", targetAddr, 5*time.Second)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			_ = dst.Close()
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		src, _, err := hj.Hijack()
+		if err != nil {
+			_ = dst.Close()
+			return
+		}
+		_, _ = src.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		go func() {
+			_, _ = io.Copy(dst, src)
+			_ = dst.Close()
+		}()
+		go func() {
+			_, _ = io.Copy(src, dst)
+			_ = src.Close()
+		}()
+	}))
+}
+
+func TestProxyAndDirectDownloadPolicy_T04(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := &config.Config{}
+
+	baseV4, _ := sampleValidLists()
+	validBody := strings.Join(baseV4, "\n") + "\n"
+
+	// 本地模拟 Cloudflare HTTPS 上游（覆盖各种重定向、超大响应体与超时场景）
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redir-http":
+			http.Redirect(w, r, "http://www.cloudflare.com/ok", http.StatusFound)
+		case "/redir-evil":
+			http.Redirect(w, r, "https://evil.example.com/ips-v4", http.StatusFound)
+		case "/redir-allowed":
+			http.Redirect(w, r, "https://api.cloudflare.com/ok", http.StatusFound)
+		case "/redir-loop":
+			http.Redirect(w, r, "https://www.cloudflare.com/redir-loop", http.StatusFound)
+		case "/oversize":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(bytes.Repeat([]byte("a"), maxBodyBytes+1024))
+		case "/slow":
+			time.Sleep(400 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+		case "/ok":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(validBody))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	uParsed, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream url: %v", err)
+	}
+	proxySrv := startLocalConnectProxy(t, uParsed.Host)
+	defer proxySrv.Close()
+
+	// 配置 agent_release_proxy，验证代理路径与直连路径具有一致的下载安全策略
+	if err := st.SetSetting(ctx, releasesync.SettingReleaseProxy, proxySrv.URL); err != nil {
+		t.Fatalf("set agent_release_proxy: %v", err)
+	}
+
+	svc := New(cfg, st, slog.Default(), WithRetry(1, 0))
+	svc.httpTimeout = 200 * time.Millisecond
+
+	cli, cleanup, err := svc.buildHTTPClient(ctx)
+	if err != nil {
+		t.Fatalf("buildHTTPClient (proxy): %v", err)
+	}
+	defer cleanup()
+
+	// 仅为本地自签测试证书开启 InsecureSkipVerify，保留 policyRoundTripper 与 CheckRedirect 不变
+	prt, ok := cli.Transport.(*policyRoundTripper)
+	if !ok {
+		t.Fatalf("expected proxy client Transport to be *policyRoundTripper, got %T", cli.Transport)
+	}
+	if tr, ok := prt.base.(*http.Transport); ok {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+
+	// 1. 经代理时重定向到非 HTTPS（HTTP 降级）必须被拒绝
+	if _, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/redir-http"); !errors.Is(err, safehttp.ErrInvalidScheme) {
+		t.Fatalf("expected ErrInvalidScheme on HTTP redirect via proxy, got %v", err)
+	}
+
+	// 2. 经代理时重定向到非允许主机必须被拒绝
+	if _, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/redir-evil"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected host not allowed error on evil redirect via proxy, got %v", err)
+	}
+
+	// 3. 经代理时重定向超过上限（> 3 次）必须被拒绝
+	if _, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/redir-loop"); !errors.Is(err, safehttp.ErrTooManyRedirects) {
+		t.Fatalf("expected ErrTooManyRedirects via proxy, got %v", err)
+	}
+
+	// 4. 初始请求非 HTTPS 或非允许主机必须被拒绝
+	if _, err := svc.fetchURL(ctx, cli, "http://www.cloudflare.com/ok"); !errors.Is(err, safehttp.ErrInvalidScheme) {
+		t.Fatalf("expected ErrInvalidScheme for initial HTTP URL via proxy, got %v", err)
+	}
+	if _, err := svc.fetchURL(ctx, cli, "https://evil.example.com/ok"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected host not allowed for initial evil host via proxy, got %v", err)
+	}
+
+	// 5. 经代理时重定向到允许的官方 HTTPS 主机（www.cloudflare.com -> api.cloudflare.com）应成功
+	body, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/redir-allowed")
+	if err != nil {
+		t.Fatalf("expected redirect to allowed host api.cloudflare.com to succeed via proxy, got %v", err)
+	}
+	if string(body) != validBody {
+		t.Fatalf("unexpected body after allowed redirect: %q", string(body))
+	}
+
+	// 6. 经代理时响应体超过上限必须被拒绝
+	if _, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/oversize"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversize body rejection via proxy, got %v", err)
+	}
+
+	// 7. 经代理时超时必须生效
+	if _, err := svc.fetchURL(ctx, cli, "https://www.cloudflare.com/slow"); err == nil {
+		t.Fatal("expected timeout error on slow upstream via proxy")
+	}
+
+	// 8. 清除代理后，直连路径也具备完全一致的 HTTPS、主机白名单与重定向策略
+	if err := st.SetSetting(ctx, releasesync.SettingReleaseProxy, ""); err != nil {
+		t.Fatalf("clear agent_release_proxy: %v", err)
+	}
+	directCli, directCleanup, err := svc.buildHTTPClient(ctx)
+	if err != nil {
+		t.Fatalf("buildHTTPClient (direct): %v", err)
+	}
+	defer directCleanup()
+
+	if _, ok := directCli.Transport.(*policyRoundTripper); !ok {
+		t.Fatalf("expected direct client Transport to be *policyRoundTripper, got %T", directCli.Transport)
+	}
+	if directCli.Timeout != svc.httpTimeout {
+		t.Fatalf("expected direct client Timeout=%v, got %v", svc.httpTimeout, directCli.Timeout)
+	}
+	if _, err := svc.fetchURL(ctx, directCli, "http://www.cloudflare.com/ok"); !errors.Is(err, safehttp.ErrInvalidScheme) {
+		t.Fatalf("expected ErrInvalidScheme for initial HTTP URL on direct path, got %v", err)
+	}
+	if _, err := svc.fetchURL(ctx, directCli, "https://evil.example.com/ok"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected host not allowed on direct path, got %v", err)
+	}
+	// 直接验证直连 CheckRedirect 拒绝非 HTTPS、非允许主机与超次数重定向
+	mkReq := func(raw string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, raw, nil)
+		return r
+	}
+	if err := directCli.CheckRedirect(mkReq("http://www.cloudflare.com/ok"), []*http.Request{mkReq("https://www.cloudflare.com/ips-v4")}); !errors.Is(err, safehttp.ErrInvalidScheme) {
+		t.Fatalf("expected direct CheckRedirect to reject HTTP, got %v", err)
+	}
+	if err := directCli.CheckRedirect(mkReq("https://evil.example.com/ok"), []*http.Request{mkReq("https://www.cloudflare.com/ips-v4")}); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected direct CheckRedirect to reject disallowed host, got %v", err)
+	}
+	if err := directCli.CheckRedirect(mkReq("https://api.cloudflare.com/ok"), []*http.Request{mkReq("https://www.cloudflare.com/1"), mkReq("https://www.cloudflare.com/2"), mkReq("https://www.cloudflare.com/3")}); !errors.Is(err, safehttp.ErrTooManyRedirects) {
+		t.Fatalf("expected direct CheckRedirect to reject >3 redirects, got %v", err)
+	}
+	if err := directCli.CheckRedirect(mkReq("https://api.cloudflare.com/ok"), []*http.Request{mkReq("https://www.cloudflare.com/ips-v4")}); err != nil {
+		t.Fatalf("expected direct CheckRedirect to allow https://api.cloudflare.com, got %v", err)
 	}
 }
