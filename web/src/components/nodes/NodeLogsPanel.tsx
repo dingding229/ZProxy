@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { apiURL } from '@/api/http'
+import { nodeKeys } from '@/api/nodes'
 import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -41,12 +43,19 @@ import {
 import { NodeLogsTerminal } from './NodeLogsTerminal'
 import { pruneExpandedIds } from './nodeLogsUtils'
 
-const MAX_RECONNECT_ERRORS = 3
+const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000] as const
+const MAX_AUTO_RECONNECT_ATTEMPTS = 6
+
+interface ProbeFailureResult {
+  offline: boolean
+  fatal: boolean
+  message: string
+}
 
 async function probeStreamFailure(
   url: string,
   signal: AbortSignal,
-): Promise<{ offline: boolean; message: string }> {
+): Promise<ProbeFailureResult> {
   try {
     const resp = await fetch(url, { credentials: 'include', signal })
     if (resp.ok) {
@@ -56,7 +65,7 @@ async function probeStreamFailure(
       } catch {
         // ignore
       }
-      return { offline: false, message: '实时日志流连接中断，请点击重试' }
+      return { offline: false, fatal: false, message: '实时日志流连接中断，请点击重试' }
     }
     let code = ''
     let msg = ''
@@ -68,26 +77,26 @@ async function probeStreamFailure(
       // ignore non-JSON body
     }
     if (resp.status === 409 || code === 'node_offline') {
-      return { offline: true, message: '节点当前离线，无法建立实时日志流' }
+      return { offline: true, fatal: false, message: '节点当前离线，无法建立实时日志流' }
     }
     if (resp.status === 429 || code === 'sse_limit_exceeded') {
-      return { offline: false, message: '当前并发日志流已达上限，请先关闭其他日志页面后重试' }
+      return { offline: false, fatal: true, message: '当前并发日志流已达上限，请先关闭其他日志页面后重试' }
     }
     if (resp.status === 404 || code === 'not_found') {
-      return { offline: false, message: '节点不存在或已被删除' }
+      return { offline: false, fatal: true, message: '节点不存在或已被删除' }
     }
     if (resp.status === 501 || resp.status === 400) {
-      return { offline: false, message: msg || '当前 Agent 不支持该日志流参数' }
+      return { offline: false, fatal: true, message: msg || '当前 Agent 不支持该日志流参数' }
     }
     if (resp.status === 401 || resp.status === 403) {
-      return { offline: false, message: '登录会话已失效或无权限查看节点日志，请重新登录' }
+      return { offline: false, fatal: true, message: '登录会话已失效或无权限查看节点日志，请重新登录' }
     }
-    return { offline: false, message: msg || `日志流连接失败（HTTP ${resp.status}）` }
+    return { offline: false, fatal: false, message: msg || `日志流连接失败（HTTP ${resp.status}）` }
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      return { offline: false, message: '' }
+      return { offline: false, fatal: false, message: '' }
     }
-    return { offline: false, message: '无法连接主控日志流接口，请检查网络或稍后重试' }
+    return { offline: false, fatal: false, message: '无法连接主控日志流接口，请检查网络或稍后重试' }
   }
 }
 
@@ -116,6 +125,7 @@ export function NodeLogsPanel({
   showOpenInLogCenter = false,
   heightClassName = 'h-[360px]',
 }: NodeLogsPanelProps) {
+  const queryClient = useQueryClient()
   const [internalSource, setInternalSource] = useState<LogSource>('agent')
   const source: LogSource = controlledSource ?? internalSource
 
@@ -133,12 +143,16 @@ export function NodeLogsPanel({
   )
   const [errorMessage, setErrorMessage] = useState('')
   const [reconnectTick, setReconnectTick] = useState(0)
+  const [reconnectAttempt, setReconnectAttempt] = useState(0)
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set())
   const [copied, setCopied] = useState(false)
 
   const maxLines = Math.max(MAX_LINES, historyLines)
   const maxLinesRef = useRef(maxLines)
   maxLinesRef.current = maxLines
+
+  const nodeOnlineRef = useRef(nodeOnline)
+  nodeOnlineRef.current = nodeOnline
 
   const nextIdRef = useRef(1)
   const pausedRef = useRef(paused)
@@ -147,16 +161,33 @@ export function NodeLogsPanel({
   const esRef = useRef<EventSource | null>(null)
   const hiddenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const handshakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // B09：错误探测与 EventSource 生命周期解耦，仅在切换节点/来源/手动操作/卸载时取消
   const probeAbortRef = useRef<AbortController | null>(null)
+  const probeSeqRef = useRef(0)
+  // B08：断线退避重连状态与用户主动停止标记
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reconnectAttemptRef = useRef(0)
+  const userStoppedRef = useRef(false)
+
+  const cancelProbe = useCallback(() => {
+    probeSeqRef.current += 1
+    if (probeAbortRef.current) {
+      probeAbortRef.current.abort()
+      probeAbortRef.current = null
+    }
+  }, [])
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+    }
+  }, [])
 
   const closeCurrentStream = useCallback(() => {
     if (handshakeTimerRef.current !== null) {
       clearTimeout(handshakeTimerRef.current)
       handshakeTimerRef.current = null
-    }
-    if (probeAbortRef.current) {
-      probeAbortRef.current.abort()
-      probeAbortRef.current = null
     }
     if (esRef.current) {
       esRef.current.close()
@@ -164,12 +195,115 @@ export function NodeLogsPanel({
     }
   }, [])
 
-  // When autoStart is enabled and node transitions from offline -> online, start streaming automatically
+  const refreshNodeStatus = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: nodeKeys.all })
+    void queryClient.invalidateQueries({ queryKey: nodeKeys.detail(nodeId) })
+  }, [queryClient, nodeId])
+
+  const scheduleAutoReconnect = useCallback(
+    (reasonHint?: string, fallbackOffline = false) => {
+      if (userStoppedRef.current) {
+        clearReconnectTimer()
+        reconnectAttemptRef.current = 0
+        setReconnectAttempt(0)
+        setStreaming(false)
+        setConnState(nodeOnlineRef.current ? 'idle' : 'offline')
+        return
+      }
+      const nextAttempt = reconnectAttemptRef.current + 1
+      if (nextAttempt > MAX_AUTO_RECONNECT_ATTEMPTS) {
+        clearReconnectTimer()
+        reconnectAttemptRef.current = 0
+        setReconnectAttempt(0)
+        setStreaming(false)
+        if (fallbackOffline) {
+          setErrorMessage(reasonHint || '节点当前离线，多次重连仍未恢复，请稍后手动重试')
+          setConnState('offline')
+        } else {
+          setErrorMessage(reasonHint || '节点日志流多次自动重连失败，请检查节点状态后点击「重新连接」')
+          setConnState('error')
+        }
+        return
+      }
+      reconnectAttemptRef.current = nextAttempt
+      setReconnectAttempt(nextAttempt)
+      const delayMs = RECONNECT_BACKOFF_MS[(nextAttempt - 1) % RECONNECT_BACKOFF_MS.length]
+      const delaySec = Math.round(delayMs / 1000)
+      setErrorMessage(
+        reasonHint
+          ? `${reasonHint}（${delaySec} 秒后第 ${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS} 次自动重连）`
+          : `日志流连接已断开，${delaySec} 秒后第 ${nextAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS} 次自动重连…`,
+      )
+      setConnState('reconnecting')
+      clearReconnectTimer()
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null
+        setReconnectTick((t) => t + 1)
+      }, delayMs)
+    },
+    [clearReconnectTimer],
+  )
+
+  const runFailureProbe = useCallback(
+    (url: string, allowAutoReconnect: boolean) => {
+      cancelProbe()
+      const seq = ++probeSeqRef.current
+      const ctrl = new AbortController()
+      probeAbortRef.current = ctrl
+      void probeStreamFailure(url, ctrl.signal).then((res) => {
+        if (probeSeqRef.current !== seq || ctrl.signal.aborted) return
+        probeAbortRef.current = null
+        if (res.offline) {
+          refreshNodeStatus()
+        }
+        if (allowAutoReconnect && !res.fatal && !userStoppedRef.current) {
+          scheduleAutoReconnect(res.message, res.offline)
+          return
+        }
+        clearReconnectTimer()
+        reconnectAttemptRef.current = 0
+        setReconnectAttempt(0)
+        setStreaming(false)
+        if (res.offline) {
+          setErrorMessage(res.message || '节点当前离线，无法建立实时日志流')
+          setConnState('offline')
+        } else {
+          setErrorMessage(res.message || '无法建立节点日志流')
+          setConnState('error')
+        }
+      })
+    },
+    [cancelProbe, clearReconnectTimer, refreshNodeStatus, scheduleAutoReconnect],
+  )
+
+  // 切换节点/来源/历史行数或组件卸载时，统一清理独立的错误探测与重连定时器
   useEffect(() => {
-    if (autoStart && nodeOnline) {
+    return () => {
+      cancelProbe()
+      clearReconnectTimer()
+    }
+  }, [nodeId, source, historyLines, cancelProbe, clearReconnectTimer])
+
+  // 切换节点时重置用户主动停止与退避计数
+  useEffect(() => {
+    userStoppedRef.current = false
+    reconnectAttemptRef.current = 0
+    setReconnectAttempt(0)
+  }, [nodeId])
+
+  // When autoStart is enabled and node transitions from offline -> online (and user did not manually stop), start streaming automatically
+  useEffect(() => {
+    if (!nodeOnline || userStoppedRef.current) return
+    if (reconnectTimerRef.current !== null) {
+      // 节点轮询已观察到重新上线，立即提前触发重连而不必等完剩余退避
+      clearReconnectTimer()
+      setReconnectTick((t) => t + 1)
+      return
+    }
+    if (autoStart) {
       setStreaming(true)
     }
-  }, [autoStart, nodeOnline, nodeId])
+  }, [autoStart, nodeOnline, nodeId, clearReconnectTimer])
 
   useEffect(() => {
     pausedRef.current = paused
@@ -199,6 +333,11 @@ export function NodeLogsPanel({
       if (document.visibilityState === 'hidden') {
         clearHiddenTimer()
         hiddenTimerRef.current = setTimeout(() => {
+          userStoppedRef.current = true
+          clearReconnectTimer()
+          cancelProbe()
+          reconnectAttemptRef.current = 0
+          setReconnectAttempt(0)
           closeCurrentStream()
           setStreaming(false)
           setConnState('paused_hidden')
@@ -213,37 +352,51 @@ export function NodeLogsPanel({
       document.removeEventListener('visibilitychange', onVisibilityChange)
       clearHiddenTimer()
     }
-  }, [streaming, closeCurrentStream])
+  }, [streaming, closeCurrentStream, clearReconnectTimer, cancelProbe])
+
+  // 非流式状态下同步外部 nodeOnline 变化（保留 error/paused_hidden 状态不被覆盖）
+  useEffect(() => {
+    if (streaming) return
+    if (!nodeOnline) {
+      setConnState((prev) => (prev === 'error' ? prev : 'offline'))
+    } else {
+      setConnState((prev) => (prev === 'offline' ? 'idle' : prev))
+    }
+  }, [nodeOnline, streaming])
 
   // Manage EventSource lifecycle strictly with full cleanup on node/source/lines/unmount
   useEffect(() => {
     closeCurrentStream()
 
-    if (!nodeOnline) {
-      setStreaming(false)
-      setErrorMessage('')
-      setConnState('offline')
+    if (!streaming) {
+      setConnState((prev) =>
+        prev === 'paused_hidden' || prev === 'error' || prev === 'offline' ? prev : 'idle',
+      )
       return
     }
 
-    if (!streaming) {
-      setConnState((prev) =>
-        prev === 'paused_hidden' || prev === 'error' ? prev : 'idle',
-      )
+    const isAutoRetry = reconnectAttemptRef.current > 0
+    if (!nodeOnlineRef.current && !isAutoRetry) {
+      setStreaming(false)
+      setConnState('offline')
       return
     }
 
     let cancelled = false
     let everConnected = false
-    let reconnectErrors = 0
+    let clearedForReconnect = false
 
-    setLines([])
-    bufferRef.current = []
-    setBufferedCount(0)
-    setDroppedCount(0)
-    setExpandedIds(new Set())
-    setErrorMessage('')
-    setConnState('connecting')
+    if (!isAutoRetry) {
+      setLines([])
+      bufferRef.current = []
+      setBufferedCount(0)
+      setDroppedCount(0)
+      setExpandedIds(new Set())
+      setErrorMessage('')
+      setConnState('connecting')
+    } else {
+      setConnState('reconnecting')
+    }
 
     const url = apiURL(`api/nodes/${nodeId}/logs?source=${source}&lines=${historyLines}`)
     const es = new EventSource(url, { withCredentials: true })
@@ -259,15 +412,32 @@ export function NodeLogsPanel({
     handshakeTimerRef.current = setTimeout(() => {
       if (cancelled || everConnected) return
       closeCurrentStream()
-      setStreaming(false)
-      setErrorMessage('连接节点日志流超时，请确认节点在线且 Agent 版本支持实时日志回传')
-      setConnState('error')
+      if (isAutoRetry) {
+        scheduleAutoReconnect('连接节点日志流超时')
+      } else {
+        setStreaming(false)
+        setErrorMessage('连接节点日志流超时，请确认节点在线且 Agent 版本支持实时日志回传')
+        setConnState('error')
+      }
     }, HANDSHAKE_TIMEOUT_MS)
 
     const markConnected = () => {
       everConnected = true
-      reconnectErrors = 0
       clearHandshakeTimer()
+      clearReconnectTimer()
+      cancelProbe()
+      if (isAutoRetry && !clearedForReconnect) {
+        clearedForReconnect = true
+        setLines([])
+        bufferRef.current = []
+        setBufferedCount(0)
+        setDroppedCount(0)
+        setExpandedIds(new Set())
+      }
+      if (reconnectAttemptRef.current !== 0) {
+        reconnectAttemptRef.current = 0
+        setReconnectAttempt(0)
+      }
       setErrorMessage('')
       setConnState('connected')
     }
@@ -339,10 +509,19 @@ export function NodeLogsPanel({
         if (st.state === 'connected') markConnected()
         else if (st.state === 'node_offline') {
           closeCurrentStream()
-          setStreaming(false)
-          setConnState('offline')
+          refreshNodeStatus()
+          if (everConnected || isAutoRetry) {
+            scheduleAutoReconnect('节点暂时离线', true)
+          } else {
+            setStreaming(false)
+            setErrorMessage('节点当前离线，无法建立实时日志流')
+            setConnState('offline')
+          }
         } else if (st.state === 'unsupported' || st.state === 'error') {
           closeCurrentStream()
+          clearReconnectTimer()
+          reconnectAttemptRef.current = 0
+          setReconnectAttempt(0)
           setStreaming(false)
           setErrorMessage(st.message || '当前 Agent 不支持该日志流')
           setConnState('error')
@@ -352,62 +531,57 @@ export function NodeLogsPanel({
       }
     })
 
-    // Named `event: close`
+    // Named `event: close`（服务端在 Agent 断线时下发）：刷新节点状态并按退避策略主动重连（B08）
     es.addEventListener('close', () => {
       if (cancelled) return
       closeCurrentStream()
-      setStreaming(false)
-      setConnState('offline')
+      refreshNodeStatus()
+      scheduleAutoReconnect('节点连接已断开', true)
     })
 
     es.onerror = () => {
       if (cancelled) return
-      // Initial handshake failed (e.g. 409 node_offline, 429 limit, 501 unsupported) — stop spinning
-      if (!everConnected || es.readyState === EventSource.CLOSED) {
-        closeCurrentStream()
+      closeCurrentStream()
+      // B08 + B09：已连接过或在重连周期内断开 → 走有上限退避自动重连；
+      // 首次连接失败 → 立即执行与 EventSource 解耦的错误探测，把具体原因写回界面。
+      const allowAutoReconnect = everConnected || isAutoRetry
+      if (!allowAutoReconnect) {
         setStreaming(false)
-        const ctrl = new AbortController()
-        probeAbortRef.current = ctrl
-        void probeStreamFailure(url, ctrl.signal).then((res) => {
-          if (cancelled || ctrl.signal.aborted) return
-          if (res.offline) {
-            setErrorMessage('')
-            setConnState('offline')
-          } else {
-            setErrorMessage(res.message || '无法建立节点日志流')
-            setConnState('error')
-          }
-        })
+        runFailureProbe(url, false)
         return
       }
-
-      reconnectErrors += 1
-      if (reconnectErrors >= MAX_RECONNECT_ERRORS) {
-        closeCurrentStream()
-        setStreaming(false)
-        setErrorMessage('节点日志流多次重连失败，请检查节点连接状态后手动重试')
-        setConnState('error')
-        return
-      }
-      setConnState('reconnecting')
+      refreshNodeStatus()
+      runFailureProbe(url, true)
     }
 
     return () => {
       cancelled = true
       clearHandshakeTimer()
-      if (probeAbortRef.current) {
-        probeAbortRef.current.abort()
-        probeAbortRef.current = null
-      }
       if (esRef.current === es) {
         esRef.current = null
       }
       es.close()
     }
-  }, [nodeId, nodeOnline, source, historyLines, streaming, reconnectTick, closeCurrentStream])
+  }, [
+    nodeId,
+    source,
+    historyLines,
+    streaming,
+    reconnectTick,
+    closeCurrentStream,
+    clearReconnectTimer,
+    cancelProbe,
+    refreshNodeStatus,
+    scheduleAutoReconnect,
+    runFailureProbe,
+  ])
 
   const handleSourceChange = (next: LogSource) => {
     if (next === source) return
+    cancelProbe()
+    clearReconnectTimer()
+    reconnectAttemptRef.current = 0
+    setReconnectAttempt(0)
     closeCurrentStream()
     setLines([])
     bufferRef.current = []
@@ -425,11 +599,19 @@ export function NodeLogsPanel({
   const handleHistoryLinesChange = (raw: string) => {
     const next = Number(raw)
     if (!Number.isFinite(next) || next <= 0 || next === historyLines) return
+    cancelProbe()
+    clearReconnectTimer()
+    reconnectAttemptRef.current = 0
+    setReconnectAttempt(0)
     setHistoryLines(next)
   }
 
   const handleStartStreaming = () => {
-    if (!nodeOnline) return
+    userStoppedRef.current = false
+    cancelProbe()
+    clearReconnectTimer()
+    reconnectAttemptRef.current = 0
+    setReconnectAttempt(0)
     setPaused(false)
     setErrorMessage('')
     setConnState('connecting')
@@ -438,6 +620,11 @@ export function NodeLogsPanel({
   }
 
   const handleStopStreaming = () => {
+    userStoppedRef.current = true
+    cancelProbe()
+    clearReconnectTimer()
+    reconnectAttemptRef.current = 0
+    setReconnectAttempt(0)
     closeCurrentStream()
     setStreaming(false)
     setPaused(false)
@@ -552,7 +739,7 @@ export function NodeLogsPanel({
             {connState === 'reconnecting' && (
               <Badge variant="destructive">
                 <Loader2 className="size-3 animate-spin" />
-                断线重连中…
+                断线重连中{reconnectAttempt > 0 ? `（${reconnectAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS}）` : '…'}
               </Badge>
             )}
             {connState === 'offline' && (
@@ -602,13 +789,13 @@ export function NodeLogsPanel({
             <Button
               variant="default"
               size="xs"
-              disabled={!nodeOnline}
+              disabled={!nodeOnline && connState !== 'error' && connState !== 'offline'}
               onClick={handleStartStreaming}
             >
               <Play className="size-3.5" />
               {connState === 'paused_hidden'
                 ? '继续查看'
-                : connState === 'error'
+                : connState === 'error' || connState === 'offline'
                   ? '重新连接'
                   : '开始查看实时日志'}
             </Button>
@@ -703,23 +890,50 @@ export function NodeLogsPanel({
             <Button
               variant="destructive-outline"
               size="xs"
-              onClick={() => setReconnectTick((t) => t + 1)}
+              onClick={() => {
+                clearReconnectTimer()
+                setReconnectTick((t) => t + 1)
+              }}
             >
               <RefreshCw className="size-3.5" />
-              重连
+              立即重连
             </Button>
           )}
         </div>
       </div>
 
-      {/* Error banner when lines already exist */}
-      {connState === 'error' && lines.length > 0 && (
+      {/* Auto-reconnecting banner (B08) */}
+      {connState === 'reconnecting' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-4 py-2 text-[12px] text-warning">
+          <span className="flex items-center gap-1.5">
+            <Loader2 className="size-3.5 shrink-0 animate-spin" />
+            {errorMessage || '节点日志流已断开，正在尝试自动重连…'}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                clearReconnectTimer()
+                setReconnectTick((t) => t + 1)
+              }}
+            >
+              <RefreshCw className="size-3" />
+              立即重连
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Error banner when lines already exist, or offline detected by failure probe */}
+      {((connState === 'error' && lines.length > 0) ||
+        (connState === 'offline' && Boolean(errorMessage))) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-[12px] text-destructive">
           <span className="flex items-center gap-1.5">
             <AlertTriangle className="size-3.5 shrink-0" />
             {errorMessage || '节点日志流已断开'}
           </span>
-          <Button variant="destructive-outline" size="xs" disabled={!nodeOnline} onClick={handleStartStreaming}>
+          <Button variant="destructive-outline" size="xs" onClick={handleStartStreaming}>
             <RefreshCw className="size-3" />
             重新连接
           </Button>
@@ -752,7 +966,7 @@ export function NodeLogsPanel({
 
       <NodeLogsTerminal
         termRef={termRef}
-        nodeOnline={nodeOnline}
+        nodeOnline={nodeOnline && connState !== 'offline'}
         streaming={streaming}
         connState={connState}
         errorMessage={errorMessage}
