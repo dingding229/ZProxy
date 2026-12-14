@@ -35,6 +35,33 @@ func (s *Server) registerV9CRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/users/{id}/access-rules", s.handleListUserEffectiveAccessRules)
 }
 
+// FilterAccessRulesForCapabilities 按节点能力过滤访问控制规则：
+// 不具备 CapAccessRuleDomainRegex 的老版本 Agent 不下发 domain_regex 规则，避免未知类型或行为不一致。
+func FilterAccessRulesForCapabilities(apply wire.AccessRulesApply, capabilitiesJSON string) wire.AccessRulesApply {
+	if store.NodeHasCapability(capabilitiesJSON, wire.CapAccessRuleDomainRegex) {
+		return apply
+	}
+	hasRegex := false
+	for _, r := range apply.Rules {
+		if r.MatchType == wire.AccessRuleMatchDomainRegex {
+			hasRegex = true
+			break
+		}
+	}
+	if !hasRegex {
+		return apply
+	}
+	filtered := make([]wire.AccessRuleSpec, 0, len(apply.Rules))
+	for _, r := range apply.Rules {
+		if r.MatchType == wire.AccessRuleMatchDomainRegex {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	apply.Rules = filtered
+	return apply
+}
+
 func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
 	if s.hub == nil || s.store == nil {
 		return
@@ -44,8 +71,15 @@ func (s *Server) pushAccessRulesToNode(ctx context.Context, nodeID int64) {
 		s.log.Error("build access rules for node failed", "node_id", nodeID, "err", err)
 		return
 	}
-	if err := s.hub.Send(nodeID, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
-		s.log.Error("push access rules to node failed", "node_id", nodeID, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
+	var capsJSON string
+	if node, err := s.store.GetNode(ctx, nodeID); err == nil {
+		capsJSON = node.CapabilitiesJSON
+	} else {
+		s.log.Warn("load node capabilities before pushing access rules failed", "node_id", nodeID, "err", err)
+	}
+	nodeApply := FilterAccessRulesForCapabilities(apply, capsJSON)
+	if err := s.hub.Send(nodeID, wire.TypeAccessRulesApply, nodeApply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+		s.log.Error("push access rules to node failed", "node_id", nodeID, "revision", nodeApply.Revision, "mode", nodeApply.AccessControlMode, "err", err)
 	}
 }
 
@@ -58,9 +92,18 @@ func (s *Server) broadcastAccessRules(ctx context.Context) {
 		s.log.Error("build access rules for broadcast failed", "err", err)
 		return
 	}
+	capsByNode := make(map[int64]string)
+	if nodes, err := s.store.ListNodes(ctx); err == nil {
+		for _, n := range nodes {
+			capsByNode[n.ID] = n.CapabilitiesJSON
+		}
+	} else {
+		s.log.Warn("list nodes for access rules capability filter failed", "err", err)
+	}
 	for _, nid := range s.hub.OnlineNodeIDs() {
-		if err := s.hub.Send(nid, wire.TypeAccessRulesApply, apply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
-			s.log.Error("broadcast access rules to node failed", "node_id", nid, "revision", apply.Revision, "mode", apply.AccessControlMode, "err", err)
+		nodeApply := FilterAccessRulesForCapabilities(apply, capsByNode[nid])
+		if err := s.hub.Send(nid, wire.TypeAccessRulesApply, nodeApply); err != nil && !errors.Is(err, hub.ErrNodeOffline) {
+			s.log.Error("broadcast access rules to node failed", "node_id", nid, "revision", nodeApply.Revision, "mode", nodeApply.AccessControlMode, "err", err)
 		}
 	}
 }
@@ -132,6 +175,18 @@ func validateAccessRuleInput(matchType, pattern, action, scopeType string, scope
 	default:
 		return "", "", "", "", "scope_type must be global, plan, or user"
 	}
+	if mt == wire.AccessRuleMatchDomainRegex {
+		if pat == "" {
+			return "", "", "", "", "正则表达式不能为空"
+		}
+		if len(pat) > router.MaxAccessDomainRegexLen {
+			return "", "", "", "", fmt.Sprintf("正则表达式长度不能超过 %d 个字符", router.MaxAccessDomainRegexLen)
+		}
+		if _, err := router.CompileAccessDomainRegex(pat); err != nil {
+			return "", "", "", "", err.Error()
+		}
+		return mt, pat, act, st, ""
+	}
 	if pat == "" || len(pat) > 256 {
 		return "", "", "", "", "pattern is required (1-256 chars)"
 	}
@@ -159,9 +214,16 @@ func validateAccessRuleInput(matchType, pattern, action, scopeType string, scope
 			return "", "", "", "", "protocol must be one of bittorrent, tls, http, quic"
 		}
 	default:
-		return "", "", "", "", "match_type must be one of domain, domain_suffix, domain_keyword, ip_cidr, port, protocol"
+		return "", "", "", "", "match_type must be one of domain, domain_suffix, domain_keyword, domain_regex, ip_cidr, port, protocol"
 	}
 	return mt, pat, act, st, ""
+}
+
+type unsupportedRegexNode struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	AgentVersion string `json:"agent_version"`
+	Online       bool   `json:"online"`
 }
 
 func (s *Server) handleListAccessRules(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +232,27 @@ func (s *Server) handleListAccessRules(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleListAccessRules", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+	unsupported := make([]unsupportedRegexNode, 0)
+	if nodes, err := s.store.ListNodes(r.Context()); err == nil {
+		for _, n := range nodes {
+			online := s.hub != nil && s.hub.Online(n.ID)
+			if !online && n.LastSeenAt == 0 {
+				continue
+			}
+			if !store.NodeHasCapability(n.CapabilitiesJSON, wire.CapAccessRuleDomainRegex) {
+				unsupported = append(unsupported, unsupportedRegexNode{
+					ID:           n.ID,
+					Name:         n.Name,
+					AgentVersion: n.AgentVersion,
+					Online:       online,
+				})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rules":                   rules,
+		"unsupported_regex_nodes": unsupported,
+	})
 }
 
 func (s *Server) handleCreateAccessRule(w http.ResponseWriter, r *http.Request) {

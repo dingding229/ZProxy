@@ -10,6 +10,7 @@ import {
   type AccessRule,
   type AccessRuleTestResponse,
   type SaveAccessRuleRequest,
+  type UnsupportedRegexNode,
   type UserOnlineIPsResponse,
 } from './types'
 
@@ -60,8 +61,19 @@ export const accessRuleKeys = {
   byUser: (userId: number) => ['access-rules', 'user', userId] as const,
 }
 
-export async function listAccessRules(): Promise<AccessRule[]> {
+export async function listAccessRulesWithMeta(): Promise<{
+  rules: AccessRule[]
+  unsupportedRegexNodes: UnsupportedRegexNode[]
+}> {
   const res = await requestJSON('api/access-rules', accessRulesListResponseSchema)
+  return {
+    rules: res.rules,
+    unsupportedRegexNodes: res.unsupported_regex_nodes,
+  }
+}
+
+export async function listAccessRules(): Promise<AccessRule[]> {
+  const res = await listAccessRulesWithMeta()
   return res.rules
 }
 
@@ -110,6 +122,13 @@ export function useAccessRules() {
   return useQuery({
     queryKey: accessRuleKeys.all,
     queryFn: listAccessRules,
+  })
+}
+
+export function useAccessRulesWithMeta() {
+  return useQuery({
+    queryKey: [...accessRuleKeys.all, 'meta'] as const,
+    queryFn: listAccessRulesWithMeta,
   })
 }
 

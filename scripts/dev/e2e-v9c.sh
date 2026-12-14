@@ -106,6 +106,7 @@ remote "docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
 
 remote "docker run -d --name $ECHO_CTR --network $DEV_NET \
   --network-alias blocked.v9c.example \
+  --network-alias regex-hit.v9c.example \
   --network-alias logged.v9c.example \
   --network-alias allowed.v9c.example \
   node:22-bookworm node -e 'require(\"http\").createServer((req,res)=>{res.end(\"V9C_OK\")}).listen(18080,\"0.0.0.0\")' >/dev/null"
@@ -141,9 +142,13 @@ sys.exit(1)
 
 wait_applied "$NODE_ID" 2 || fail "inbounds did not apply"
 
-echo "[3/6] Creating global block rule (blocked.v9c.example) and log rule (logged.v9c.example)..."
+echo "[3/6] Creating global block rule (blocked.v9c.example), domain_regex block rule (regex-hit.v9c.example), and log rule (logged.v9c.example)..."
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"Block test domain\",\"match_type\":\"domain_suffix\",\"pattern\":\"blocked.v9c.example\",\"action\":\"block\",\"scope_type\":\"global\",\"priority\":10,\"enabled\":true}' \
+  $BASE_URL/api/access-rules >/dev/null"
+
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"Regex block test\",\"match_type\":\"domain_regex\",\"pattern\":\"(^|\\\\.)regex-hit\\\\.v9c\\\\.example$\",\"action\":\"block\",\"scope_type\":\"global\",\"priority\":15,\"enabled\":true}' \
   $BASE_URL/api/access-rules >/dev/null"
 
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
@@ -157,6 +162,14 @@ import json, sys
 d = json.load(sys.stdin)
 assert d.get("matched") is True and d["rule"]["action"] == "block", d
 ' || fail "access-rules test endpoint failed: $TEST_RES"
+
+TEST_REGEX_RES="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"user_id\":$USER_ID,\"host\":\"www.xunlei.com\",\"port\":443}' $BASE_URL/api/access-rules/test")"
+printf '%s' "$TEST_REGEX_RES" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("matched") is True and d["rule"]["match_type"] == "domain_regex" and d["rule"]["action"] == "block", d
+' || fail "built-in default domain_regex test failed: $TEST_REGEX_RES"
 
 sleep 2
 
@@ -217,6 +230,10 @@ if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-
   fail "expected SS blocked.v9c.example to be blocked"
 fi
 
+if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-time 5 -x socks5h://$SB_CTR:1080 http://regex-hit.v9c.example:18080/ >/dev/null 2>&1"; then
+  fail "expected SS regex-hit.v9c.example to be blocked by domain_regex"
+fi
+
 # Snell v6 (audited): allowed & logged pass, blocked fails via NXDOMAIN
 SN_ALLOW=""
 for i in $(seq 1 10); do
@@ -233,6 +250,10 @@ if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-
   fail "expected Snell blocked.v9c.example to be blocked"
 fi
 
+if remote "docker run --rm --network $DEV_NET curlimages/curl:8.11.1 -fsS --max-time 5 -x socks5h://$MH_CTR:10806 http://regex-hit.v9c.example:18080/ >/dev/null 2>&1"; then
+  fail "expected Snell regex-hit.v9c.example to be blocked by domain_regex"
+fi
+
 echo "[6/6] Verifying access log entries contain action=block and action=log..."
 ACCESS_JSON=""
 ACCESS_OK=0
@@ -243,10 +264,12 @@ import json, sys
 d = json.load(sys.stdin)
 entries = d.get("entries") or []
 has_ss_block = any(e.get("action") == "block" and "blocked.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "ss-v9c" for e in entries)
+has_ss_regex_block = any(e.get("action") == "block" and "regex-hit.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "ss-v9c" for e in entries)
 has_snell_block = any(e.get("action") == "block" and "blocked.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "snell-v9c" for e in entries)
+has_snell_regex_block = any(e.get("action") == "block" and "regex-hit.v9c.example" in (e.get("destination") or "") and e.get("inbound") == "snell-v9c" for e in entries)
 has_log = any(e.get("action") == "log" and "logged.v9c.example" in (e.get("destination") or "") for e in entries)
-assert has_ss_block and has_snell_block and has_log
-print(f"Verified access log actions (total={len(entries)}, ss_block={has_ss_block}, snell_block={has_snell_block}, log={has_log})")
+assert has_ss_block and has_ss_regex_block and has_snell_block and has_snell_regex_block and has_log
+print(f"Verified access log actions (total={len(entries)}, ss_block={has_ss_block}, ss_regex={has_ss_regex_block}, snell_block={has_snell_block}, snell_regex={has_snell_regex_block}, log={has_log})")
 ' 2>/dev/null; then
     ACCESS_OK=1
     break

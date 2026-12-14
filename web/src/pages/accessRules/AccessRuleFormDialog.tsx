@@ -146,6 +146,14 @@ export function AccessRuleFormDialog({
             onChange={(e) => onPatternChange(e.target.value)}
             placeholder={currentMatchMeta?.placeholder ?? ''}
           />
+          {matchType === 'domain_regex' && (
+            <p className="text-xs text-muted-foreground">
+              使用 Go RE2 正则语法，匹配目标域名（不区分大小写，自动去除末尾点），最长 2048 字符。示例：
+              <code className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
+                (^|\.)(xunlei|thunder)(\.|$)
+              </code>
+            </p>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">

@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增
+- **访问规则支持域名正则（`domain_regex`）与内置默认审计规则**（需要 Agent `1.0.2` 及以上）：
+  - `wire` 新增 `AccessRuleMatchDomainRegex = "domain_regex"` 与能力标识 `access_rule.domain_regex.v1`；主控保存时使用 Go RE2 语法校验（不区分大小写，长度上限 2048），Agent 在 `router` 与 Snell 审计 DNS 两条路径预编译并缓存正则（热替换重新编译，单条异常仅跳过并告警）。对未上报 `access_rule.domain_regex.v1` 的老版本 Agent，主控下发时自动过滤 `domain_regex` 规则并在访问规则页提示升级。
+  - 新增迁移 `00006_default_audit_rules.sql` 幂等写入 6 条全局拦截默认审计规则（优先级 1000 起，用户可编辑/停用/删除）：BT/P2P 特征、迅雷与 P2P 下载、敏感站点、矿池、安全软件与测速，以及 `protocol=bittorrent` 规则。
+  - 访问规则页新增「域名正则」匹配类型、RE2 示例提示、作用域筛选（全部 / 全局 / 套餐 / 用户）、长正则截断与悬停查看；用户详情页「生效的审计规则」卡片展示全局、套餐与用户专属生效规则并标明来源。
+
 ---
 
 ## [1.0.5] - 2026-12-14

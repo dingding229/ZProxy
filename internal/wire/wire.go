@@ -64,7 +64,8 @@ const (
 
 // Agent 能力标识（Hello.Capabilities）。
 const (
-	CapSnell = "snell.v1" // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapSnell                 = "snell.v1"                  // 节点具备可用的 snell-server（内置或显式配置）（SN1）
+	CapAccessRuleDomainRegex = "access_rule.domain_regex.v1" // 节点支持 domain_regex 访问控制规则匹配（AUDITREGEX）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -998,6 +999,7 @@ const (
 	AccessRuleMatchDomain        = "domain"
 	AccessRuleMatchDomainSuffix  = "domain_suffix"
 	AccessRuleMatchDomainKeyword = "domain_keyword"
+	AccessRuleMatchDomainRegex   = "domain_regex"
 	AccessRuleMatchIPCIDR        = "ip_cidr"
 	AccessRuleMatchPort          = "port"
 	AccessRuleMatchProtocol      = "protocol"

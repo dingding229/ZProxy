@@ -519,7 +519,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	var caps []string
+	caps := []string{wire.CapAccessRuleDomainRegex}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 	}

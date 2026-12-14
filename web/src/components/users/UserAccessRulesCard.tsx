@@ -16,6 +16,7 @@ const MATCH_TYPE_LABEL: Record<string, string> = {
   domain: '完整域名',
   domain_suffix: '域名后缀',
   domain_keyword: '域名关键词',
+  domain_regex: '域名正则',
   ip_cidr: 'IP / CIDR',
   port: '端口',
   protocol: '协议',
@@ -24,7 +25,7 @@ const MATCH_TYPE_LABEL: Record<string, string> = {
 const SCOPE_LABEL: Record<string, string> = {
   global: '全局',
   plan: '套餐',
-  user: '用户',
+  user: '用户专属',
 }
 
 export function UserAccessRulesCard({ userId }: { userId: number }) {
@@ -37,7 +38,7 @@ export function UserAccessRulesCard({ userId }: { userId: number }) {
         <div>
           <CardTitle className="flex items-center gap-2 text-base">
             <ShieldBan className="size-4 text-muted-foreground" />
-            生效访问控制规则
+            生效的审计规则
           </CardTitle>
           <CardDescription className="mt-1">
             包含全局规则、该用户活跃套餐绑定的规则及用户专属规则（按优先级从高到低匹配；未开启访问日志的 Snell 入站规则不生效）。
@@ -53,7 +54,7 @@ export function UserAccessRulesCard({ userId }: { userId: number }) {
       <CardContent>
         {rules.length === 0 ? (
           <div className="py-5 text-center text-sm text-muted-foreground">
-            当前没有对该用户生效的访问控制规则
+            当前没有对该用户生效的审计规则
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -61,26 +62,42 @@ export function UserAccessRulesCard({ userId }: { userId: number }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>优先级</TableHead>
+                  <TableHead>名称</TableHead>
                   <TableHead>类型</TableHead>
                   <TableHead>匹配模式</TableHead>
                   <TableHead>动作</TableHead>
-                  <TableHead>作用域</TableHead>
+                  <TableHead>来源</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rules.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-mono text-xs">{r.priority}</TableCell>
-                    <TableCell className="text-xs">{MATCH_TYPE_LABEL[r.match_type] ?? r.match_type}</TableCell>
-                    <TableCell className="font-mono text-xs">{r.pattern}</TableCell>
+                    <TableCell className="text-xs font-medium">{r.name || '—'}</TableCell>
+                    <TableCell className="text-xs whitespace-nowrap">
+                      {MATCH_TYPE_LABEL[r.match_type] ?? r.match_type}
+                    </TableCell>
+                    <TableCell className="max-w-[260px] truncate font-mono text-xs" title={r.pattern}>
+                      {r.pattern}
+                    </TableCell>
                     <TableCell>
                       <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
                         {r.action === 'block' ? '拦截' : '仅记录'}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {SCOPE_LABEL[r.scope_type] ?? r.scope_type}
-                      {r.scope_type !== 'global' ? ` #${r.scope_id}` : ''}
+                    <TableCell className="text-xs whitespace-nowrap">
+                      <Badge
+                        variant={
+                          r.scope_type === 'user'
+                            ? 'teal'
+                            : r.scope_type === 'plan'
+                              ? 'info'
+                              : 'default'
+                        }
+                      >
+                        {SCOPE_LABEL[r.scope_type] ?? r.scope_type}
+                        {r.scope_type === 'plan' ? ` #${r.scope_id}` : ''}
+                      </Badge>
                     </TableCell>
                   </TableRow>
                 ))}

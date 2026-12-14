@@ -74,7 +74,7 @@ func (c *AuditController) buildDNSHooks(b auditUserBinding) userDNSHooks {
 				return wire.AccessRuleSpec{}, false
 			}
 			switch rule.MatchType {
-			case wire.AccessRuleMatchDomain, wire.AccessRuleMatchDomainSuffix, wire.AccessRuleMatchDomainKeyword:
+			case wire.AccessRuleMatchDomain, wire.AccessRuleMatchDomainSuffix, wire.AccessRuleMatchDomainKeyword, wire.AccessRuleMatchDomainRegex:
 				return rule, true
 			default:
 				return wire.AccessRuleSpec{}, false
