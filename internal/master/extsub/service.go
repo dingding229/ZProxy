@@ -26,7 +26,11 @@ const (
 	previewWindow       = 1 * time.Minute
 	previewMaxPerWindow = 6
 	schedulerTick       = 1 * time.Minute
+	maxFailureBackoff   = 24 * time.Hour
 )
+
+// ErrStaleConfigGen 表示条件提交因来源配置代次变化或数据库已切换而被拒绝（C08/D08/D09）。
+var ErrStaleConfigGen = errors.New("来源配置已变更，旧拉取结果已丢弃")
 
 // BgJobStarter 将后台刷新任务接入主控数据库恢复屏障（CS02）。
 type BgJobStarter func(name string) (ctx context.Context, done func(), ok bool)
@@ -51,10 +55,11 @@ type Service struct {
 	sem        chan struct{}
 	userSemMap sync.Map // userID(int64) -> chan struct{} (cap 1)
 
-	// 限流：手动刷新每来源每 5 分钟最多 1 次；预览每用户每分钟最多 6 次
+	// 限流与失败退避（D06）：手动刷新每来源每 5 分钟最多 1 次；预览每用户每分钟最多 6 次；连续失败指数退避
 	rateMu        sync.Mutex
 	lastManualRef map[int64]time.Time
 	previewHits   map[int64][]time.Time
+	failStreak    map[int64]int
 
 	syncingMu sync.Mutex
 	syncing   map[int64]int
@@ -78,6 +83,7 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger) *Service {
 		sem:           make(chan struct{}, maxWorkers),
 		lastManualRef: make(map[int64]time.Time),
 		previewHits:   make(map[int64][]time.Time),
+		failStreak:    make(map[int64]int),
 		syncing:       make(map[int64]int),
 		nowFn:         time.Now,
 		stopCh:        make(chan struct{}),
@@ -167,6 +173,7 @@ func (s *Service) ResetOnRestore() {
 	s.rateMu.Lock()
 	clear(s.lastManualRef)
 	clear(s.previewHits)
+	clear(s.failStreak)
 	s.rateMu.Unlock()
 
 	s.syncingMu.Lock()
@@ -359,6 +366,53 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
+// ResetSourceFailStreak 在来源配置变更或成功刷新后重置其连续失败计数（D06）。
+func (s *Service) ResetSourceFailStreak(sourceID int64) {
+	if s == nil {
+		return
+	}
+	s.rateMu.Lock()
+	delete(s.failStreak, sourceID)
+	s.rateMu.Unlock()
+}
+
+func (s *Service) recordSourceFailure(sourceID int64) {
+	s.rateMu.Lock()
+	s.failStreak[sourceID]++
+	s.rateMu.Unlock()
+}
+
+// ShouldSkipDueToBackoff 判断失败来源当前是否仍处于指数退避期内（D06）。
+// 下限为管理员配置的 minRefreshMin，连续失败按 1x/2x/4x... 指数增长，上限 24 小时。
+func (s *Service) ShouldSkipDueToBackoff(src store.UserExtSource, now int64, minRefreshMin int) bool {
+	if src.LastStatus != store.ExtSourceStatusError || src.LastFetchAt <= 0 {
+		return false
+	}
+	// 配置在最近一次尝试之后有变更时允许立即尝试 1 次
+	if src.LastFetchAt < src.UpdatedAt {
+		return false
+	}
+	if minRefreshMin < 1 {
+		minRefreshMin = 30
+	}
+	s.rateMu.Lock()
+	streak := s.failStreak[src.ID]
+	s.rateMu.Unlock()
+	if streak < 1 {
+		streak = 1
+	}
+	shift := streak - 1
+	if shift > 6 {
+		shift = 6
+	}
+	backoffSec := (int64(minRefreshMin) * 60) << shift
+	maxSec := int64(maxFailureBackoff / time.Second)
+	if backoffSec > maxSec {
+		backoffSec = maxSec
+	}
+	return (now - src.LastFetchAt) < backoffSec
+}
+
 func (s *Service) runScheduledTick(parentCtx context.Context) {
 	done := watchdog.Begin(WatchdogJobName)
 	defer func() { done(nil) }()
@@ -369,11 +423,18 @@ func (s *Service) runScheduledTick(parentCtx context.Context) {
 	}
 	defer jobDone()
 
+	now := store.Now()
 	globalEnabled, lim := s.LoadSettings(jobCtx)
-	due, err := s.store.ListDueURLSources(jobCtx, store.Now(), lim.MinRefreshMin, globalEnabled)
+	rawDue, err := s.store.ListDueURLSources(jobCtx, now, lim.MinRefreshMin, globalEnabled)
 	if err != nil {
 		s.log.Warn("extsub: list due url sources failed", "err", err)
 		return
+	}
+	due := make([]store.UserExtSource, 0, len(rawDue))
+	for _, src := range rawDue {
+		if !s.ShouldSkipDueToBackoff(src, now, lim.MinRefreshMin) {
+			due = append(due, src)
+		}
 	}
 	if len(due) == 0 {
 		return
@@ -452,7 +513,11 @@ func (s *Service) EnqueueRefresh(src store.UserExtSource) {
 		timeout := time.Duration(lim.FetchTimeoutSec)*time.Second + 15*time.Second
 		ctx, cancel := context.WithTimeout(jobCtx, timeout)
 		defer cancel()
-		_ = s.refreshSourceLocked(ctx, src.UserID, src.ID, true)
+		if err := s.refreshSourceLocked(ctx, src.UserID, src.ID, true); err != nil && errors.Is(err, context.DeadlineExceeded) {
+			// D08：排队超时未能进入拉取时落盘明确错误，避免来源永久停留在 never
+			dbInstID := s.store.CurrentDBInstanceID()
+			_, _ = s.store.SaveExtSourceFetchErrorIfMatch(context.Background(), dbInstID, src.UserID, src.ID, src.ConfigGen, store.Now(), "后台刷新排队超时，请稍后重试")
+		}
 	})
 }
 
@@ -536,6 +601,7 @@ func (s *Service) refreshSourceLocked(ctx context.Context, userID, sourceID int6
 		TestAllowCIDR: s.getTestAllowCIDR(),
 	})
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, logx.SanitizeError("", err.Error(), 256))
 		return err
 	}
@@ -543,7 +609,7 @@ func (s *Service) refreshSourceLocked(ctx context.Context, userID, sourceID int6
 	// C06：HTTP 304 时，使用当前配置对原始缓存重新执行处理流水线；若缺少原始缓存则去掉 ETag 重新拉取一次
 	if res.NotModified {
 		if hasCache && cache.RawJSONEnc != "" {
-			return s.reprocessRawEncIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, cache.RawJSONEnc, opts)
+			return s.reprocessRawEncIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, cache.RawJSONEnc, opts, true)
 		}
 		res, err = s.fetcher.Fetch(ctx, rawURL, FetchOptions{
 			MaxBytes:      int64(lim.MaxBytes),
@@ -554,6 +620,7 @@ func (s *Service) refreshSourceLocked(ctx context.Context, userID, sourceID int6
 			TestAllowCIDR: s.getTestAllowCIDR(),
 		})
 		if err != nil {
+			s.recordSourceFailure(sourceID)
 			_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, logx.SanitizeError("", err.Error(), 256))
 			return err
 		}
@@ -568,19 +635,23 @@ func (s *Service) reprocessRawEncIfMatch(
 	userID, sourceID, expectedGen, fetchedAt int64,
 	rawJSONEnc string,
 	opts Options,
+	updateFetchTime bool,
 ) error {
 	plain, err := s.DecryptString(rawJSONEnc)
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "解密原始节点缓存失败")
 		return err
 	}
 	var rawBundle ParsedBundle
 	if err := json.Unmarshal([]byte(plain), &rawBundle); err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "解析原始节点缓存失败")
 		return err
 	}
 	processed, err := ApplyPipeline(rawBundle.Nodes, opts)
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, err.Error())
 		return err
 	}
@@ -594,16 +665,25 @@ func (s *Service) reprocessRawEncIfMatch(
 	bJSON, err := json.Marshal(bundle)
 	if err != nil || len(bJSON) > MaxCacheJSONBytes {
 		errMsg := "处理后节点缓存体积超过上限"
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
 		return errors.New(errMsg)
 	}
 	enc, err := s.EncryptString(string(bJSON))
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密节点缓存失败")
 		return err
 	}
-	_, err = s.store.SaveExtSourceReprocessedIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, enc, len(bundle.Nodes), len(bundle.Skipped))
-	return err
+	applied, err := s.store.SaveExtSourceReprocessedIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, enc, len(bundle.Nodes), len(bundle.Skipped), updateFetchTime)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrStaleConfigGen
+	}
+	s.ResetSourceFailStreak(sourceID)
+	return nil
 }
 
 func (s *Service) parseAndSaveCacheIfMatch(
@@ -615,13 +695,14 @@ func (s *Service) parseAndSaveCacheIfMatch(
 	opts Options,
 ) error {
 	parsed := ParseContentDetailed(body)
-	// C07：格式无法识别或内容错误时保留旧缓存，写入脱敏后的 last_error，绝不覆盖有效缓存
+	// C07/D04：格式无法识别或全部节点解析失败时保留旧缓存，写入脱敏后的 last_error，绝不覆盖有效缓存
 	if parsed.Status == ParseUnrecognized || parsed.Status == ParseMalformed {
 		errMsg := parsed.Error
 		if errMsg == "" {
 			errMsg = "订阅内容格式无法识别或解析失败"
 		}
 		errMsg = logx.SanitizeError("", errMsg, 256)
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
 		return errors.New(errMsg)
 	}
@@ -637,17 +718,20 @@ func (s *Service) parseAndSaveCacheIfMatch(
 	rawJSON, err := json.Marshal(rawBundle)
 	if err != nil || len(rawJSON) > MaxCacheJSONBytes {
 		errMsg := "解析后的原始节点缓存体积超过上限"
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
 		return errors.New(errMsg)
 	}
 	rawEnc, err := s.EncryptString(string(rawJSON))
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密原始节点缓存失败")
 		return err
 	}
 
 	processed, err := ApplyPipeline(rawBundle.Nodes, opts)
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, err.Error())
 		return err
 	}
@@ -661,17 +745,26 @@ func (s *Service) parseAndSaveCacheIfMatch(
 	procJSON, err := json.Marshal(procBundle)
 	if err != nil || len(procJSON) > MaxCacheJSONBytes {
 		errMsg := "处理后的节点缓存体积超过上限"
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
 		return errors.New(errMsg)
 	}
 	procEnc, err := s.EncryptString(string(procJSON))
 	if err != nil {
+		s.recordSourceFailure(sourceID)
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密节点缓存失败")
 		return err
 	}
 
-	_, err = s.store.SaveExtSourceFetchSuccessIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, rawEnc, procEnc, etag, len(procBundle.Nodes), len(procBundle.Skipped))
-	return err
+	applied, err := s.store.SaveExtSourceFetchSuccessIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, rawEnc, procEnc, etag, len(procBundle.Nodes), len(procBundle.Skipped))
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return ErrStaleConfigGen
+	}
+	s.ResetSourceFailStreak(sourceID)
+	return nil
 }
 
 // ParseManualSourceSync 同步解析并写入手动来源缓存（与 URL 刷新共用同一按用户串行锁、全局执行槽与 config_gen 条件提交，CS02/CS03/C08）。
@@ -724,20 +817,24 @@ func (s *Service) ReprocessSourceFromRawCache(ctx context.Context, src store.Use
 		return false, nil
 	}
 	opts := ParseOptionsJSON(cur.OptionsJSON)
-	if err := s.reprocessRawEncIfMatch(ctx, dbInstID, cur.UserID, cur.ID, cur.ConfigGen, store.Now(), cache.RawJSONEnc, opts); err != nil {
+	// D06：纯本地选项重处理不覆盖上游 last_fetch_at
+	if err := s.reprocessRawEncIfMatch(ctx, dbInstID, cur.UserID, cur.ID, cur.ConfigGen, store.Now(), cache.RawJSONEnc, opts, false); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// LoadSourceBundle 读取并解密单个来源的缓存节点包。
+// LoadSourceBundle 读取并解密单个来源的处理后缓存节点包（D05/D07：不加载 raw_json_enc，跳过无效代次）。
 func (s *Service) LoadSourceBundle(ctx context.Context, sourceID int64) (ParsedBundle, error) {
-	cache, err := s.store.GetUserExtCache(ctx, sourceID)
+	cache, err := s.store.GetUserExtProcessedCache(ctx, sourceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}, nil
 		}
 		return ParsedBundle{}, err
+	}
+	if cache.ConfigGen == 0 || cache.ParsedJSONEnc == "" {
+		return ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}, nil
 	}
 	plain, err := s.DecryptString(cache.ParsedJSONEnc)
 	if err != nil {
@@ -806,7 +903,7 @@ func (s *Service) PreviewDraft(ctx context.Context, kind, rawURL, content, uaMod
 }
 
 // LoadMergedExternalNodesForUser 仅从本地缓存读取用户已启用的外部来源节点，绝不触发任何网络拉取。
-// 仅当用户开启 ext_merge_enabled 且 EffectiveAllowed 为 true 时返回节点，否则返回 nil。
+// D05/D07：仅查询处理后缓存（不加载 raw_json_enc），按排序逐来源加载并在达到 maxNodes 后立即停止，跳过已失效代次。
 func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store.User) ([]subscription.Node, string, int) {
 	if s == nil || s.store == nil || !user.ExtMergeEnabled {
 		return nil, "", 0
@@ -820,27 +917,19 @@ func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store
 	if err != nil || len(sources) == 0 {
 		return nil, user.ExtMergePosition, lim.MaxNodes
 	}
-	enabledIDs := make([]int64, 0, len(sources))
-	for _, src := range sources {
-		if src.Enabled {
-			enabledIDs = append(enabledIDs, src.ID)
-		}
-	}
-	if len(enabledIDs) == 0 {
-		return nil, user.ExtMergePosition, lim.MaxNodes
-	}
-	caches, err := s.store.ListUserExtCachesBySourceIDs(ctx, enabledIDs)
-	if err != nil {
-		s.log.Warn("extsub: load caches for subscription failed", "user_id", user.ID, "err", err)
-		return nil, user.ExtMergePosition, lim.MaxNodes
-	}
 	allExt := make([]subscription.Node, 0)
 	for _, src := range sources {
 		if !src.Enabled {
 			continue
 		}
-		cache, ok := caches[src.ID]
-		if !ok || cache.ParsedJSONEnc == "" {
+		cache, cerr := s.store.GetUserExtProcessedCache(ctx, src.ID)
+		if cerr != nil {
+			if !errors.Is(cerr, store.ErrNotFound) {
+				s.log.Warn("extsub: load processed cache for subscription failed", "user_id", user.ID, "source_id", src.ID, "err", cerr)
+			}
+			continue
+		}
+		if cache.ConfigGen == 0 || cache.ParsedJSONEnc == "" {
 			continue
 		}
 		plain, derr := s.DecryptString(cache.ParsedJSONEnc)

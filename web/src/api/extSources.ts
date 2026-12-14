@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { request, requestJSON } from '@/api/http'
@@ -207,7 +208,10 @@ export function useUpdatePortalExtSettings() {
   })
 }
 
+const MAX_SYNC_POLL_MS = 60_000
+
 export function usePortalExtSources(enabled = true) {
+  const pollStartRef = useRef<number | null>(null)
   return useQuery({
     queryKey: extSourceKeys.portalList,
     queryFn: ({ signal }) =>
@@ -216,14 +220,25 @@ export function usePortalExtSources(enabled = true) {
         signal,
       }),
     enabled,
-    // C19: 有启用中的 URL 来源处于待拉取或同步中时自动短轮询，收敛后停止
+    // C19/D08: 有启用中的 URL 来源处于同步中或刚创建的待拉取状态时短轮询，收敛或超过 60s 后停止
     refetchInterval: (query) => {
       const list = query.state.data
       if (!list) return false
       const hasPending = list.some(
-        (s) => s.enabled && s.kind === 'url' && (s.last_status === 'never' || s.syncing),
+        (s) => s.enabled && s.kind === 'url' && (s.syncing || s.last_status === 'never'),
       )
-      return hasPending ? 2000 : false
+      if (!hasPending) {
+        pollStartRef.current = null
+        return false
+      }
+      const now = Date.now()
+      if (pollStartRef.current === null) {
+        pollStartRef.current = now
+      }
+      if (now - pollStartRef.current > MAX_SYNC_POLL_MS) {
+        return false
+      }
+      return 2000
     },
   })
 }

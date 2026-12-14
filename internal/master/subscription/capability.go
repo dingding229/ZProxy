@@ -1,6 +1,9 @@
 package subscription
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ClientProfile 归类到 client-matrix.md §1 中对应的客户端列。
 type ClientProfile string
@@ -290,8 +293,21 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 		}
 	}
 	if n.Plugin != "" {
+		lp := strings.ToLower(strings.TrimSpace(n.Plugin))
 		switch profile {
-		case ClientXray, ClientShadowrocket, ClientSingBox, ClientMihomo, ClientStash:
+		case ClientXray, ClientShadowrocket:
+		case ClientSingBox:
+			switch lp {
+			case "obfs-local", "simple-obfs", "obfs", "v2ray-plugin":
+			default:
+				return false, fmt.Sprintf("sing-box 暂不支持 Shadowsocks 插件（%s）", n.Plugin)
+			}
+		case ClientMihomo, ClientStash:
+			switch lp {
+			case "obfs", "obfs-local", "simple-obfs", "v2ray-plugin", "gost-plugin", "shadow-tls", "restls":
+			default:
+				return false, fmt.Sprintf("%s 暂不支持 Shadowsocks 插件（%s）", profile, n.Plugin)
+			}
 		default:
 			return false, fmt.Sprintf("%s 暂不支持 Shadowsocks SIP003 插件（%s）", profile, n.Plugin)
 		}

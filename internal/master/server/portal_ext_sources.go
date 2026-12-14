@@ -67,12 +67,7 @@ func (s *Server) toExtSourceSummaryDTO(src store.UserExtSource) extSourceSummary
 			urlHost = extsub.ExtractURLHost(plainURL)
 		}
 	}
-	syncing := false
-	if s.extSub != nil && s.extSub.IsSourceSyncing(src.ID) {
-		syncing = true
-	} else if src.Enabled && src.Kind == store.ExtSourceKindURL && src.LastStatus == store.ExtSourceStatusNever {
-		syncing = true
-	}
+	syncing := s.extSub != nil && s.extSub.IsSourceSyncing(src.ID)
 	return extSourceSummaryDTO{
 		ID:                 src.ID,
 		Kind:               src.Kind,
@@ -509,7 +504,9 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 
 	urlEnc := existing.URLEnc
 	contentEnc := existing.ContentEnc
-	upstreamChanged := kind != existing.Kind
+	identityChanged := kind != existing.Kind
+	uaChanged := false
+	upstreamChanged := identityChanged
 	var newManualPlain string
 	if kind == store.ExtSourceKindURL {
 		contentEnc = ""
@@ -530,6 +527,7 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 					return
 				}
 				urlEnc = enc
+				identityChanged = true
 				upstreamChanged = true
 			}
 		} else if urlEnc == "" {
@@ -537,6 +535,7 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if uaMode != existing.UAMode {
+			uaChanged = true
 			upstreamChanged = true
 		}
 	} else {
@@ -570,7 +569,9 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 	}
 	reEnabled := !existing.Enabled && enabled
 	bumpConfigGen := upstreamChanged || optsChanged
-	clearUpstreamCache := kind == store.ExtSourceKindURL && upstreamChanged
+	// D05：URL 或类型变化时立即删除旧身份缓存；仅 UA 变化时清空 ETag/raw_json_enc
+	clearIdentityCache := identityChanged
+	clearUpstreamRaw := kind == store.ExtSourceKindURL && !identityChanged && uaChanged
 
 	updated, err := s.store.UpdateUserExtSource(r.Context(), store.UserExtSource{
 		ID:                 existing.ID,
@@ -583,7 +584,7 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 		Enabled:            enabled,
 		OptionsJSON:        string(optsBytes),
 		RefreshIntervalMin: refreshMin,
-	}, bumpConfigGen, clearUpstreamCache)
+	}, bumpConfigGen, clearIdentityCache, clearUpstreamRaw)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "source not found")
@@ -592,11 +593,14 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 		s.serverError(w, r, "handlePortalUpdateExtSource", err)
 		return
 	}
+	if bumpConfigGen {
+		s.extSub.ResetSourceFailStreak(updated.ID)
+	}
 
 	if kind == store.ExtSourceKindManual {
 		needReparse := upstreamChanged || optsChanged
 		if !needReparse && reEnabled {
-			cache, cerr := s.store.GetUserExtCache(r.Context(), updated.ID)
+			cache, cerr := s.store.GetUserExtProcessedCache(r.Context(), updated.ID)
 			if cerr != nil || cache.ConfigGen != updated.ConfigGen {
 				needReparse = true
 			}
@@ -605,9 +609,16 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 			if newManualPlain == "" {
 				newManualPlain, _ = s.extSub.DecryptString(updated.ContentEnc)
 			}
-			_ = s.extSub.ParseManualSourceSync(r.Context(), updated, newManualPlain, opts)
+			perr := s.extSub.ParseManualSourceSync(r.Context(), updated, newManualPlain, opts)
 			if reloaded, rerr := s.store.GetUserExtSource(r.Context(), user.ID, updated.ID); rerr == nil {
 				updated = reloaded
+			}
+			if perr != nil && !errors.Is(perr, extsub.ErrStaleConfigGen) {
+				s.log.Warn("extsub: parse manual source on update failed", "source_id", updated.ID, "err", perr)
+				if updated.LastStatus != store.ExtSourceStatusError {
+					s.serverError(w, r, "handlePortalUpdateExtSource", perr)
+					return
+				}
 			}
 		}
 	} else if enabled {
@@ -623,7 +634,7 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 			}
 		} else if reEnabled {
 			// C09：重新启用时检查缓存 config_gen 是否落后于配置代数
-			cache, cerr := s.store.GetUserExtCache(r.Context(), updated.ID)
+			cache, cerr := s.store.GetUserExtProcessedCache(r.Context(), updated.ID)
 			if cerr != nil || cache.ConfigGen != updated.ConfigGen {
 				reprocessed, rerr := s.extSub.ReprocessSourceFromRawCache(r.Context(), updated)
 				if rerr != nil || !reprocessed {
@@ -725,9 +736,14 @@ func (s *Server) handlePortalRefreshExtSource(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "手动刷新过于频繁，每个来源每 5 分钟最多刷新 1 次")
 		return
 	}
-	if err := s.extSub.RefreshSource(r.Context(), src); err != nil {
-		if strings.Contains(err.Error(), "数据库恢复中") {
-			writeError(w, http.StatusServiceUnavailable, "service_unavailable", err.Error())
+	refErr := s.extSub.RefreshSource(r.Context(), src)
+	if refErr != nil {
+		if strings.Contains(refErr.Error(), "数据库恢复中") {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", refErr.Error())
+			return
+		}
+		if errors.Is(refErr, extsub.ErrStaleConfigGen) {
+			writeError(w, http.StatusConflict, "config_changed", refErr.Error())
 			return
 		}
 	}
@@ -738,6 +754,11 @@ func (s *Server) handlePortalRefreshExtSource(w http.ResponseWriter, r *http.Req
 			return
 		}
 		s.serverError(w, r, "handlePortalRefreshExtSource", err)
+		return
+	}
+	// D08：若刷新直接报错且未能将错误落库（如等待锁超时/取消），显式返回错误而不回显旧 ok 状态
+	if refErr != nil && updated.LastStatus != store.ExtSourceStatusError {
+		writeError(w, http.StatusBadGateway, "refresh_failed", "刷新失败，请稍后重试")
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toExtSourceSummaryDTO(updated))

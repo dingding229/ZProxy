@@ -3,21 +3,30 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pressly/goose/v3"
 	"golang.org/x/crypto/bcrypt"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
+	"zproxy/migrations"
 )
 
 // TestExtSub_IsolationPermissionsAndSubscriptionMerge 覆盖 EXTSUB 门户与管理端核心契约：
@@ -600,7 +609,7 @@ func TestExtSub_FixExtSub2_ServerContracts(t *testing.T) {
 	}
 	srv.bgJobs.EndMaintenance()
 
-	// ---- C08: 拉取途中用户修改 config_gen，旧拉取结果必须被条件提交丢弃 ----
+	// ---- C08 / D09: 拉取途中并发修改 config_gen，旧请求成功返回 200 但条件提交被显式拒绝 ----
 	blockOnFetch.Store(true)
 	srcBeforeRace, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
 	doneRefresh := make(chan error, 1)
@@ -612,13 +621,35 @@ func TestExtSub_FixExtSub2_ServerContracts(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("C08 timeout waiting for upstream fetch to start")
 	}
-	// 拉取阻塞期间修改 prefix（提升 config_gen）
-	_ = doPortal(http.MethodPut, "/api/portal/ext-sources/"+strconv.FormatInt(created.ID, 10), map[string]any{
-		"options": map[string]any{"prefix": "[P4] "},
-	})
+	// 并发发起 PUT 修改前缀（UpdateUserExtSource 先提交 config_gen+1，随后 Reprocess 等待用户锁）
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- doPortal(http.MethodPut, "/api/portal/ext-sources/"+strconv.FormatInt(created.ID, 10), map[string]any{
+			"options": map[string]any{"prefix": "[P4] "},
+		})
+	}()
+	// 明确等待数据库 config_gen 递增后再放行旧上游请求
+	genBumped := false
+	for i := 0; i < 60; i++ {
+		if cur, gerr := st.GetUserExtSource(ctx, u.ID, created.ID); gerr == nil && cur.ConfigGen > srcBeforeRace.ConfigGen {
+			genBumped = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !genBumped {
+		t.Fatalf("D09 expected config_gen to bump in DB while old fetch is in flight")
+	}
 	blockOnFetch.Store(false)
 	close(blockCh)
-	<-doneRefresh
+	refErr := <-doneRefresh
+	if !errors.Is(refErr, extsub.ErrStaleConfigGen) {
+		t.Fatalf("D09 expected old in-flight refresh to be rejected with ErrStaleConfigGen, got: %v", refErr)
+	}
+	putRec := <-putDone
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("D09 concurrent PUT expected 200, got %d %s", putRec.Code, putRec.Body.String())
+	}
 	subRec5 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(subRec5, httptest.NewRequest(http.MethodGet, "/sub/subtok-fix2?target=clash", nil))
 	if !strings.Contains(subRec5.Body.String(), "[P4] UpNode") {
@@ -640,5 +671,301 @@ func TestExtSub_FixExtSub2_ServerContracts(t *testing.T) {
 	})
 	if bigRec.Code != http.StatusCreated {
 		t.Fatalf("C10 failed: 1.2 MiB manual source expected 201, got %d %s", bigRec.Code, bigRec.Body.String())
+	}
+}
+
+// TestExtSub_FixExtSub3_AllFiveScenarios 覆盖 REVIEW107-D 3.3 全部五个外部订阅与旧备份恢复验收场景：
+// 1. D04：原有缓存正常，上游返回全部无效节点 -> 状态失败，上次缓存完整保留；
+// 2. D05：URL A 改为 URL B 且 B 拉取失败 -> A 的节点立即退出订阅输出与节点列表；
+// 3. D06：无效 URL 持续不可用 -> 刷新频率遵守最小间隔与指数退避，本地重处理不覆盖 last_fetch_at；
+// 4. D09：拉取途中修改来源 -> 旧请求成功返回，但条件提交被显式拒绝（ErrStaleConfigGen）；
+// 5. C16：v1.0.6（版本 5）备份经实际 POST /api/backups/restore 恢复到版本 10 -> 迁移、数据保留、会话清理、订阅输出均正常。
+func TestExtSub_FixExtSub3_AllFiveScenarios(t *testing.T) {
+	srv, st, adminCookie := newAudit4Server(t)
+	srv.extSub.SetTestAllowCIDR("127.0.0.1/32")
+	ctx := context.Background()
+
+	pwHash, err := bcrypt.GenerateFromPassword([]byte("portal-pass-123"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("bcrypt: %v", err)
+	}
+	u, err := st.CreateUser(ctx, store.User{
+		Name: "fix3-user", Enabled: true, SubToken: "subtok-fix3",
+		UUID: "uuid-fix3", SocksUser: "fix3", SocksPass: "sp",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	en := true
+	ph := string(pwHash)
+	u, err = st.UpdateUserPortalConfig(ctx, u.ID, &en, &ph, false)
+	if err != nil {
+		t.Fatalf("enable portal: %v", err)
+	}
+	rawTok := "portal-sess-fix3"
+	if _, err := st.CreateUserSession(ctx, store.UserSession{
+		UserID:    u.ID,
+		TokenHash: auth.HashToken(rawTok),
+		UserAgent: "test-ua",
+		IP:        "127.0.0.1",
+		ExpiresAt: store.Now() + 3600,
+	}); err != nil {
+		t.Fatalf("create portal session: %v", err)
+	}
+	cookie := &http.Cookie{Name: PortalSessionCookieName, Value: rawTok}
+
+	doAdmin := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: adminCookie})
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-ZProxy-Request", "1")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	doPortal := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.AddCookie(cookie)
+		if method != http.MethodGet {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	_ = doAdmin(http.MethodPut, "/api/settings", map[string]any{"portal_ext_sources_enabled": true})
+	_ = doPortal(http.MethodPut, "/api/portal/ext-settings", map[string]any{"merge_enabled": true, "merge_position": "after"})
+
+	var modeA atomic.Int32 // 0=valid NodeA, 1=all-invalid URIs
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if modeA.Load() == 1 {
+			_, _ = w.Write([]byte("vless://broken-no-host\nss://broken\nvmess://not-base64\n"))
+			return
+		}
+		_, _ = w.Write([]byte("socks5://u:p@198.51.100.10:1080#NodeA\n"))
+	}))
+	defer srvA.Close()
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("upstream down"))
+	}))
+	defer srvB.Close()
+
+	// 创建 URL 来源指向 A 并同步拉取成功
+	cr := doPortal(http.MethodPost, "/api/portal/ext-sources", map[string]any{
+		"kind": "url", "name": "SrcA", "url": srvA.URL + "/a", "enabled": true,
+	})
+	if cr.Code != http.StatusCreated {
+		t.Fatalf("create SrcA: %d %s", cr.Code, cr.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.Unmarshal(cr.Body.Bytes(), &created)
+	srcObj, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	if err := srv.extSub.RefreshSource(ctx, srcObj); err != nil {
+		t.Fatalf("initial refresh A: %v", err)
+	}
+	firstFetchAt := func() int64 {
+		s, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+		return s.LastFetchAt
+	}()
+
+	// D06 附验：纯本地修改 prefix 不得覆盖 last_fetch_at
+	time.Sleep(1100 * time.Millisecond)
+	if r := doPortal(http.MethodPut, "/api/portal/ext-sources/"+strconv.FormatInt(created.ID, 10), map[string]any{
+		"options": map[string]any{"prefix": "[A] "},
+	}); r.Code != http.StatusOK {
+		t.Fatalf("update prefix: %d %s", r.Code, r.Body.String())
+	}
+	afterLocal, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	if afterLocal.LastFetchAt != firstFetchAt {
+		t.Fatalf("D06 local reprocess overwrote last_fetch_at: %d -> %d", firstFetchAt, afterLocal.LastFetchAt)
+	}
+
+	// ---- 场景 1 (D04): 上游返回全部无效节点 -> 状态失败且保留上次有效缓存 ----
+	modeA.Store(1)
+	if err := srv.extSub.RefreshSource(ctx, afterLocal); err == nil {
+		t.Fatalf("D04 expected error when all nodes invalid, got nil")
+	}
+	afterInvalid, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	if afterInvalid.LastStatus != store.ExtSourceStatusError || afterInvalid.LastError == "" {
+		t.Fatalf("D04 expected last_status=error, got %+v", afterInvalid)
+	}
+	sub1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(sub1, httptest.NewRequest(http.MethodGet, "/sub/subtok-fix3?target=clash", nil))
+	if !strings.Contains(sub1.Body.String(), "[A] NodeA") {
+		t.Fatalf("D04 failed: old cache lost after all-invalid response:\n%s", sub1.Body.String())
+	}
+
+	// ---- 场景 2 (D05): URL A 改为 URL B 且 B 拉取失败 -> 不再输出 A 的节点 ----
+	updB := doPortal(http.MethodPut, "/api/portal/ext-sources/"+strconv.FormatInt(created.ID, 10), map[string]any{
+		"url": srvB.URL + "/b",
+	})
+	if updB.Code != http.StatusOK {
+		t.Fatalf("D05 update URL to B: %d %s", updB.Code, updB.Body.String())
+	}
+	srcB, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	_ = srv.extSub.RefreshSource(ctx, srcB) // B 返回 503 失败
+	sub2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(sub2, httptest.NewRequest(http.MethodGet, "/sub/subtok-fix3?target=clash", nil))
+	if strings.Contains(sub2.Body.String(), "NodeA") {
+		t.Fatalf("D05 failed: old URL A node still present after switching to failing URL B:\n%s", sub2.Body.String())
+	}
+	nodesB := doPortal(http.MethodGet, "/api/portal/ext-sources/"+strconv.FormatInt(created.ID, 10)+"/nodes", nil)
+	if strings.Contains(nodesB.Body.String(), "NodeA") {
+		t.Fatalf("D05 failed: old URL A node still present in /nodes: %s", nodesB.Body.String())
+	}
+
+	// ---- 场景 3 (D06): 无效 URL 持续不可用 -> 调度遵守最小间隔与指数退避 ----
+	// 先清零并发异步刷新产生的失败计数，以便精确验证第 1 次(30m)与第 2 次(60m)指数退避
+	srv.extSub.ResetSourceFailStreak(created.ID)
+	failedSrc, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	_ = srv.extSub.RefreshSource(ctx, failedSrc) // failStreak = 1 -> 退避 30m
+	failedSrc, _ = st.GetUserExtSource(ctx, u.ID, created.ID)
+	// 1 分钟后（< 30 分钟 minRefreshMin）不得进入到期列表
+	due1m, err := st.ListDueURLSources(ctx, failedSrc.LastFetchAt+60, 30, true)
+	if err != nil {
+		t.Fatalf("ListDueURLSources +1m: %v", err)
+	}
+	if len(due1m) != 0 {
+		t.Fatalf("D06 failed: failing source returned as due after 1 minute: %+v", due1m)
+	}
+	if !srv.extSub.ShouldSkipDueToBackoff(failedSrc, failedSrc.LastFetchAt+29*60, 30) {
+		t.Fatalf("D06 expected 1st failure to back off at 29m")
+	}
+	if srv.extSub.ShouldSkipDueToBackoff(failedSrc, failedSrc.LastFetchAt+31*60, 30) {
+		t.Fatalf("D06 expected 1st failure to be eligible at 31m")
+	}
+	// 连续第 2 次失败后，30 分钟仍应被指数退避（需 60 分钟）拦截
+	_ = srv.extSub.RefreshSource(ctx, failedSrc) // failStreak = 2 -> 退避 60m
+	failedSrc2, _ := st.GetUserExtSource(ctx, u.ID, created.ID)
+	if !srv.extSub.ShouldSkipDueToBackoff(failedSrc2, failedSrc2.LastFetchAt+30*60, 30) {
+		t.Fatalf("D06 expected 2nd failure to back off past 30m (need 60m)")
+	}
+	if srv.extSub.ShouldSkipDueToBackoff(failedSrc2, failedSrc2.LastFetchAt+61*60, 30) {
+		t.Fatalf("D06 expected 2nd failure to be eligible after 61m")
+	}
+
+	// ---- 场景 5 (C16 / 3.3 #5): 1.0.6 备份通过实际 POST /api/backups/restore 恢复到版本 10 ----
+	v106Path := filepath.Join(t.TempDir(), "backup_v106.db")
+	subFS, err := fs.Sub(migrations.SQLite, "sqlite")
+	if err != nil {
+		t.Fatalf("fs.Sub: %v", err)
+	}
+	rawDB, err := sql.Open("sqlite", v106Path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open v106 db: %v", err)
+	}
+	prov, err := goose.NewProvider(goose.DialectSQLite3, rawDB, subFS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("goose provider: %v", err)
+	}
+	if _, err := prov.UpTo(ctx, 5); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("goose up to v5: %v", err)
+	}
+	now := store.Now()
+	admHash, _ := bcrypt.GenerateFromPassword([]byte("admin106-pass"), bcrypt.MinCost)
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO admins (username, password_hash, created_at, updated_at) VALUES ('admin106', ?, ?, ?)`, string(admHash), now, now)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 admin: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO nodes (id, name, address, token_hash, enabled, created_at, updated_at) VALUES (1, 'N106', '198.51.100.6', 'th106', 1, ?, ?)`, now, now)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 node: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO inbounds (id, node_id, tag, name, protocol, listen, port, settings_json, enabled, created_at, updated_at) VALUES (1, 1, 's5-106', 'S5 106', 'socks5', '::', 1080, '{"udp":true}', 1, ?, ?)`, now, now)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 inbound: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO sub_nodes (id, kind, inbound_id, forward_id, visible, sort, created_at, updated_at) VALUES (1, 'direct', 1, NULL, 1, 10, ?, ?)`, now, now)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 sub_node: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO plans (id, name, period_kind, count_mode, multiplier, created_at, updated_at) VALUES (1, 'P106', 'none', 'both', 1.0, ?, ?)`, now, now)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 plan: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO plan_sub_nodes (plan_id, sub_node_id) VALUES (1, 1)`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 plan_sub_node: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx,
+		`INSERT INTO users (id, name, enabled, sub_token, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, created_at, updated_at)
+		 VALUES (1, 'u106', 1, 'tok-v106', 'uuid-106', 'ss106', 'at106', 'su106', 'sp106', 'psk106', ?, ?)`,
+		now, now,
+	)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 user: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx,
+		`INSERT INTO user_plans (user_id, plan_id, quota_bytes, period_kind, count_mode, multiplier, starts_at, status, created_at, updated_at)
+		 VALUES (1, 1, 0, 'none', 'both', 1.0, ?, 'active', ?, ?)`,
+		now, now, now,
+	)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 user_plan: %v", err)
+	}
+	_ = rawDB.Close()
+
+	dbBytes, err := os.ReadFile(v106Path)
+	if err != nil {
+		t.Fatalf("read v106 db: %v", err)
+	}
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	_ = mw.WriteField("password", "AdminPass123!")
+	fw, err := mw.CreateFormFile("file", "backup_v106.db")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	_, _ = fw.Write(dbBytes)
+	_ = mw.Close()
+
+	restReq := httptest.NewRequest(http.MethodPost, "/api/backups/restore", &mpBody)
+	restReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: adminCookie})
+	restReq.Header.Set("Content-Type", mw.FormDataContentType())
+	restReq.Header.Set("X-ZProxy-Request", "1")
+	restRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(restRec, restReq)
+	if restRec.Code != http.StatusOK {
+		t.Fatalf("C16 POST /api/backups/restore v1.0.6 failed: %d %s", restRec.Code, restRec.Body.String())
+	}
+
+	// 校验已迁移至版本 10
+	var maxVer int64
+	if err := st.DB.QueryRowContext(ctx, `SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&maxVer); err != nil || maxVer < 10 {
+		t.Fatalf("C16 expected restored DB migrated to >= 10, got %d err=%v", maxVer, err)
+	}
+	// 校验旧管理员会话已清理（原 cookie 失效返回 401）
+	oldSessRec := doAdmin(http.MethodGet, "/api/users", nil)
+	if oldSessRec.Code != http.StatusUnauthorized {
+		t.Fatalf("C16 expected old admin session cleared (401), got %d", oldSessRec.Code)
+	}
+	// 校验恢复后旧用户的订阅读取正常
+	sub106 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(sub106, httptest.NewRequest(http.MethodGet, "/sub/tok-v106?target=clash", nil))
+	if sub106.Code != http.StatusOK || !strings.Contains(sub106.Body.String(), "198.51.100.6") {
+		t.Fatalf("C16 restored user subscription failed: status=%d body=%s", sub106.Code, sub106.Body.String())
 	}
 }

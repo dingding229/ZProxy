@@ -252,13 +252,21 @@ export function ExtSourceFormDialog({
     if (!payload) return
     try {
       if (isEdit && editingId) {
-        await updateMut.mutateAsync({ id: editingId, body: payload })
-        toast.success('外部订阅来源已更新')
+        const saved = await updateMut.mutateAsync({ id: editingId, body: payload })
+        if (saved.last_status === 'error') {
+          toast.error(`来源已保存，但解析失败：${saved.last_error || '请检查节点内容'}`)
+        } else {
+          toast.success('外部订阅来源已更新')
+        }
       } else {
-        await createMut.mutateAsync(payload)
-        toast.success(
-          form.kind === 'url' ? '已添加外部订阅，正在后台拉取节点' : '已添加手动节点来源',
-        )
+        const saved = await createMut.mutateAsync(payload)
+        if (saved.last_status === 'error') {
+          toast.error(`来源已保存，但解析失败：${saved.last_error || '请检查节点内容'}`)
+        } else {
+          toast.success(
+            form.kind === 'url' ? '已添加外部订阅，正在后台拉取节点' : '已添加手动节点来源',
+          )
+        }
       }
       onOpenChange(false)
     } catch (err) {
