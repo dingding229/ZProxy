@@ -7,6 +7,11 @@
 ## [Unreleased]
 
 ### 新增
+- **用户门户外部代理来源与订阅合并（EXTSUB，纯 Go 自研）**：
+  - 数据库迁移 `00009_user_ext_sources.sql` 新增 `user_ext_sources`、`user_ext_cache`（敏感 URL、手动节点与解析缓存均采用主控 `secret.key` 派生子密钥 AES-256-GCM 加密存储），并为 `users` 增加 `ext_sources_allowed`（`inherit`/`allow`/`deny`）、`ext_merge_enabled` 与 `ext_merge_position`（`before`/`after`）。
+  - 管理端支持在全局设置（`portal.ext_sources_enabled`，默认关闭）及单用户权限覆盖下控制功能开放，可配置单用户最大来源数、合并后最大外部节点数、单来源最大响应体积、拉取超时与刷新间隔；`GET /api/users/{id}/ext-sources` 提供只读视图且仅展示脱敏主机名。
+  - 新增 `internal/master/extsub` 包：拉取器在拨号期校验解析后的全部 IP（拦截回环、私网、链路本地、CGNAT `100.64/10`、云元数据、本机网卡与主控面板自身域名，禁用环境变量代理，重定向 ≤ 3 跳逐跳校验，解压后严格限流防 zip bomb）；支持自动识别 Base64/纯文本 URI、Clash/Mihomo YAML、sing-box JSON 与 Surge/Loon `[Proxy]`（覆盖 SS/SS2022、VMess、VLESS、Trojan、Hysteria2、AnyTLS、Snell、Socks5、HTTP/HTTPS，不支持协议计入 `skipped_count`），提供正则过滤/重命名/前后缀/去重流水线与 4-worker 定时刷新（接入 watchdog `extsub_refresh`）。
+  - 订阅输出（`/sub/<token>` 及门户预览）仅从本地缓存合并外部节点，绝不在订阅请求期触发外部拉取；复用现有 11 种客户端 target 与能力矩阵过滤，Clash 系自动生成「外部节点」代理组；新增完整 `/api/portal/ext-*` 门户接口、严格用户隔离与限频保护。
 - **日志中心「节点日志」标签与深链**：日志中心在「主控日志」后新增「节点日志」标签（`?tab=agent&node=<id>&source=agent|access`），顶部提供带搜索与在线状态的节点选择器（默认选中首个在线节点），复用公共节点日志组件支持 Agent 运行日志 / 访问日志切换、历史行数（200 / 500 / 1000）、实时跟随、暂停、关键字/级别过滤、复制与下载；节点离线或连接异常时明确提示不无限转圈，切换节点或标签时立即关闭旧 SSE 连接防止泄漏；节点详情页日志面板新增「在日志中心打开」入口。
 - **运行问题按节点筛选与跳转**：日志中心「运行问题」标签在来源选择「节点」后新增可搜索的节点筛选下拉（对接后端 `node_id` 过滤与批量已解决），问题详情抽屉新增「查看节点日志」直达入口。
 

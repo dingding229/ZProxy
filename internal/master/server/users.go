@@ -301,6 +301,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		MaxOnlineIPs      *int    `json:"max_online_ips"`
 		ClearMaxOnlineIPs bool    `json:"clear_max_online_ips"`
 		OnlineIPAction    *string `json:"online_ip_action"`
+		ExtSourcesAllowed *string `json:"ext_sources_allowed"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -367,6 +368,18 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var nextExtAllowed string
+	updateExtAllowed := false
+	if req.ExtSourcesAllowed != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.ExtSourcesAllowed))
+		if !store.ValidExtSourcesAllowed(v) {
+			writeError(w, http.StatusBadRequest, "bad_request", "ext_sources_allowed must be one of inherit, allow, deny")
+			return
+		}
+		nextExtAllowed = v
+		updateExtAllowed = true
+	}
+
 	updated, err := s.store.UpdateUserWithSubEntries(r.Context(), id, name, note, enabled, subEntries)
 	if err != nil {
 		if errors.Is(err, store.ErrPortRangeExhausted) {
@@ -415,10 +428,23 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	s.audit(r.Context(), admin.Username, "user.update", updated.Name, map[string]any{
+	if updateExtAllowed {
+		var uerr error
+		updated, uerr = s.store.UpdateUserExtSourcesAllowed(r.Context(), id, nextExtAllowed)
+		if uerr != nil {
+			s.serverError(w, r, "handleUpdateUser", uerr, "user_id", id)
+			return
+		}
+	}
+
+	auditDetail := map[string]any{
 		"user_id": updated.ID,
 		"enabled": updated.Enabled,
-	}, clientIPString(r))
+	}
+	if updateExtAllowed {
+		auditDetail["ext_sources_allowed"] = updated.ExtSourcesAllowed
+	}
+	s.audit(r.Context(), admin.Username, "user.update", updated.Name, auditDetail, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, s.toUserDetailDTO(updated))
 }

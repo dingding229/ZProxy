@@ -1,10 +1,12 @@
 import { ApiError } from '@/api/http'
 import type { PortalPlan, PortalSubscription } from '@/api/portal'
 
-export type PortalTab = 'overview' | 'subscription' | 'usage' | 'security'
+export type PortalTab = 'overview' | 'subscription' | 'ext-sources' | 'usage' | 'security'
 
 export function parsePortalTab(raw: string | null | undefined): PortalTab {
-  if (raw === 'subscription' || raw === 'usage' || raw === 'security') return raw
+  if (raw === 'subscription' || raw === 'ext-sources' || raw === 'usage' || raw === 'security') {
+    return raw
+  }
   return 'overview'
 }
 

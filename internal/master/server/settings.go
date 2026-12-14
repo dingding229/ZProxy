@@ -21,6 +21,7 @@ import (
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
+	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/store"
@@ -40,8 +41,15 @@ type settingsDTO struct {
 	StatusPageFields          store.StatusPageFields     `json:"status_page_fields"`
 	SubURL                    string                     `json:"sub_url"`
 	SubNameTemplateDirect     string                     `json:"sub_name_template_direct"`
-	SubNameTemplateRelay      string                     `json:"sub_name_template_relay"`
-	SubShowPlanInfo           bool                       `json:"sub_show_plan_info"`
+	SubNameTemplateRelay            string                     `json:"sub_name_template_relay"`
+	SubShowPlanInfo                 bool                       `json:"sub_show_plan_info"`
+	PortalExtSourcesEnabled         bool                       `json:"portal_ext_sources_enabled"`
+	PortalExtSourcesMaxSources      int                        `json:"portal_ext_sources_max_sources"`
+	PortalExtSourcesMaxNodes        int                        `json:"portal_ext_sources_max_nodes"`
+	PortalExtSourcesMaxBytes        int                        `json:"portal_ext_sources_max_bytes"`
+	PortalExtSourcesFetchTimeoutSec int                        `json:"portal_ext_sources_fetch_timeout_sec"`
+	PortalExtSourcesMinRefreshMin   int                        `json:"portal_ext_sources_min_refresh_min"`
+	PortalExtSourcesDefRefreshMin   int                        `json:"portal_ext_sources_default_refresh_min"`
 	TrustedProxies            []string                   `json:"trusted_proxies"`
 	TrustedProxiesAuto        bool                       `json:"trusted_proxies_auto"`
 	TrustedProxiesCloudflare  bool                       `json:"trusted_proxies_cloudflare"`
@@ -205,19 +213,31 @@ func (s *Server) loadSettingsDTO(r *http.Request) (settingsDTO, error) {
 		st := cfips.New(s.cfg, s.store, s.log).Status(ctx)
 		cfStatus = &st
 	}
+	extEnabled := false
+	extLim := extsub.DefaultLimits()
+	if s.extSub != nil {
+		extEnabled, extLim = s.extSub.LoadSettings(ctx)
+	}
 	return settingsDTO{
-		PanelURL:                  panelURL,
-		AdminPath:                 s.AdminPath(),
-		PortalPath:                s.PortalPath(),
-		StatusPageEnabled:         spCfg.Enabled,
-		StatusPageTitle:           spCfg.Title,
-		StatusPageSubtitle:        spCfg.Subtitle,
-		StatusPageNodes:           spCfg.Nodes,
-		StatusPageFields:          spCfg.Fields,
-		SubURL:                    subURL,
-		SubNameTemplateDirect:     subTmplDirect,
-		SubNameTemplateRelay:      subTmplRelay,
-		SubShowPlanInfo:           strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		PanelURL:                        panelURL,
+		AdminPath:                       s.AdminPath(),
+		PortalPath:                      s.PortalPath(),
+		StatusPageEnabled:               spCfg.Enabled,
+		StatusPageTitle:                 spCfg.Title,
+		StatusPageSubtitle:              spCfg.Subtitle,
+		StatusPageNodes:                 spCfg.Nodes,
+		StatusPageFields:                spCfg.Fields,
+		SubURL:                          subURL,
+		SubNameTemplateDirect:           subTmplDirect,
+		SubNameTemplateRelay:            subTmplRelay,
+		SubShowPlanInfo:                 strings.EqualFold(strings.TrimSpace(subShowPlanInfoRaw), "true"),
+		PortalExtSourcesEnabled:         extEnabled,
+		PortalExtSourcesMaxSources:      extLim.MaxSources,
+		PortalExtSourcesMaxNodes:        extLim.MaxNodes,
+		PortalExtSourcesMaxBytes:        extLim.MaxBytes,
+		PortalExtSourcesFetchTimeoutSec: extLim.FetchTimeoutSec,
+		PortalExtSourcesMinRefreshMin:   extLim.MinRefreshMin,
+		PortalExtSourcesDefRefreshMin:   extLim.DefaultRefreshMin,
 		TrustedProxies:            proxies,
 		TrustedProxiesAuto:        trustedProxiesAuto,
 		TrustedProxiesCloudflare:  trustedProxiesCF,
@@ -277,8 +297,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		StatusPageFields          *store.StatusPageFields     `json:"status_page_fields"`
 		SubURL                    *string                     `json:"sub_url"`
 		SubNameTemplateDirect     *string                     `json:"sub_name_template_direct"`
-		SubNameTemplateRelay      *string                     `json:"sub_name_template_relay"`
-		SubShowPlanInfo           *bool                       `json:"sub_show_plan_info"`
+		SubNameTemplateRelay            *string                     `json:"sub_name_template_relay"`
+		SubShowPlanInfo                 *bool                       `json:"sub_show_plan_info"`
+		PortalExtSourcesEnabled         *bool                       `json:"portal_ext_sources_enabled"`
+		PortalExtSourcesMaxSources      *int                        `json:"portal_ext_sources_max_sources"`
+		PortalExtSourcesMaxNodes        *int                        `json:"portal_ext_sources_max_nodes"`
+		PortalExtSourcesMaxBytes        *int                        `json:"portal_ext_sources_max_bytes"`
+		PortalExtSourcesFetchTimeoutSec *int                        `json:"portal_ext_sources_fetch_timeout_sec"`
+		PortalExtSourcesMinRefreshMin   *int                        `json:"portal_ext_sources_min_refresh_min"`
+		PortalExtSourcesDefRefreshMin   *int                        `json:"portal_ext_sources_default_refresh_min"`
 		TrustedProxies            *[]string                   `json:"trusted_proxies"`
 		TrustedProxiesAuto        *bool                       `json:"trusted_proxies_auto"`
 		TrustedProxiesCloudflare  *bool                       `json:"trusted_proxies_cloudflare"`
@@ -381,6 +408,60 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if req.SubShowPlanInfo != nil {
 		updates[subscription.SettingShowPlanInfo] = strconv.FormatBool(*req.SubShowPlanInfo)
 		changed["sub_show_plan_info"] = *req.SubShowPlanInfo
+	}
+	if req.PortalExtSourcesEnabled != nil {
+		updates[extsub.SettingEnabled] = strconv.FormatBool(*req.PortalExtSourcesEnabled)
+		changed["portal_ext_sources_enabled"] = *req.PortalExtSourcesEnabled
+	}
+	if req.PortalExtSourcesMaxSources != nil {
+		if *req.PortalExtSourcesMaxSources < 1 || *req.PortalExtSourcesMaxSources > 100 {
+			writeError(w, http.StatusBadRequest, "bad_request", "portal_ext_sources_max_sources must be between 1 and 100")
+			return
+		}
+		updates[extsub.SettingMaxSources] = strconv.Itoa(*req.PortalExtSourcesMaxSources)
+		changed["portal_ext_sources_max_sources"] = *req.PortalExtSourcesMaxSources
+	}
+	if req.PortalExtSourcesMaxNodes != nil {
+		if *req.PortalExtSourcesMaxNodes < 10 || *req.PortalExtSourcesMaxNodes > 5000 {
+			writeError(w, http.StatusBadRequest, "bad_request", "portal_ext_sources_max_nodes must be between 10 and 5000")
+			return
+		}
+		updates[extsub.SettingMaxNodes] = strconv.Itoa(*req.PortalExtSourcesMaxNodes)
+		changed["portal_ext_sources_max_nodes"] = *req.PortalExtSourcesMaxNodes
+	}
+	if req.PortalExtSourcesMaxBytes != nil {
+		if *req.PortalExtSourcesMaxBytes < 65536 || *req.PortalExtSourcesMaxBytes > 10*1024*1024 {
+			writeError(w, http.StatusBadRequest, "bad_request", "portal_ext_sources_max_bytes must be between 65536 and 10485760")
+			return
+		}
+		updates[extsub.SettingMaxBytes] = strconv.Itoa(*req.PortalExtSourcesMaxBytes)
+		changed["portal_ext_sources_max_bytes"] = *req.PortalExtSourcesMaxBytes
+	}
+	if req.PortalExtSourcesFetchTimeoutSec != nil {
+		if *req.PortalExtSourcesFetchTimeoutSec < 3 || *req.PortalExtSourcesFetchTimeoutSec > 60 {
+			writeError(w, http.StatusBadRequest, "bad_request", "portal_ext_sources_fetch_timeout_sec must be between 3 and 60")
+			return
+		}
+		updates[extsub.SettingFetchTimeoutSec] = strconv.Itoa(*req.PortalExtSourcesFetchTimeoutSec)
+		changed["portal_ext_sources_fetch_timeout_sec"] = *req.PortalExtSourcesFetchTimeoutSec
+	}
+	nextMinRefresh := cur.PortalExtSourcesMinRefreshMin
+	if req.PortalExtSourcesMinRefreshMin != nil {
+		if *req.PortalExtSourcesMinRefreshMin < 5 || *req.PortalExtSourcesMinRefreshMin > 1440 {
+			writeError(w, http.StatusBadRequest, "bad_request", "portal_ext_sources_min_refresh_min must be between 5 and 1440")
+			return
+		}
+		nextMinRefresh = *req.PortalExtSourcesMinRefreshMin
+		updates[extsub.SettingMinRefreshMin] = strconv.Itoa(*req.PortalExtSourcesMinRefreshMin)
+		changed["portal_ext_sources_min_refresh_min"] = *req.PortalExtSourcesMinRefreshMin
+	}
+	if req.PortalExtSourcesDefRefreshMin != nil {
+		if *req.PortalExtSourcesDefRefreshMin < nextMinRefresh || *req.PortalExtSourcesDefRefreshMin > 10080 {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("portal_ext_sources_default_refresh_min must be between %d and 10080", nextMinRefresh))
+			return
+		}
+		updates[extsub.SettingDefaultRefreshMin] = strconv.Itoa(*req.PortalExtSourcesDefRefreshMin)
+		changed["portal_ext_sources_default_refresh_min"] = *req.PortalExtSourcesDefRefreshMin
 	}
 	nextTrustedProxies := cur.TrustedProxies
 	nextTrustedProxiesAuto := cur.TrustedProxiesAuto

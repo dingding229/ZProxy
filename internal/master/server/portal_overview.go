@@ -153,7 +153,7 @@ func (s *Server) handlePortalSubscription(w http.ResponseWriter, r *http.Request
 				target = parsed
 			}
 		}
-		if nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log); err != nil {
+		if nodes, err := s.buildUserNodesWithExternal(ctx, user); err != nil {
 			s.log.Error("portal subscription preview build failed", "op", "handlePortalSubscription", "request_id", RequestID(r), "ip", clientIPString(r), "user_id", user.ID, "err", err)
 		} else {
 			rendered := subscription.Render(target, nodes)

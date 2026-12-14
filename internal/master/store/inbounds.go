@@ -59,6 +59,9 @@ type User struct {
 	TOTPSecretEnc     string
 	TOTPEnabled       bool
 	CredentialVersion int64
+	ExtSourcesAllowed string // inherit | allow | deny
+	ExtMergeEnabled   bool
+	ExtMergePosition  string // before | after
 	LastActiveAt      int64
 	CreatedAt         int64
 	UpdatedAt         int64

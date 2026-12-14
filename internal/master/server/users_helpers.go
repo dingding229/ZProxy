@@ -55,10 +55,13 @@ type userDetailDTO struct {
 	Note           string                  `json:"note"`
 	MaxOnlineIPs   *int                    `json:"max_online_ips"`
 	OnlineIPAction string                  `json:"online_ip_action"`
-	LoginEnabled   bool                    `json:"login_enabled"`
-	HasPassword    bool                    `json:"has_password"`
-	TOTPEnabled    bool                    `json:"totp_enabled"`
-	CreatedAt      int64                   `json:"created_at"`
+	LoginEnabled      bool                    `json:"login_enabled"`
+	HasPassword       bool                    `json:"has_password"`
+	TOTPEnabled       bool                    `json:"totp_enabled"`
+	ExtSourcesAllowed string                  `json:"ext_sources_allowed"`
+	ExtMergeEnabled   bool                    `json:"ext_merge_enabled"`
+	ExtMergePosition  string                  `json:"ext_merge_position"`
+	CreatedAt         int64                   `json:"created_at"`
 	UpdatedAt      int64                   `json:"updated_at"`
 	LastActiveAt   int64                   `json:"last_active_at"`
 	Online         bool                    `json:"online"`
@@ -114,10 +117,13 @@ func (s *Server) toUserDetailDTOWithCtx(ctx context.Context, u store.User) userD
 		Note:           u.Note,
 		MaxOnlineIPs:   u.MaxOnlineIPs,
 		OnlineIPAction: u.OnlineIPAction,
-		LoginEnabled:   u.LoginEnabled,
-		HasPassword:    u.PasswordHash != "",
-		TOTPEnabled:    u.TOTPEnabled,
-		CreatedAt:      u.CreatedAt,
+		LoginEnabled:      u.LoginEnabled,
+		HasPassword:       u.PasswordHash != "",
+		TOTPEnabled:       u.TOTPEnabled,
+		ExtSourcesAllowed: u.ExtSourcesAllowed,
+		ExtMergeEnabled:   u.ExtMergeEnabled,
+		ExtMergePosition:  u.ExtMergePosition,
+		CreatedAt:         u.CreatedAt,
 		UpdatedAt:      u.UpdatedAt,
 		LastActiveAt:   u.LastActiveAt,
 		Online:         conns > 0,

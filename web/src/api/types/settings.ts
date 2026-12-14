@@ -118,6 +118,13 @@ export const settingsSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
   status_page_fields: statusPageFieldsSchema.optional().default(DEFAULT_STATUS_PAGE_FIELDS),
+  portal_ext_sources_enabled: z.boolean().optional().default(false),
+  portal_ext_sources_max_sources: z.number().int().optional().default(10),
+  portal_ext_sources_max_nodes: z.number().int().optional().default(500),
+  portal_ext_sources_max_bytes: z.number().int().optional().default(2 * 1024 * 1024),
+  portal_ext_sources_fetch_timeout_sec: z.number().int().optional().default(15),
+  portal_ext_sources_min_refresh_min: z.number().int().optional().default(30),
+  portal_ext_sources_default_refresh_min: z.number().int().optional().default(360),
   restart_required: z.boolean().optional(),
 })
 export type SettingsDTO = z.infer<typeof settingsSchema>
@@ -151,4 +158,11 @@ export interface UpdateSettingsRequest {
   status_page_subtitle?: string
   status_page_nodes?: StatusPageNode[]
   status_page_fields?: StatusPageFields
+  portal_ext_sources_enabled?: boolean
+  portal_ext_sources_max_sources?: number
+  portal_ext_sources_max_nodes?: number
+  portal_ext_sources_max_bytes?: number
+  portal_ext_sources_fetch_timeout_sec?: number
+  portal_ext_sources_min_refresh_min?: number
+  portal_ext_sources_default_refresh_min?: number
 }

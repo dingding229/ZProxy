@@ -1,0 +1,1676 @@
+package extsub
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"zproxy/internal/master/subscription"
+	"zproxy/internal/wire"
+)
+
+// ParseContent 自动识别输入格式（Clash YAML / sing-box JSON / Surge-Loon [Proxy] / Base64 URI / 纯文本 URI）
+// 并解析为 subscription.Node 列表与跳过节点列表。
+func ParseContent(raw []byte) ParsedBundle {
+	text := strings.TrimSpace(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"))
+	if text == "" {
+		return ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
+	}
+
+	// 1. sing-box JSON
+	if strings.HasPrefix(text, "{") {
+		if b, ok := tryParseSingBoxJSON([]byte(text)); ok {
+			return b
+		}
+	}
+
+	// 2. Clash / Mihomo YAML（包含 proxies: 或裸 YAML proxy 列表）
+	if looksLikeClashYAML(text) {
+		if b, ok := tryParseClashYAML([]byte(text)); ok {
+			return b
+		}
+	}
+
+	// 3. Surge / Loon [Proxy] 段或等号定义行
+	if looksLikeSurgeProxy(text) {
+		if b, ok := tryParseSurgeProxy(text); ok {
+			return b
+		}
+	}
+
+	// 4. Base64 URI 列表（不含 :// 且能解码出含 :// 的文本）
+	if !strings.Contains(text, "://") {
+		if decoded, ok := decodeBase64Flexible(text); ok && strings.Contains(decoded, "://") {
+			return parseURIList(decoded)
+		}
+	}
+
+	// 5. 纯文本 URI 列表
+	return parseURIList(text)
+}
+
+func decodeBase64Flexible(s string) (string, bool) {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, s)
+	if clean == "" {
+		return "", false
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	for _, enc := range encodings {
+		if b, err := enc.DecodeString(clean); err == nil && len(b) > 0 {
+			return string(b), true
+		}
+	}
+	return "", false
+}
+
+// ---------- URI 列表解析 ----------
+
+func parseURIList(text string) ParsedBundle {
+	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		idx := strings.Index(line, "://")
+		if idx <= 0 {
+			continue
+		}
+		scheme := strings.ToLower(strings.TrimSpace(line[:idx]))
+		switch scheme {
+		case "ss":
+			if n, ok := parseSSURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "ss", Reason: "无效的 Shadowsocks 链接"})
+			}
+		case "vmess":
+			if n, ok := parseVMessURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "vmess", Reason: "无效的 VMess 链接"})
+			}
+		case "vless":
+			if n, ok := parseVLESSURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "vless", Reason: "无效的 VLESS 链接"})
+			}
+		case "trojan":
+			if n, ok := parseTrojanURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "trojan", Reason: "无效的 Trojan 链接"})
+			}
+		case "hysteria2", "hy2":
+			if n, ok := parseHysteria2URI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "hysteria2", Reason: "无效的 Hysteria2 链接"})
+			}
+		case "anytls":
+			if n, ok := parseAnyTLSURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "anytls", Reason: "无效的 AnyTLS 链接"})
+			}
+		case "socks5", "socks":
+			if n, ok := parseSocks5URI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: "socks5", Reason: "无效的 Socks5 链接"})
+			}
+		case "http", "https":
+			if n, ok := parseHTTPURI(line); ok {
+				out.Nodes = append(out.Nodes, n)
+			} else {
+				out.Skipped = append(out.Skipped, SkippedNode{Name: fragmentOf(line), Type: scheme, Reason: "无效的 HTTP/HTTPS 链接"})
+			}
+		default:
+			u, _ := url.Parse(line)
+			host, port := "", 0
+			if u != nil {
+				host = u.Hostname()
+				port, _ = strconv.Atoi(u.Port())
+			}
+			out.Skipped = append(out.Skipped, SkippedNode{
+				Name:   fragmentOf(line),
+				Type:   scheme,
+				Server: host,
+				Port:   port,
+				Reason: fmt.Sprintf("不支持的协议: %s", scheme),
+			})
+		}
+	}
+	return out
+}
+
+func fragmentOf(raw string) string {
+	if i := strings.IndexByte(raw, '#'); i >= 0 {
+		frag := raw[i+1:]
+		if unesc, err := url.PathUnescape(frag); err == nil {
+			return strings.TrimSpace(unesc)
+		}
+		return strings.TrimSpace(frag)
+	}
+	return ""
+}
+
+func parseSSURI(raw string) (subscription.Node, bool) {
+	rest := strings.TrimPrefix(raw, "ss://")
+	name := ""
+	if hash := strings.IndexByte(rest, '#'); hash >= 0 {
+		name, _ = url.PathUnescape(rest[hash+1:])
+		rest = rest[:hash]
+	}
+	var plugin, pluginOpts string
+	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+		q, _ := url.ParseQuery(rest[qIdx+1:])
+		if p := strings.TrimSpace(q.Get("plugin")); p != "" {
+			if semi := strings.IndexByte(p, ';'); semi >= 0 {
+				plugin = p[:semi]
+				pluginOpts = p[semi+1:]
+			} else {
+				plugin = p
+			}
+		}
+		rest = rest[:qIdx]
+	}
+
+	var method, password, host string
+	var port int
+
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		// SIP002: userinfo@host:port
+		userPart := rest[:at]
+		hostPort := rest[at+1:]
+		if !strings.Contains(userPart, ":") {
+			if dec, ok := decodeBase64Flexible(userPart); ok {
+				userPart = dec
+			}
+		}
+		colon := strings.IndexByte(userPart, ':')
+		if colon <= 0 {
+			return subscription.Node{}, false
+		}
+		method = strings.TrimSpace(userPart[:colon])
+		password = userPart[colon+1:]
+		h, p, ok := splitHostPortInt(hostPort)
+		if !ok {
+			return subscription.Node{}, false
+		}
+		host, port = h, p
+	} else {
+		// Legacy: ss://base64(method:password@host:port)
+		dec, ok := decodeBase64Flexible(rest)
+		if !ok {
+			return subscription.Node{}, false
+		}
+		at := strings.LastIndexByte(dec, '@')
+		if at <= 0 {
+			return subscription.Node{}, false
+		}
+		cred := dec[:at]
+		hostPort := dec[at+1:]
+		colon := strings.IndexByte(cred, ':')
+		if colon <= 0 {
+			return subscription.Node{}, false
+		}
+		method = strings.TrimSpace(cred[:colon])
+		password = cred[colon+1:]
+		h, p, ok := splitHostPortInt(hostPort)
+		if !ok {
+			return subscription.Node{}, false
+		}
+		host, port = h, p
+	}
+
+	return buildSSNode(name, host, port, method, password, plugin, pluginOpts, true), true
+}
+
+func buildSSNode(name, host string, port int, method, password, plugin, pluginOpts string, udp bool) subscription.Node {
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	n := subscription.Node{
+		Name:       strings.TrimSpace(name),
+		Source:     subscription.SourceExternal,
+		Entry:      subscription.EntryDirect,
+		Server:     host,
+		Port:       port,
+		UDP:        udp,
+		Method:     method,
+		Password:   password,
+		Plugin:     plugin,
+		PluginOpts: pluginOpts,
+	}
+	lm := strings.ToLower(method)
+	if strings.HasPrefix(lm, "2022-blake3-") {
+		n.Protocol = wire.ProtoSS2022
+		if strings.Contains(lm, "chacha20") {
+			n.Combo = subscription.ComboSS2022ChaCha20
+			n.UserKey = password
+		} else {
+			n.Combo = subscription.ComboSS2022AES
+			if parts := strings.SplitN(password, ":", 2); len(parts) == 2 {
+				n.ServerKey = parts[0]
+				n.UserKey = parts[1]
+			} else {
+				n.UserKey = password
+			}
+		}
+	} else {
+		n.Protocol = wire.ProtoShadowsocks
+		n.Combo = subscription.ComboShadowsocksAEAD
+	}
+	return n
+}
+
+func parseVMessURI(raw string) (subscription.Node, bool) {
+	payload := strings.TrimSpace(strings.TrimPrefix(raw, "vmess://"))
+	dec, ok := decodeBase64Flexible(payload)
+	if !ok {
+		return subscription.Node{}, false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(dec), &doc); err != nil {
+		return subscription.Node{}, false
+	}
+	host := strVal(doc["add"])
+	port := intVal(doc["port"])
+	uuid := strVal(doc["id"])
+	if host == "" || port <= 0 || port > 65535 || uuid == "" {
+		return subscription.Node{}, false
+	}
+	name := strVal(doc["ps"])
+	if name == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	netType := strings.ToLower(strVal(doc["net"]))
+	if netType == "" {
+		netType = "tcp"
+	}
+	tlsFlag := strings.ToLower(strVal(doc["tls"]))
+	sec := "none"
+	if tlsFlag == "tls" || tlsFlag == "1" || tlsFlag == "true" {
+		sec = "tls"
+	}
+	wsHost := strVal(doc["host"])
+	wsPath := strVal(doc["path"])
+	sni := strVal(doc["sni"])
+	if sni == "" && sec == "tls" {
+		sni = wsHost
+	}
+	var alpn []string
+	if rawALPN := strVal(doc["alpn"]); rawALPN != "" {
+		for _, a := range strings.Split(rawALPN, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				alpn = append(alpn, a)
+			}
+		}
+	}
+	return buildVMessNode(name, host, port, uuid, netType, sec, wsHost, wsPath, sni, strVal(doc["fp"]), alpn, false, true), true
+}
+
+func buildVMessNode(name, host string, port int, uuid, transport, security, wsHost, wsPath, sni, fp string, alpn []string, insecure, udp bool) subscription.Node {
+	if transport != "ws" {
+		transport = "tcp"
+	}
+	var combo subscription.ProtoCombo
+	switch {
+	case transport == "ws" && security == "tls":
+		combo = subscription.ComboVMessWSTLS
+	case transport == "ws":
+		combo = subscription.ComboVMessWSNone
+	case security == "tls":
+		combo = subscription.ComboVMessTCPTLS
+	default:
+		combo = subscription.ComboVMessTCPNone
+	}
+	return subscription.Node{
+		Name:        strings.TrimSpace(name),
+		Source:      subscription.SourceExternal,
+		Entry:       subscription.EntryDirect,
+		Protocol:    wire.ProtoVMess,
+		Combo:       combo,
+		Server:      host,
+		Port:        port,
+		UDP:         udp,
+		UUID:        uuid,
+		Transport:   transport,
+		WSHost:      wsHost,
+		WSPath:      wsPath,
+		Security:    security,
+		SNI:         sni,
+		Fingerprint: fp,
+		ALPN:        alpn,
+		Insecure:    insecure,
+	}
+}
+
+func parseVLESSURI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	uuid := ""
+	if u.User != nil {
+		uuid = u.User.Username()
+	}
+	if uuid == "" {
+		return subscription.Node{}, false
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	q := u.Query()
+	transport := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	if transport == "" || transport == "raw" {
+		transport = "tcp"
+	}
+	if transport == "splithttp" {
+		transport = "xhttp"
+	}
+	sec := strings.ToLower(strings.TrimSpace(q.Get("security")))
+	if sec == "" {
+		sec = "none"
+	}
+	flow := strings.TrimSpace(q.Get("flow"))
+	enc := strings.TrimSpace(q.Get("encryption"))
+	if strings.EqualFold(enc, "none") {
+		enc = ""
+	}
+	sni := strings.TrimSpace(q.Get("sni"))
+	fp := strings.TrimSpace(q.Get("fp"))
+	pbk := strings.TrimSpace(q.Get("pbk"))
+	sid := strings.TrimSpace(q.Get("sid"))
+	spx := strings.TrimSpace(q.Get("spx"))
+	var alpn []string
+	if a := q.Get("alpn"); a != "" {
+		for _, item := range strings.Split(a, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				alpn = append(alpn, item)
+			}
+		}
+	}
+	insecure := parseBoolStr(q.Get("allowInsecure")) || parseBoolStr(q.Get("insecure"))
+	n := subscription.Node{
+		Name:        strings.TrimSpace(name),
+		Source:      subscription.SourceExternal,
+		Entry:       subscription.EntryDirect,
+		Protocol:    wire.ProtoVLESS,
+		Server:      host,
+		Port:        port,
+		UDP:         true,
+		UUID:        uuid,
+		Transport:   transport,
+		Security:    sec,
+		Flow:        flow,
+		Encryption:  enc,
+		SNI:         sni,
+		Fingerprint: fp,
+		PublicKey:   pbk,
+		ShortID:     sid,
+		SpiderX:     spx,
+		ALPN:        alpn,
+		Insecure:    insecure,
+	}
+	switch transport {
+	case "ws":
+		n.WSPath = q.Get("path")
+		n.WSHost = q.Get("host")
+	case "grpc":
+		n.GRPCServiceName = q.Get("serviceName")
+	case "xhttp":
+		n.XHTTPPath = q.Get("path")
+		n.XHTTPHost = q.Get("host")
+		n.XHTTPMode = q.Get("mode")
+		n.XHTTPExtra = q.Get("extra")
+	}
+	n.Combo = inferVLESSCombo(n)
+	return n, true
+}
+
+func inferVLESSCombo(n subscription.Node) subscription.ProtoCombo {
+	hasVision := strings.Contains(strings.ToLower(n.Flow), "vision")
+	hasEnc := n.Encryption != "" && !strings.EqualFold(n.Encryption, "none")
+	switch n.Transport {
+	case "ws":
+		if n.Security == "tls" {
+			return subscription.ComboVLESSWSTLS
+		}
+		return subscription.ComboVLESSWSNone
+	case "grpc":
+		if n.Security == "reality" {
+			return subscription.ComboVLESSGRPCReality
+		}
+		return subscription.ComboVLESSGRPCTLS
+	case "xhttp":
+		switch {
+		case hasEnc:
+			return subscription.ComboVLESSXHTTPENC
+		case n.Security == "reality":
+			return subscription.ComboVLESSXHTTPReality
+		case n.Security == "tls":
+			return subscription.ComboVLESSXHTTPTLS
+		default:
+			return subscription.ComboVLESSXHTTPNone
+		}
+	default:
+		switch {
+		case hasEnc:
+			return subscription.ComboVLESSTCPENC
+		case n.Security == "reality" && hasVision:
+			return subscription.ComboVLESSTCPRealityVis
+		case n.Security == "reality":
+			return subscription.ComboVLESSTCPReality
+		case n.Security == "tls" && hasVision:
+			return subscription.ComboVLESSTCPTLSVision
+		case n.Security == "tls":
+			return subscription.ComboVLESSTCPTLS
+		default:
+			return subscription.ComboVLESSTCPNone
+		}
+	}
+}
+
+func parseTrojanURI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	pass := ""
+	if u.User != nil {
+		pass = u.User.Username()
+	}
+	if pass == "" {
+		return subscription.Node{}, false
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	q := u.Query()
+	transport := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	if transport == "" {
+		transport = "tcp"
+	}
+	sec := strings.ToLower(strings.TrimSpace(q.Get("security")))
+	if sec == "" {
+		sec = "tls"
+	}
+	sni := strings.TrimSpace(q.Get("sni"))
+	if sni == "" {
+		sni = strings.TrimSpace(q.Get("peer"))
+	}
+	var alpn []string
+	if a := q.Get("alpn"); a != "" {
+		for _, item := range strings.Split(a, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				alpn = append(alpn, item)
+			}
+		}
+	}
+	n := subscription.Node{
+		Name:            strings.TrimSpace(name),
+		Source:          subscription.SourceExternal,
+		Entry:           subscription.EntryDirect,
+		Protocol:        wire.ProtoTrojan,
+		Server:          host,
+		Port:            port,
+		UDP:             true,
+		Password:        pass,
+		Transport:       transport,
+		WSPath:          q.Get("path"),
+		WSHost:          q.Get("host"),
+		GRPCServiceName: q.Get("serviceName"),
+		Security:        sec,
+		SNI:             sni,
+		Fingerprint:     strings.TrimSpace(q.Get("fp")),
+		PublicKey:       strings.TrimSpace(q.Get("pbk")),
+		ShortID:         strings.TrimSpace(q.Get("sid")),
+		ALPN:            alpn,
+		Insecure:        parseBoolStr(q.Get("allowInsecure")) || parseBoolStr(q.Get("insecure")),
+	}
+	n.Combo = inferTrojanCombo(n)
+	return n, true
+}
+
+func inferTrojanCombo(n subscription.Node) subscription.ProtoCombo {
+	if n.Transport == "grpc" {
+		if n.Security == "reality" {
+			return subscription.ComboTrojanGRPCReality
+		}
+		return subscription.ComboTrojanGRPCTLS
+	}
+	if n.Security == "reality" {
+		return subscription.ComboTrojanTCPReality
+	}
+	return subscription.ComboTrojanTCPTLS
+}
+
+func parseHysteria2URI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	pass := ""
+	if u.User != nil {
+		if p, ok := u.User.Password(); ok {
+			pass = u.User.Username() + ":" + p
+		} else {
+			pass = u.User.Username()
+		}
+	}
+	if pass == "" {
+		return subscription.Node{}, false
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	q := u.Query()
+	obfs := strings.TrimSpace(q.Get("obfs"))
+	obfsPass := strings.TrimSpace(q.Get("obfs-password"))
+	mport := strings.TrimSpace(q.Get("mport"))
+	up, _ := strconv.Atoi(strings.TrimSpace(q.Get("upmbps")))
+	down, _ := strconv.Atoi(strings.TrimSpace(q.Get("downmbps")))
+	combo := subscription.ComboHysteria2
+	if obfs == "salamander" {
+		combo = subscription.ComboHysteria2Salamander
+	} else if mport != "" {
+		combo = subscription.ComboHysteria2PortHopping
+	}
+	return subscription.Node{
+		Name:         strings.TrimSpace(name),
+		Source:       subscription.SourceExternal,
+		Entry:        subscription.EntryDirect,
+		Protocol:     wire.ProtoHysteria2,
+		Combo:        combo,
+		Server:       host,
+		Port:         port,
+		UDP:          true,
+		Password:     pass,
+		Security:     "tls",
+		SNI:          strings.TrimSpace(q.Get("sni")),
+		Obfs:         obfs,
+		ObfsPassword: obfsPass,
+		PortHopping:  mport,
+		UpMbps:       up,
+		DownMbps:     down,
+		Insecure:     parseBoolStr(q.Get("insecure")) || parseBoolStr(q.Get("allowInsecure")),
+	}, true
+}
+
+func parseAnyTLSURI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	pass := ""
+	if u.User != nil {
+		pass = u.User.Username()
+	}
+	if pass == "" {
+		return subscription.Node{}, false
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	q := u.Query()
+	sec := strings.ToLower(strings.TrimSpace(q.Get("security")))
+	if sec == "" {
+		sec = "tls"
+	}
+	combo := subscription.ComboAnyTLSTLS
+	if sec == "reality" {
+		combo = subscription.ComboAnyTLSReality
+	}
+	var alpn []string
+	if a := q.Get("alpn"); a != "" {
+		for _, item := range strings.Split(a, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				alpn = append(alpn, item)
+			}
+		}
+	}
+	return subscription.Node{
+		Name:        strings.TrimSpace(name),
+		Source:      subscription.SourceExternal,
+		Entry:       subscription.EntryDirect,
+		Protocol:    wire.ProtoAnyTLS,
+		Combo:       combo,
+		Server:      host,
+		Port:        port,
+		UDP:         true,
+		Password:    pass,
+		Security:    sec,
+		SNI:         strings.TrimSpace(q.Get("sni")),
+		Fingerprint: strings.TrimSpace(q.Get("fp")),
+		PublicKey:   strings.TrimSpace(q.Get("pbk")),
+		ShortID:     strings.TrimSpace(q.Get("sid")),
+		ALPN:        alpn,
+		Insecure:    parseBoolStr(q.Get("insecure")) || parseBoolStr(q.Get("allowInsecure")),
+	}, true
+}
+
+func parseSocks5URI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	var user, pass string
+	if u.User != nil {
+		if p, ok := u.User.Password(); ok {
+			user = u.User.Username()
+			pass = p
+		} else if rawU := u.User.Username(); rawU != "" {
+			if dec, ok := decodeBase64Flexible(rawU); ok && strings.Contains(dec, ":") {
+				parts := strings.SplitN(dec, ":", 2)
+				user, pass = parts[0], parts[1]
+			} else {
+				user = rawU
+			}
+		}
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	return subscription.Node{
+		Name:     strings.TrimSpace(name),
+		Source:   subscription.SourceExternal,
+		Entry:    subscription.EntryDirect,
+		Protocol: wire.ProtoSocks5,
+		Combo:    subscription.ComboSocks5,
+		Server:   host,
+		Port:     port,
+		UDP:      true,
+		Username: user,
+		Password: pass,
+	}, true
+}
+
+func parseHTTPURI(raw string) (subscription.Node, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return subscription.Node{}, false
+	}
+	host := u.Hostname()
+	port, err := strconv.Atoi(u.Port())
+	if host == "" || err != nil || port <= 0 || port > 65535 {
+		return subscription.Node{}, false
+	}
+	var user, pass string
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+	}
+	name, _ := url.PathUnescape(u.Fragment)
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("%s:%d", host, port)
+	}
+	isTLS := strings.EqualFold(u.Scheme, "https")
+	combo := subscription.ComboHTTP
+	sec := "none"
+	if isTLS {
+		combo = subscription.ComboHTTPS
+		sec = "tls"
+	}
+	q := u.Query()
+	return subscription.Node{
+		Name:     strings.TrimSpace(name),
+		Source:   subscription.SourceExternal,
+		Entry:    subscription.EntryDirect,
+		Protocol: subscription.ProtoHTTP,
+		Combo:    combo,
+		Server:   host,
+		Port:     port,
+		Username: user,
+		Password: pass,
+		Security: sec,
+		SNI:      strings.TrimSpace(q.Get("sni")),
+		Insecure: parseBoolStr(q.Get("insecure")) || parseBoolStr(q.Get("allowInsecure")),
+	}, true
+}
+
+// ---------- Clash / Mihomo YAML 解析 ----------
+
+func looksLikeClashYAML(text string) bool {
+	return strings.Contains(text, "\nproxies:") ||
+		strings.HasPrefix(text, "proxies:") ||
+		(strings.HasPrefix(text, "-") && strings.Contains(text, "type:") && strings.Contains(text, "server:"))
+}
+
+func tryParseClashYAML(data []byte) (ParsedBundle, bool) {
+	var doc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	var proxies []map[string]any
+	if err := yaml.Unmarshal(data, &doc); err == nil && len(doc.Proxies) > 0 {
+		proxies = doc.Proxies
+	} else {
+		var list []map[string]any
+		if err := yaml.Unmarshal(data, &list); err == nil && len(list) > 0 && strVal(list[0]["server"]) != "" {
+			proxies = list
+		}
+	}
+	if len(proxies) == 0 {
+		return ParsedBundle{}, false
+	}
+
+	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
+	for _, p := range proxies {
+		typ := strings.ToLower(strVal(p["type"]))
+		name := strVal(p["name"])
+		server := strVal(p["server"])
+		port := intVal(p["port"])
+		if typ == "" || server == "" || port <= 0 || port > 65535 {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("%s:%d", server, port)
+		}
+		udp := true
+		if _, has := p["udp"]; has {
+			udp = boolVal(p["udp"])
+		}
+		switch typ {
+		case "ss":
+			method := strVal(p["cipher"])
+			pass := strVal(p["password"])
+			if method == "" || pass == "" {
+				continue
+			}
+			plugin := strVal(p["plugin"])
+			out.Nodes = append(out.Nodes, buildSSNode(name, server, port, method, pass, plugin, "", udp))
+		case "vmess":
+			uuid := strVal(p["uuid"])
+			if uuid == "" {
+				continue
+			}
+			netType := strings.ToLower(strVal(p["network"]))
+			if netType == "" {
+				netType = "tcp"
+			}
+			sec := "none"
+			if boolVal(p["tls"]) {
+				sec = "tls"
+			}
+			wsOpts, _ := p["ws-opts"].(map[string]any)
+			wsPath := strVal(wsOpts["path"])
+			wsHost := ""
+			if hdrs, ok := wsOpts["headers"].(map[string]any); ok {
+				wsHost = strVal(hdrs["Host"])
+				if wsHost == "" {
+					wsHost = strVal(hdrs["host"])
+				}
+			}
+			sni := strVal(p["servername"])
+			if sni == "" {
+				sni = strVal(p["sni"])
+			}
+			out.Nodes = append(out.Nodes, buildVMessNode(name, server, port, uuid, netType, sec, wsHost, wsPath, sni, strVal(p["client-fingerprint"]), strSliceVal(p["alpn"]), boolVal(p["skip-cert-verify"]), udp))
+		case "vless":
+			uuid := strVal(p["uuid"])
+			if uuid == "" {
+				continue
+			}
+			netType := strings.ToLower(strVal(p["network"]))
+			if netType == "" {
+				netType = "tcp"
+			}
+			sec := "none"
+			if boolVal(p["tls"]) {
+				sec = "tls"
+			}
+			var pbk, sid string
+			if ro, ok := p["reality-opts"].(map[string]any); ok {
+				sec = "reality"
+				pbk = strVal(ro["public-key"])
+				sid = strVal(ro["short-id"])
+			}
+			sni := strVal(p["servername"])
+			if sni == "" {
+				sni = strVal(p["sni"])
+			}
+			n := subscription.Node{
+				Name:        name,
+				Source:      subscription.SourceExternal,
+				Entry:       subscription.EntryDirect,
+				Protocol:    wire.ProtoVLESS,
+				Server:      server,
+				Port:        port,
+				UDP:         udp,
+				UUID:        uuid,
+				Transport:   netType,
+				Security:    sec,
+				Flow:        strVal(p["flow"]),
+				SNI:         sni,
+				Fingerprint: strVal(p["client-fingerprint"]),
+				PublicKey:   pbk,
+				ShortID:     sid,
+				ALPN:        strSliceVal(p["alpn"]),
+				Insecure:    boolVal(p["skip-cert-verify"]),
+			}
+			if wsOpts, ok := p["ws-opts"].(map[string]any); ok {
+				n.WSPath = strVal(wsOpts["path"])
+				if hdrs, ok := wsOpts["headers"].(map[string]any); ok {
+					n.WSHost = strVal(hdrs["Host"])
+				}
+			}
+			if grpcOpts, ok := p["grpc-opts"].(map[string]any); ok {
+				n.GRPCServiceName = strVal(grpcOpts["grpc-service-name"])
+			}
+			n.Combo = inferVLESSCombo(n)
+			out.Nodes = append(out.Nodes, n)
+		case "trojan":
+			pass := strVal(p["password"])
+			if pass == "" {
+				continue
+			}
+			netType := strings.ToLower(strVal(p["network"]))
+			if netType == "" {
+				netType = "tcp"
+			}
+			sec := "tls"
+			var pbk, sid string
+			if ro, ok := p["reality-opts"].(map[string]any); ok {
+				sec = "reality"
+				pbk = strVal(ro["public-key"])
+				sid = strVal(ro["short-id"])
+			}
+			sni := strVal(p["sni"])
+			if sni == "" {
+				sni = strVal(p["servername"])
+			}
+			n := subscription.Node{
+				Name:        name,
+				Source:      subscription.SourceExternal,
+				Entry:       subscription.EntryDirect,
+				Protocol:    wire.ProtoTrojan,
+				Server:      server,
+				Port:        port,
+				UDP:         udp,
+				Password:    pass,
+				Transport:   netType,
+				Security:    sec,
+				SNI:         sni,
+				Fingerprint: strVal(p["client-fingerprint"]),
+				PublicKey:   pbk,
+				ShortID:     sid,
+				ALPN:        strSliceVal(p["alpn"]),
+				Insecure:    boolVal(p["skip-cert-verify"]),
+			}
+			if grpcOpts, ok := p["grpc-opts"].(map[string]any); ok {
+				n.GRPCServiceName = strVal(grpcOpts["grpc-service-name"])
+			}
+			n.Combo = inferTrojanCombo(n)
+			out.Nodes = append(out.Nodes, n)
+		case "hysteria2":
+			pass := strVal(p["password"])
+			if pass == "" {
+				continue
+			}
+			obfs := strVal(p["obfs"])
+			obfsPass := strVal(p["obfs-password"])
+			ports := strVal(p["ports"])
+			combo := subscription.ComboHysteria2
+			if obfs == "salamander" {
+				combo = subscription.ComboHysteria2Salamander
+			} else if ports != "" {
+				combo = subscription.ComboHysteria2PortHopping
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:         name,
+				Source:       subscription.SourceExternal,
+				Entry:        subscription.EntryDirect,
+				Protocol:     wire.ProtoHysteria2,
+				Combo:        combo,
+				Server:       server,
+				Port:         port,
+				UDP:          true,
+				Password:     pass,
+				Security:     "tls",
+				SNI:          strVal(p["sni"]),
+				Obfs:         obfs,
+				ObfsPassword: obfsPass,
+				PortHopping:  ports,
+				Insecure:     boolVal(p["skip-cert-verify"]),
+			})
+		case "anytls":
+			pass := strVal(p["password"])
+			if pass == "" {
+				continue
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:        name,
+				Source:      subscription.SourceExternal,
+				Entry:       subscription.EntryDirect,
+				Protocol:    wire.ProtoAnyTLS,
+				Combo:       subscription.ComboAnyTLSTLS,
+				Server:      server,
+				Port:        port,
+				UDP:         udp,
+				Password:    pass,
+				Security:    "tls",
+				SNI:         strVal(p["sni"]),
+				Fingerprint: strVal(p["client-fingerprint"]),
+				ALPN:        strSliceVal(p["alpn"]),
+				Insecure:    boolVal(p["skip-cert-verify"]),
+			})
+		case "snell":
+			psk := strVal(p["psk"])
+			if psk == "" {
+				continue
+			}
+			ver := intVal(p["version"])
+			if ver < 4 || ver > 6 {
+				ver = 4
+			}
+			obfsMode := "off"
+			if oo, ok := p["obfs-opts"].(map[string]any); ok {
+				if m := strings.ToLower(strVal(oo["mode"])); m != "" {
+					obfsMode = m
+				}
+			}
+			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, obfsMode, udp))
+		case "socks5":
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: wire.ProtoSocks5,
+				Combo:    subscription.ComboSocks5,
+				Server:   server,
+				Port:     port,
+				UDP:      udp,
+				Username: strVal(p["username"]),
+				Password: strVal(p["password"]),
+			})
+		case "http":
+			isTLS := boolVal(p["tls"])
+			combo := subscription.ComboHTTP
+			sec := "none"
+			if isTLS {
+				combo = subscription.ComboHTTPS
+				sec = "tls"
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: subscription.ProtoHTTP,
+				Combo:    combo,
+				Server:   server,
+				Port:     port,
+				Username: strVal(p["username"]),
+				Password: strVal(p["password"]),
+				Security: sec,
+				SNI:      strVal(p["sni"]),
+				Insecure: boolVal(p["skip-cert-verify"]),
+			})
+		default:
+			out.Skipped = append(out.Skipped, SkippedNode{
+				Name:   name,
+				Type:   typ,
+				Server: server,
+				Port:   port,
+				Reason: fmt.Sprintf("不支持的协议: %s", typ),
+			})
+		}
+	}
+	return out, true
+}
+
+func buildSnellNode(name, server string, port int, psk string, ver int, obfs string, udp bool) subscription.Node {
+	combo := subscription.ComboSnellV4
+	switch ver {
+	case 5:
+		combo = subscription.ComboSnellV5
+	case 6:
+		combo = subscription.ComboSnellV6
+	}
+	return subscription.Node{
+		Name:         strings.TrimSpace(name),
+		Source:       subscription.SourceExternal,
+		Entry:        subscription.EntryDirect,
+		Protocol:     wire.ProtoSnell,
+		Combo:        combo,
+		Server:       server,
+		Port:         port,
+		UDP:          udp,
+		SnellPSK:     psk,
+		SnellVersion: ver,
+		SnellObfs:    obfs,
+	}
+}
+
+// ---------- sing-box JSON 解析 ----------
+
+func tryParseSingBoxJSON(data []byte) (ParsedBundle, bool) {
+	var doc struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil || len(doc.Outbounds) == 0 {
+		return ParsedBundle{}, false
+	}
+
+	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
+	for _, ob := range doc.Outbounds {
+		typ := strings.ToLower(strVal(ob["type"]))
+		// 跳过内置非代理出站
+		switch typ {
+		case "", "direct", "block", "dns", "selector", "urltest":
+			continue
+		}
+		name := strVal(ob["tag"])
+		server := strVal(ob["server"])
+		port := intVal(ob["server_port"])
+		if server == "" || port <= 0 || port > 65535 {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("%s:%d", server, port)
+		}
+		tlsObj, _ := ob["tls"].(map[string]any)
+		tlsEnabled := boolVal(tlsObj["enabled"])
+		sni := strVal(tlsObj["server_name"])
+		insecure := boolVal(tlsObj["insecure"])
+		alpn := strSliceVal(tlsObj["alpn"])
+		fp := ""
+		if utls, ok := tlsObj["utls"].(map[string]any); ok {
+			fp = strVal(utls["fingerprint"])
+		}
+		var pbk, sid string
+		sec := "none"
+		if tlsEnabled {
+			sec = "tls"
+			if ro, ok := tlsObj["reality"].(map[string]any); ok && boolVal(ro["enabled"]) {
+				sec = "reality"
+				pbk = strVal(ro["public_key"])
+				sid = strVal(ro["short_id"])
+			}
+		}
+		trObj, _ := ob["transport"].(map[string]any)
+		trType := strings.ToLower(strVal(trObj["type"]))
+		if trType == "" {
+			trType = "tcp"
+		}
+
+		switch typ {
+		case "shadowsocks":
+			method := strVal(ob["method"])
+			pass := strVal(ob["password"])
+			if method == "" || pass == "" {
+				continue
+			}
+			out.Nodes = append(out.Nodes, buildSSNode(name, server, port, method, pass, strVal(ob["plugin"]), strVal(ob["plugin_opts"]), true))
+		case "vmess":
+			uuid := strVal(ob["uuid"])
+			if uuid == "" {
+				continue
+			}
+			wsHost := ""
+			if hdrs, ok := trObj["headers"].(map[string]any); ok {
+				wsHost = strVal(hdrs["Host"])
+			}
+			out.Nodes = append(out.Nodes, buildVMessNode(name, server, port, uuid, trType, sec, wsHost, strVal(trObj["path"]), sni, fp, alpn, insecure, true))
+		case "vless":
+			uuid := strVal(ob["uuid"])
+			if uuid == "" {
+				continue
+			}
+			n := subscription.Node{
+				Name:            name,
+				Source:          subscription.SourceExternal,
+				Entry:           subscription.EntryDirect,
+				Protocol:        wire.ProtoVLESS,
+				Server:          server,
+				Port:            port,
+				UDP:             true,
+				UUID:            uuid,
+				Transport:       trType,
+				WSPath:          strVal(trObj["path"]),
+				GRPCServiceName: strVal(trObj["service_name"]),
+				Security:        sec,
+				Flow:            strVal(ob["flow"]),
+				SNI:             sni,
+				Fingerprint:     fp,
+				PublicKey:       pbk,
+				ShortID:         sid,
+				ALPN:            alpn,
+				Insecure:        insecure,
+			}
+			if hdrs, ok := trObj["headers"].(map[string]any); ok {
+				n.WSHost = strVal(hdrs["Host"])
+			}
+			n.Combo = inferVLESSCombo(n)
+			out.Nodes = append(out.Nodes, n)
+		case "trojan":
+			pass := strVal(ob["password"])
+			if pass == "" {
+				continue
+			}
+			if sec == "none" {
+				sec = "tls"
+			}
+			n := subscription.Node{
+				Name:            name,
+				Source:          subscription.SourceExternal,
+				Entry:           subscription.EntryDirect,
+				Protocol:        wire.ProtoTrojan,
+				Server:          server,
+				Port:            port,
+				UDP:             true,
+				Password:        pass,
+				Transport:       trType,
+				GRPCServiceName: strVal(trObj["service_name"]),
+				Security:        sec,
+				SNI:             sni,
+				Fingerprint:     fp,
+				PublicKey:       pbk,
+				ShortID:         sid,
+				ALPN:            alpn,
+				Insecure:        insecure,
+			}
+			n.Combo = inferTrojanCombo(n)
+			out.Nodes = append(out.Nodes, n)
+		case "hysteria2":
+			pass := strVal(ob["password"])
+			if pass == "" {
+				continue
+			}
+			var obfs, obfsPass string
+			if oo, ok := ob["obfs"].(map[string]any); ok {
+				obfs = strVal(oo["type"])
+				obfsPass = strVal(oo["password"])
+			}
+			combo := subscription.ComboHysteria2
+			if obfs == "salamander" {
+				combo = subscription.ComboHysteria2Salamander
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:         name,
+				Source:       subscription.SourceExternal,
+				Entry:        subscription.EntryDirect,
+				Protocol:     wire.ProtoHysteria2,
+				Combo:        combo,
+				Server:       server,
+				Port:         port,
+				UDP:          true,
+				Password:     pass,
+				Security:     "tls",
+				SNI:          sni,
+				Obfs:         obfs,
+				ObfsPassword: obfsPass,
+				UpMbps:       intVal(ob["up_mbps"]),
+				DownMbps:     intVal(ob["down_mbps"]),
+				Insecure:     insecure,
+			})
+		case "anytls":
+			pass := strVal(ob["password"])
+			if pass == "" {
+				continue
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:        name,
+				Source:      subscription.SourceExternal,
+				Entry:       subscription.EntryDirect,
+				Protocol:    wire.ProtoAnyTLS,
+				Combo:       subscription.ComboAnyTLSTLS,
+				Server:      server,
+				Port:        port,
+				UDP:         true,
+				Password:    pass,
+				Security:    "tls",
+				SNI:         sni,
+				Fingerprint: fp,
+				ALPN:        alpn,
+				Insecure:    insecure,
+			})
+		case "snell":
+			psk := strVal(ob["psk"])
+			if psk == "" {
+				continue
+			}
+			ver := intVal(ob["version"])
+			if ver < 4 || ver > 6 {
+				ver = 4
+			}
+			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, "off", true))
+		case "socks":
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: wire.ProtoSocks5,
+				Combo:    subscription.ComboSocks5,
+				Server:   server,
+				Port:     port,
+				UDP:      true,
+				Username: strVal(ob["username"]),
+				Password: strVal(ob["password"]),
+			})
+		case "http":
+			combo := subscription.ComboHTTP
+			if tlsEnabled {
+				combo = subscription.ComboHTTPS
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: subscription.ProtoHTTP,
+				Combo:    combo,
+				Server:   server,
+				Port:     port,
+				Username: strVal(ob["username"]),
+				Password: strVal(ob["password"]),
+				Security: sec,
+				SNI:      sni,
+				Insecure: insecure,
+			})
+		default:
+			out.Skipped = append(out.Skipped, SkippedNode{
+				Name:   name,
+				Type:   typ,
+				Server: server,
+				Port:   port,
+				Reason: fmt.Sprintf("不支持的协议: %s", typ),
+			})
+		}
+	}
+	return out, true
+}
+
+// ---------- Surge / Loon [Proxy] 解析 ----------
+
+func looksLikeSurgeProxy(text string) bool {
+	if strings.Contains(text, "[Proxy]") {
+		return true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			return false
+		}
+		rhs := strings.TrimSpace(line[eq+1:])
+		first := strings.ToLower(strings.TrimSpace(strings.SplitN(rhs, ",", 2)[0]))
+		switch first {
+		case "ss", "shadowsocks", "vmess", "trojan", "snell", "hysteria2", "socks5", "http", "https":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func tryParseSurgeProxy(text string) (ParsedBundle, bool) {
+	hasSection := strings.Contains(text, "[Proxy]")
+	inProxy := !hasSection
+	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
+	parsedAny := false
+
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inProxy = strings.EqualFold(line, "[Proxy]")
+			continue
+		}
+		if !inProxy {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(line[:eq])
+		parts := strings.Split(line[eq+1:], ",")
+		if len(parts) < 1 {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimSpace(parts[0]))
+		if typ == "direct" || typ == "reject" || typ == "reject-tinygif" {
+			continue
+		}
+		if len(parts) < 3 {
+			continue
+		}
+		server := strings.TrimSpace(parts[1])
+		port, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if server == "" || err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		parsedAny = true
+		kv := make(map[string]string)
+		var positional []string
+		for _, tok := range parts[3:] {
+			tok = strings.TrimSpace(tok)
+			if k, v, ok := strings.Cut(tok, "="); ok {
+				kv[strings.ToLower(strings.TrimSpace(k))] = strings.Trim(strings.TrimSpace(v), `"`)
+			} else if tok != "" {
+				positional = append(positional, strings.Trim(tok, `"`))
+			}
+		}
+		udp := parseBoolStr(kv["udp-relay"])
+		switch typ {
+		case "ss", "shadowsocks":
+			method := kv["encrypt-method"]
+			if method == "" && len(positional) >= 1 {
+				method = positional[0]
+			}
+			pass := kv["password"]
+			if pass == "" && len(positional) >= 2 {
+				pass = positional[1]
+			}
+			if method == "" || pass == "" {
+				continue
+			}
+			out.Nodes = append(out.Nodes, buildSSNode(name, server, port, method, pass, "", "", udp))
+		case "vmess":
+			uuid := kv["username"]
+			if uuid == "" {
+				uuid = kv["uuid"]
+			}
+			if uuid == "" {
+				continue
+			}
+			tr := "tcp"
+			if parseBoolStr(kv["ws"]) {
+				tr = "ws"
+			}
+			sec := "none"
+			if parseBoolStr(kv["tls"]) {
+				sec = "tls"
+			}
+			out.Nodes = append(out.Nodes, buildVMessNode(name, server, port, uuid, tr, sec, kv["ws-headers"], kv["ws-path"], kv["sni"], "", nil, parseBoolStr(kv["skip-cert-verify"]), udp))
+		case "trojan":
+			pass := kv["password"]
+			if pass == "" && len(positional) >= 1 {
+				pass = positional[0]
+			}
+			if pass == "" {
+				continue
+			}
+			n := subscription.Node{
+				Name:      name,
+				Source:    subscription.SourceExternal,
+				Entry:     subscription.EntryDirect,
+				Protocol:  wire.ProtoTrojan,
+				Combo:     subscription.ComboTrojanTCPTLS,
+				Server:    server,
+				Port:      port,
+				UDP:       udp,
+				Password:  pass,
+				Transport: "tcp",
+				Security:  "tls",
+				SNI:       kv["sni"],
+				Insecure:  parseBoolStr(kv["skip-cert-verify"]),
+			}
+			out.Nodes = append(out.Nodes, n)
+		case "snell":
+			psk := kv["psk"]
+			if psk == "" {
+				continue
+			}
+			ver, _ := strconv.Atoi(kv["version"])
+			if ver < 4 || ver > 6 {
+				ver = 4
+			}
+			obfs := kv["obfs"]
+			if obfs == "" {
+				obfs = "off"
+			}
+			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, obfs, udp))
+		case "hysteria2":
+			pass := kv["password"]
+			if pass == "" {
+				continue
+			}
+			obfs := kv["obfs"]
+			obfsPass := kv["obfs-password"]
+			combo := subscription.ComboHysteria2
+			if obfs == "salamander" {
+				combo = subscription.ComboHysteria2Salamander
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:         name,
+				Source:       subscription.SourceExternal,
+				Entry:        subscription.EntryDirect,
+				Protocol:     wire.ProtoHysteria2,
+				Combo:        combo,
+				Server:       server,
+				Port:         port,
+				UDP:          true,
+				Password:     pass,
+				Security:     "tls",
+				SNI:          kv["sni"],
+				Obfs:         obfs,
+				ObfsPassword: obfsPass,
+				Insecure:     parseBoolStr(kv["skip-cert-verify"]),
+			})
+		case "socks5":
+			user := kv["username"]
+			pass := kv["password"]
+			if user == "" && len(positional) >= 1 {
+				user = positional[0]
+			}
+			if pass == "" && len(positional) >= 2 {
+				pass = positional[1]
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: wire.ProtoSocks5,
+				Combo:    subscription.ComboSocks5,
+				Server:   server,
+				Port:     port,
+				UDP:      udp,
+				Username: user,
+				Password: pass,
+			})
+		case "http", "https":
+			user := kv["username"]
+			pass := kv["password"]
+			if user == "" && len(positional) >= 1 {
+				user = positional[0]
+			}
+			if pass == "" && len(positional) >= 2 {
+				pass = positional[1]
+			}
+			combo := subscription.ComboHTTP
+			sec := "none"
+			if typ == "https" {
+				combo = subscription.ComboHTTPS
+				sec = "tls"
+			}
+			out.Nodes = append(out.Nodes, subscription.Node{
+				Name:     name,
+				Source:   subscription.SourceExternal,
+				Entry:    subscription.EntryDirect,
+				Protocol: subscription.ProtoHTTP,
+				Combo:    combo,
+				Server:   server,
+				Port:     port,
+				Username: user,
+				Password: pass,
+				Security: sec,
+				SNI:      kv["sni"],
+				Insecure: parseBoolStr(kv["skip-cert-verify"]),
+			})
+		default:
+			out.Skipped = append(out.Skipped, SkippedNode{
+				Name:   name,
+				Type:   typ,
+				Server: server,
+				Port:   port,
+				Reason: fmt.Sprintf("不支持的协议: %s", typ),
+			})
+		}
+	}
+	return out, parsedAny
+}
+
+// ---------- 辅助转换函数 ----------
+
+func splitHostPortInt(hp string) (string, int, bool) {
+	hp = strings.TrimSpace(hp)
+	if hp == "" {
+		return "", 0, false
+	}
+	// IPv6 [::1]:443
+	if strings.HasPrefix(hp, "[") {
+		end := strings.IndexByte(hp, ']')
+		if end <= 1 || end+2 > len(hp) || hp[end+1] != ':' {
+			return "", 0, false
+		}
+		p, err := strconv.Atoi(hp[end+2:])
+		if err != nil || p <= 0 || p > 65535 {
+			return "", 0, false
+		}
+		return hp[1:end], p, true
+	}
+	colon := strings.LastIndexByte(hp, ':')
+	if colon <= 0 {
+		return "", 0, false
+	}
+	p, err := strconv.Atoi(hp[colon+1:])
+	if err != nil || p <= 0 || p > 65535 {
+		return "", 0, false
+	}
+	return hp[:colon], p, true
+}
+
+func strVal(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatInt(int64(x), 10)
+	default:
+		return ""
+	}
+}
+
+func intVal(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	default:
+		return 0
+	}
+}
+
+func boolVal(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return parseBoolStr(x)
+	case int:
+		return x != 0
+	case float64:
+		return x != 0
+	default:
+		return false
+	}
+}
+
+func parseBoolStr(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func strSliceVal(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := strVal(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if x == "" {
+			return nil
+		}
+		var out []string
+		for _, part := range strings.Split(x, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}

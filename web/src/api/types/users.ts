@@ -75,6 +75,9 @@ export const userDetailSchema = z.object({
   login_enabled: z.boolean().optional().default(false),
   has_password: z.boolean().optional().default(false),
   totp_enabled: z.boolean().optional().default(false),
+  ext_sources_allowed: z.enum(['inherit', 'allow', 'deny']).optional().default('inherit'),
+  ext_merge_enabled: z.boolean().optional().default(false),
+  ext_merge_position: z.enum(['before', 'after']).optional().default('after'),
   created_at: z.number().int(),
   updated_at: z.number().int(),
   last_active_at: z.number().int().default(0),
@@ -112,6 +115,7 @@ export const updateUserRequestSchema = z.object({
   clear_max_online_ips: z.boolean().optional(),
   online_ip_action: z.enum(['', 'alert', 'reject']).optional(),
   sub_entries: z.enum(['direct', 'relay', 'both']).optional(),
+  ext_sources_allowed: z.enum(['inherit', 'allow', 'deny']).optional(),
 })
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>
 

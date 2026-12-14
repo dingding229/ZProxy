@@ -10,6 +10,7 @@ type surgeRenderer func(n Node) (string, bool)
 
 var surgeRenderers = map[string]surgeRenderer{
 	wire.ProtoSocks5:      renderSocks5Surge,
+	ProtoHTTP:             renderHTTPSurge,
 	wire.ProtoSS2022:      renderSS2022Surge,
 	wire.ProtoShadowsocks: renderShadowsocksSurge,
 	wire.ProtoVLESS:       renderVLESSSurge,

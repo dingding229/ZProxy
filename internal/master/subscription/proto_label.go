@@ -39,6 +39,8 @@ func ProtocolDisplayName(protocol, settingsJSON string) string {
 		return "SS2022"
 	case wire.ProtoSocks5:
 		return "Socks5"
+	case ProtoHTTP:
+		return "HTTP"
 	case wire.ProtoSnell:
 		var ss wire.SnellSettings
 		if json.Unmarshal([]byte(settingsJSON), &ss) == nil && ss.ShadowTLS != nil && ss.ShadowTLS.Enabled {

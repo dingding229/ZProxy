@@ -12,6 +12,7 @@ type egernRenderer func(n Node, name string) (map[string]any, bool)
 
 var egernRenderers = map[string]egernRenderer{
 	wire.ProtoSocks5:      renderSocks5Egern,
+	ProtoHTTP:             renderHTTPEgern,
 	wire.ProtoSS2022:      renderSS2022Egern,
 	wire.ProtoShadowsocks: renderShadowsocksEgern,
 	wire.ProtoVLESS:       renderVLESSEgern,

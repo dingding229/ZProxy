@@ -33,6 +33,7 @@ import (
 	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/errlog"
+	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
 	"zproxy/internal/master/plans"
@@ -82,6 +83,7 @@ type Server struct {
 	diagCache            *nodeDiagCache
 	adminPath            atomic.Value
 	portal               *portalManager
+	extSub               *extsub.Service
 	statusPage           *statusPageManager
 	ipBlock              *ipBlockManager
 	ipBlockNow           func() time.Time
@@ -383,6 +385,13 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.portGuard == nil {
 		s.portGuard = newPortGuardManager(st, h, log, s.ipBlockNow)
 	}
+	if s.extSub == nil {
+		dataDir := ""
+		if cfg != nil {
+			dataDir = cfg.DataDir
+		}
+		s.extSub = extsub.NewService(st, dataDir, log)
+	}
 	if h != nil && st != nil {
 		h.SetOnNodePublicIP(func(ctx context.Context, nodeID int64) {
 			s.BackfillInboundNamesForNode(ctx, nodeID)
@@ -625,6 +634,7 @@ func (s *Server) routes() http.Handler {
 	s.registerPortGuardRoutes(mux)
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)
+	s.registerExtSourceRoutes(mux)
 
 	// 状态页公开接口（STATUSPAGE1）
 	mux.HandleFunc("GET /status.json", s.handleStatusJSON)
@@ -731,6 +741,9 @@ func (s *Server) OnDatabaseRestored(ctx context.Context) {
 	if s.portal != nil {
 		s.portal.Reset()
 	}
+	if s.extSub != nil {
+		s.extSub.ResetOnRestore()
+	}
 	if s.loginAudit != nil {
 		s.loginAudit.Reset()
 	}
@@ -776,6 +789,10 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.ipList != nil {
 		s.ipList.Start(s.baseCtx, &s.bgWg)
 		defer s.ipList.Stop()
+	}
+	if s.extSub != nil {
+		s.extSub.Start(s.baseCtx)
+		defer s.extSub.Stop()
 	}
 	defer s.stopDebugResetTimer()
 	errc := make(chan error, 1)

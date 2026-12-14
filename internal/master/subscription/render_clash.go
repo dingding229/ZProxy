@@ -12,6 +12,7 @@ type clashRenderer func(target Target, n Node) (map[string]any, bool)
 
 var clashRenderers = map[string]clashRenderer{
 	wire.ProtoSocks5:      renderSocks5Clash,
+	ProtoHTTP:             renderHTTPClash,
 	wire.ProtoSS2022:      renderSS2022Clash,
 	wire.ProtoShadowsocks: renderShadowsocksClash,
 	wire.ProtoVLESS:       renderVLESSClash,
@@ -36,12 +37,14 @@ var clashReservedNames = map[string]bool{
 	"reject-drop": true,
 	"pass":        true,
 	"compatible":  true,
+	"外部节点":        true,
 }
 
 func renderClash(target Target, nodes []Node) string {
 	proxies := make([]map[string]any, 0, len(nodes))
 	realNames := make([]string, 0, len(nodes))
 	allNames := make([]string, 0, len(nodes))
+	externalNames := make([]string, 0)
 	usedNames := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		if n.InfoOnly {
@@ -67,12 +70,18 @@ func renderClash(target Target, nodes []Node) string {
 			proxies = append(proxies, item)
 			realNames = append(realNames, name)
 			allNames = append(allNames, name)
+			if n.Source == SourceExternal {
+				externalNames = append(externalNames, name)
+			}
 		}
 	}
 
-	selectList := make([]string, 0, len(allNames)+2)
+	selectList := make([]string, 0, len(allNames)+3)
 	if len(realNames) > 0 {
 		selectList = append(selectList, "Auto")
+		if len(externalNames) > 0 {
+			selectList = append(selectList, "外部节点")
+		}
 		selectList = append(selectList, allNames...)
 	} else {
 		selectList = append(selectList, allNames...)
@@ -93,6 +102,13 @@ func renderClash(target Target, nodes []Node) string {
 			"url":      "https://www.gstatic.com/generate_204",
 			"interval": 300,
 			"proxies":  realNames,
+		})
+	}
+	if len(externalNames) > 0 {
+		groups = append(groups, map[string]any{
+			"name":    "外部节点",
+			"type":    "select",
+			"proxies": externalNames,
 		})
 	}
 

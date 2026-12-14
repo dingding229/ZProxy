@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# EXTSUB1 外部代理来源与订阅合并端到端联调脚本（slot-aware）。
+# 验证：
+#   1. 默认配置下，SSRF 防护拦截 zproxy- 容器私网上的假订阅服务（preview 返回 400）；
+#   2. 仅在测试容器开启 ZPROXY_EXTSUB_TEST_ALLOW_CIDR=<mock_ip>/32 后：
+#      - 门户用户 A 添加 URL 来源并自动异步拉取成功（node_count=2, skipped_count=1）；
+#      - 管理端只读接口仅显示 url_host，不泄露 token；
+#      - 用户隔离：用户 B 访问 A 的来源返回 404；
+#      - 开启合并后，/sub/<token> 的 clash（含「外部节点」组）、singbox、uri（按能力过滤 Snell）均正确输出；
+#      - 关闭合并开关后不再输出外部节点。
+set -euo pipefail
+ZPROXY_SLOT_AWARE=1
+source "$(dirname "$0")/env.sh"
+
+ADMIN_PASS="zproxy-extsub-admin-2026"
+PORTAL_PASS="PortalPass2026!"
+BASE_URL="http://127.0.0.1:${MASTER_PORT}"
+MOCK_NAME="zproxy-extsub1-mock${SLOT_SUFFIX}"
+MASTER2_NAME="zproxy-extsub1-master2${SLOT_SUFFIX}"
+NODE_IMAGE="node:22-bookworm"
+
+cleanup_extsub1() {
+  remote "docker rm -f $MOCK_NAME $MASTER2_NAME >/dev/null 2>&1 || true"
+}
+trap cleanup_extsub1 EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  echo "--- master logs ---" >&2
+  remote "docker logs --tail 60 $DEV_MASTER 2>&1 || true" >&2
+  echo "--- master2 logs ---" >&2
+  remote "docker logs --tail 60 $MASTER2_NAME 2>&1 || true" >&2
+  exit 1
+}
+
+wait_health() {
+  local url="$1"
+  for i in $(seq 1 30); do
+    if remote "curl -fsS '$url/healthz' >/dev/null 2>&1"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+echo "[1/7] Preparing environment, building binaries, starting master & mock external subscription server..."
+cleanup_extsub1
+"$(dirname "$0")/down.sh"
+remote "rm -rf $DEVDATA/master $DEVDATA/cookies.txt $DEVDATA/extsub1 && mkdir -p $DEVDATA/master $DEVDATA/extsub1"
+if ! remote "test -f web/dist/index.html"; then
+  "$(dirname "$0")/web.sh" run build >/dev/null
+fi
+"$(dirname "$0")/build.sh" e2e-extsub1 >/dev/null
+"$(dirname "$0")/up.sh" "$DEV_MASTER"
+wait_health "$BASE_URL" || fail "master did not become healthy"
+
+# 启动容器内假订阅服务（在 DEV_NET 上，纯构造 fixture）
+remote "docker run -d --name $MOCK_NAME --network $DEV_NET $NODE_IMAGE node -e '
+const http = require(\"node:http\");
+const body = [
+  \"proxies:\",
+  \"  - name: Mock-VLESS\",
+  \"    type: vless\",
+  \"    server: 198.51.100.80\",
+  \"    port: 443\",
+  \"    uuid: 44444444-4444-4444-4444-444444444444\",
+  \"    tls: true\",
+  \"    servername: mock.example.com\",
+  \"  - name: Mock-Snell\",
+  \"    type: snell\",
+  \"    server: 198.51.100.81\",
+  \"    port: 9001\",
+  \"    psk: mockpsk123\",
+  \"    version: 4\",
+  \"  - name: Mock-TUIC\",
+  \"    type: tuic\",
+  \"    server: 198.51.100.82\",
+  \"    port: 443\",
+].join(\"\\n\") + \"\\n\";
+http.createServer((req, res) => {
+  res.writeHead(200, { \"Content-Type\": \"text/yaml; charset=utf-8\", \"ETag\": \"\\\"extsub-v1\\\"\" });
+  res.end(body);
+}).listen(8080, \"0.0.0.0\");
+' >/dev/null"
+
+MOCK_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $MOCK_NAME")"
+[ -n "$MOCK_IP" ] || fail "failed to resolve $MOCK_NAME IP"
+
+setup_admin_from_logs "$DEV_MASTER" "$BASE_URL" "$ADMIN_PASS" || fail "setup admin failed"
+remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
+
+echo "[2/7] Enabling portal_ext_sources_enabled and creating users Alice & Bob..."
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"portal_ext_sources_enabled\":true}' $BASE_URL/api/settings >/dev/null"
+
+ALICE_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"extsub-alice\"}' $BASE_URL/api/users")"
+read -r ALICE_ID ALICE_SUB_TOKEN < <(printf '%s' "$ALICE_JSON" | python3 -c 'import json,sys; u=json.load(sys.stdin); print(u["id"], u["sub_token"])')
+
+BOB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"extsub-bob\"}' $BASE_URL/api/users")"
+BOB_ID="$(printf '%s' "$BOB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"login_enabled\":true,\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/users/$ALICE_ID/portal >/dev/null"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"login_enabled\":true,\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/users/$BOB_ID/portal >/dev/null"
+
+remote "curl -fsS -c $DEVDATA/extsub1/alice.cookies -H 'Content-Type: application/json' \
+  -d '{\"username\":\"extsub-alice\",\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/portal/auth/login >/dev/null"
+remote "curl -fsS -c $DEVDATA/extsub1/bob.cookies -H 'Content-Type: application/json' \
+  -d '{\"username\":\"extsub-bob\",\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/portal/auth/login >/dev/null"
+
+echo "[3/7] Verifying default SSRF protection blocks private container address..."
+SSRF_CODE="$(remote "curl -s -o $DEVDATA/extsub1/ssrf.out -w '%{http_code}' -b $DEVDATA/extsub1/alice.cookies \
+  -X POST -H 'Content-Type: application/json' \
+  -d '{\"kind\":\"url\",\"url\":\"http://${MOCK_IP}:8080/sub?token=secret_ssrf_tok\"}' \
+  $BASE_URL/api/portal/ext-sources/preview")"
+[ "$SSRF_CODE" = "400" ] || fail "expected HTTP 400 from SSRF block, got $SSRF_CODE ($(remote "cat $DEVDATA/extsub1/ssrf.out"))"
+if remote "grep -q 'secret_ssrf_tok' $DEVDATA/extsub1/ssrf.out"; then
+  fail "SSRF error response leaked secret token"
+fi
+
+echo "[4/7] Restarting master with test-only ZPROXY_EXTSUB_TEST_ALLOW_CIDR=${MOCK_IP}/32..."
+remote "docker stop $DEV_MASTER >/dev/null && docker rm $DEV_MASTER >/dev/null"
+remote "docker run -d --name $MASTER2_NAME --network $DEV_NET -p 127.0.0.1:${MASTER_PORT}:8080 \
+  -e ZPROXY_EXTSUB_TEST_ALLOW_CIDR=${MOCK_IP}/32 \
+  -v $REMOTE_DIR/$DEV_BIN/zproxy-master-linux-amd64:/usr/local/bin/zproxy-master:ro \
+  -v $REMOTE_DIR/$DEVDATA/master:/var/lib/zproxy \
+  -v $REMOTE_DIR/web/dist:/usr/share/zproxy/web:ro \
+  debian:bookworm-slim /usr/local/bin/zproxy-master -data /var/lib/zproxy -listen :8080 -web /usr/share/zproxy/web >/dev/null"
+wait_health "$BASE_URL" || fail "master2 did not become healthy"
+
+# 重新登录管理员与门户用户
+remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
+remote "curl -fsS -c $DEVDATA/extsub1/alice.cookies -H 'Content-Type: application/json' \
+  -d '{\"username\":\"extsub-alice\",\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/portal/auth/login >/dev/null"
+remote "curl -fsS -c $DEVDATA/extsub1/bob.cookies -H 'Content-Type: application/json' \
+  -d '{\"username\":\"extsub-bob\",\"password\":\"$PORTAL_PASS\"}' $BASE_URL/api/portal/auth/login >/dev/null"
+
+echo "[5/7] Alice creates URL source, waits for async fetch, verifies admin redaction & user isolation..."
+SRC_JSON="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X POST -H 'Content-Type: application/json' \
+  -d '{\"kind\":\"url\",\"name\":\"测试外部订阅\",\"url\":\"http://${MOCK_IP}:8080/sub?token=secret_e2e_tok\",\"enabled\":true,\"options\":{\"prefix\":\"[外部] \"}}' \
+  $BASE_URL/api/portal/ext-sources")"
+SRC_ID="$(printf '%s' "$SRC_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+
+# 等待异步拉取完成
+FETCH_OK=0
+for i in $(seq 1 20); do
+  CUR="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/ext-sources/$SRC_ID")"
+  if printf '%s' "$CUR" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d.get("last_status") == "ok" and d.get("node_count") == 2 and d.get("skipped_count") == 1 else 1)
+'; then
+    FETCH_OK=1
+    break
+  fi
+  sleep 0.5
+done
+[ "$FETCH_OK" = "1" ] || fail "async fetch did not reach ok(node_count=2,skipped_count=1): $(remote "curl -s -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/ext-sources/$SRC_ID")"
+
+# 管理端只读接口：仅 url_host，不含 token
+ADMIN_SRC="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/users/$ALICE_ID/ext-sources")"
+printf '%s' "$ADMIN_SRC" | python3 -c "
+import json, sys
+txt = sys.stdin.read()
+assert 'secret_e2e_tok' not in txt, f'admin endpoint leaked token: {txt}'
+arr = json.loads(txt)
+assert len(arr) == 1 and arr[0]['url_host'] == '$MOCK_IP', f'unexpected admin ext-sources: {arr}'
+" || fail "admin redaction check failed"
+
+# 用户隔离：Bob 访问 Alice 的来源返回 404
+BOB_GET="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/extsub1/bob.cookies $BASE_URL/api/portal/ext-sources/$SRC_ID")"
+[ "$BOB_GET" = "404" ] || fail "expected 404 for Bob GET Alice source, got $BOB_GET"
+BOB_DEL="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/extsub1/bob.cookies -X DELETE -H 'Content-Type: application/json' $BASE_URL/api/portal/ext-sources/$SRC_ID")"
+[ "$BOB_DEL" = "404" ] || fail "expected 404 for Bob DELETE Alice source, got $BOB_DEL"
+
+echo "[6/7] Enabling merge and verifying clash, singbox, and uri subscription outputs..."
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
+  -d '{\"merge_enabled\":true,\"merge_position\":\"after\"}' $BASE_URL/api/portal/ext-settings >/dev/null"
+
+SUB_CLASH="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_CLASH" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "[外部] Mock-VLESS" in txt, f"clash missing Mock-VLESS:\n{txt}"
+assert "[外部] Mock-Snell" in txt, f"clash missing Mock-Snell:\n{txt}"
+assert "外部节点" in txt, f"clash missing 外部节点 group:\n{txt}"
+' || fail "clash merged output check failed"
+
+SUB_SB="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=singbox'")"
+printf '%s' "$SUB_SB" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "[外部] Mock-VLESS" in txt and "[外部] Mock-Snell" in txt, f"singbox missing external nodes:\n{txt}"
+' || fail "singbox merged output check failed"
+
+SUB_URI="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=uri'")"
+printf '%s' "$SUB_URI" | python3 -c '
+import base64, sys
+raw = base64.b64decode(sys.stdin.read().strip()).decode()
+assert "198.51.100.80:443" in raw, f"uri missing Mock-VLESS:\n{raw}"
+assert "198.51.100.81" not in raw, f"uri should filter out Snell:\n{raw}"
+' || fail "uri merged output check failed"
+
+echo "[7/7] Disabling merge switch and verifying external nodes are no longer output..."
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
+  -d '{\"merge_enabled\":false}' $BASE_URL/api/portal/ext-settings >/dev/null"
+
+SUB_OFF="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_OFF" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "Mock-VLESS" not in txt and "外部节点" not in txt, f"external nodes should disappear when merge disabled:\n{txt}"
+' || fail "disable merge check failed"
+
+echo "PASS: e2e-extsub1 completed successfully!"

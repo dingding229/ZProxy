@@ -15,7 +15,10 @@ const (
 	EntryRelay  = "relay"
 	EntryInfo   = "info"
 
+	SourceExternal = "external"
+
 	ProtoInfo = "info"
+	ProtoHTTP = "http"
 )
 
 // Target 表示订阅输出的目标客户端格式。
@@ -78,6 +81,8 @@ const (
 	ComboAnyTLSTLS            ProtoCombo = "anytls_tls"             // #23
 	ComboAnyTLSReality        ProtoCombo = "anytls_reality"         // #24
 	ComboSocks5               ProtoCombo = "socks5"                 // Socks5
+	ComboHTTP                 ProtoCombo = "http"                   // HTTP 代理（外部节点）
+	ComboHTTPS                ProtoCombo = "https"                  // HTTPS 代理（外部节点）
 	ComboSnellV4              ProtoCombo = "snell_v4"               // Snell v4
 	ComboSnellV5              ProtoCombo = "snell_v5"               // Snell v5
 	ComboSnellV6              ProtoCombo = "snell_v6"               // Snell v6
@@ -86,6 +91,7 @@ const (
 // Node 是与输出格式无关的订阅中间节点模型，由「用户 × 启用入站 × 入口（直连/中转）」展开得到。
 type Node struct {
 	Name        string
+	Source      string // ""=zproxy | "external"=用户外部来源
 	Entry       string // direct | relay | info
 	InfoOnly    bool   // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
 	RelayNode   string // 中转节点名称（直连为空；多跳时为完整链路）
@@ -109,9 +115,11 @@ type Node struct {
 	UUID      string
 	Username  string
 	Password  string
-	Method    string // ss / ss2022
-	ServerKey string // ss2022 aes
-	UserKey   string // ss2022
+	Method     string // ss / ss2022
+	Plugin     string // ss SIP003 plugin 名（如 obfs-local / v2ray-plugin）
+	PluginOpts string // ss SIP003 plugin 参数串
+	ServerKey  string // ss2022 aes
+	UserKey    string // ss2022
 
 	// 传输层
 	Transport       string // tcp | ws | grpc | xhttp

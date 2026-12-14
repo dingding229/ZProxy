@@ -2308,6 +2308,7 @@ async function main() {
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionCFIPsSettings(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
+      await runInteractionExtSub(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -3476,7 +3477,7 @@ async function runInteractionPortalUI1(browser, authCtx) {
       ['用量与设备', 'usage', '用量与设备'],
       ['账号安全', 'security', '账号安全'],
     ]) {
-      await page.locator('aside').getByRole('button', { name: label }).click()
+      await page.locator('aside').getByRole('button', { name: label, exact: true }).click()
       await page.getByRole('heading', { name: heading, exact: true }).waitFor({ state: 'visible', timeout: 8000 })
       if (!page.url().includes(`tab=${tabKey}`)) {
         issues.push(`切换到「${label}」后 URL 应包含 tab=${tabKey}，实际为 ${page.url()}`)
@@ -3487,7 +3488,7 @@ async function runInteractionPortalUI1(browser, authCtx) {
     }
 
     // 5. Reset subscription link on 订阅 page
-    await page.locator('aside').getByRole('button', { name: '订阅' }).click()
+    await page.locator('aside').getByRole('button', { name: '订阅', exact: true }).click()
     await page.getByRole('heading', { name: '订阅', exact: true }).waitFor({ state: 'visible', timeout: 8000 })
     const oldSubUrl = await page.locator('code').first().innerText()
     await page.getByRole('button', { name: '更换订阅链接' }).click()
@@ -5657,6 +5658,157 @@ async function runInteractionCFIPsSettings(authCtx) {
     issues.push(err.message || String(err))
   } finally {
     await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionExtSub(browser, authCtx) {
+  const name = 'interaction:extsub-portal-and-admin'
+  const issues = []
+  const adminPage = await authCtx.newPage()
+  const portalCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const portalPage = await portalCtx.newPage()
+  adminPage.on('pageerror', (e) => issues.push(`admin pageerror: ${e.message}`))
+  portalPage.on('pageerror', (e) => issues.push(`portal pageerror: ${e.message}`))
+
+  const uid = SEED_IDS.user_id ?? SEED_IDS.userId ?? 1
+  const setGlobalExtSub = async (enabled) => {
+    await adminPage.evaluate(async (flag) => {
+      await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ portal_ext_sources_enabled: flag }),
+      })
+    }, enabled)
+  }
+
+  try {
+    // 0. 准备：确保 ui-user-1 开启门户登录且全局开关先处于默认关闭状态
+    await adminPage.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(adminPage)
+    await adminPage.evaluate(async (userId) => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+      await fetch(`/api/users/${userId}/portal`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ login_enabled: true, password: 'uiuserpass123' }),
+      })
+      await fetch(`/api/users/${userId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+        body: JSON.stringify({ ext_sources_allowed: 'inherit' }),
+      })
+    }, uid)
+    await setGlobalExtSub(false)
+
+    // 1. 登录门户，进入「外部订阅」标签，验证功能未开启提示与 390px 无溢出
+    await portalPage.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(portalPage)
+    await portalPage.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+    if (await portalPage.locator('#portal-username').isVisible().catch(() => false)) {
+      await portalPage.locator('#portal-username').fill('ui-user-1')
+      await portalPage.locator('#portal-password').fill('uiuserpass123')
+      await portalPage.locator('button[type="submit"]').click()
+    }
+    await portalPage.getByRole('button', { name: '外部订阅' }).first().waitFor({ state: 'visible', timeout: 12000 })
+    await portalPage.getByRole('button', { name: '外部订阅' }).first().click()
+    await portalPage.getByText('外部订阅合并功能未开启').first().waitFor({ state: 'visible', timeout: 10000 })
+    await portalPage.waitForTimeout(200)
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-disabled-light.png'), fullPage: false })
+
+    // 2. 管理端设置「订阅」页开启全局开关并保存
+    await adminPage.goto(`${BASE_URL}/settings?tab=subscription`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(adminPage)
+    await adminPage.getByText('门户外部订阅合并').first().waitFor({ state: 'visible', timeout: 10000 })
+    const globalSwitch = adminPage.getByRole('switch', { name: '开启门户外部订阅合并' }).first()
+    if ((await globalSwitch.getAttribute('aria-checked')) !== 'true') {
+      await globalSwitch.click()
+    }
+    await adminPage.getByRole('button', { name: '保存外部订阅设置' }).click()
+    await adminPage.getByText('已全局开启').first().waitFor({ state: 'visible', timeout: 8000 })
+    await adminPage.waitForTimeout(250)
+    await adminPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-admin-settings-light.png'), fullPage: false })
+
+    // 3. 门户刷新外部订阅页：打开添加弹窗 -> 手动粘贴节点 -> 高级选项 -> 预览解析结果 -> 保存
+    await portalPage.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(portalPage)
+    await portalPage.getByRole('button', { name: /添加外部来源|添加第一个外部来源/ }).first().waitFor({ state: 'visible', timeout: 10000 })
+    await portalPage.getByRole('button', { name: /添加外部来源|添加第一个外部来源/ }).first().click()
+
+    const dlg = portalPage.locator('[role="dialog"]').first()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByRole('button', { name: '手动粘贴节点' }).click()
+    await dlg.locator('#ext-src-name').fill('我的备用节点')
+    const sampleNodes = [
+      'ss://YWVzLTI1Ni1nY206dGVzdHBhc3N3b3Jk@1.1.1.1:8388#HK-SS-01',
+      'trojan://secretpass@2.2.2.2:443?sni=example.com#JP-Trojan-02',
+      'tuic://uuid:pass@3.3.3.3:443#Unsupported-TUIC',
+    ].join('\n')
+    await dlg.locator('#ext-src-content').fill(sampleNodes)
+
+    // 展开高级处理选项，填写前缀
+    await dlg.getByRole('button', { name: /高级处理选项/ }).click()
+    await dlg.locator('#ext-opt-prefix').fill('[EXT] ')
+
+    // 预览解析结果
+    await dlg.getByRole('button', { name: '预览解析结果' }).click()
+    await dlg.getByText('[EXT] HK-SS-01').first().waitFor({ state: 'visible', timeout: 10000 })
+    await dlg.getByText('[EXT] JP-Trojan-02').first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByText(/跳过\s*1/).first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByText('解析预览结果').first().scrollIntoViewIfNeeded()
+    await portalPage.waitForTimeout(200)
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-edit-preview-light.png'), fullPage: false })
+
+    // 保存添加
+    await dlg.getByRole('button', { name: '添加来源' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 4. 验证门户列表展示 + 开启「合并到我的订阅」+ 截图 + 390px 移动端无溢出
+    await portalPage.getByText('我的备用节点').first().waitFor({ state: 'visible', timeout: 10000 })
+    const mergeSwitch = portalPage.getByRole('switch', { name: '合并到我的订阅' }).first()
+    if ((await mergeSwitch.getAttribute('aria-checked')) !== 'true') {
+      await mergeSwitch.click()
+      await portalPage.getByText('已开启合并').first().waitFor({ state: 'visible', timeout: 8000 })
+    }
+    await portalPage.waitForTimeout(250)
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-portal-list-light.png'), fullPage: false })
+
+    // 检查 390px 移动端无横向溢出
+    await portalPage.setViewportSize({ width: 390, height: 844 })
+    await portalPage.waitForTimeout(250)
+    const mobOverflow = await portalPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (mobOverflow > 2) {
+      issues.push(`extsub 门户 390px 存在横向溢出: +${mobOverflow}px`)
+    }
+    await portalPage.setViewportSize({ width: 1440, height: 900 })
+
+    // 5. 管理端用户详情「订阅与凭据」页查看「外部订阅（只读）」卡片并测试权限切换
+    await adminPage.goto(`${BASE_URL}/users/${uid}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(adminPage)
+    await adminPage.getByText('外部订阅（只读）').first().waitFor({ state: 'visible', timeout: 10000 })
+    await adminPage.getByText('我的备用节点').first().waitFor({ state: 'visible', timeout: 10000 })
+    const extCard = adminPage.locator('div', { hasText: '外部订阅（只读）' }).filter({ hasText: '我的备用节点' }).last()
+    await extCard.scrollIntoViewIfNeeded()
+    await adminPage.waitForTimeout(200)
+    await adminPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-admin-user-light.png'), fullPage: false })
+
+    // 6. 清理：门户删除测试来源
+    await portalPage.getByRole('button', { name: '删除来源 我的备用节点' }).first().click()
+    const confirmDlg = portalPage.locator('[role="dialog"]').last()
+    await confirmDlg.waitFor({ state: 'visible', timeout: 5000 })
+    await confirmDlg.getByRole('button', { name: '确认删除' }).click()
+    await confirmDlg.waitFor({ state: 'hidden', timeout: 8000 })
+    await portalPage.getByText('还没有外部订阅来源').first().waitFor({ state: 'visible', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await setGlobalExtSub(false).catch(() => {})
+    await portalCtx.close().catch(() => {})
+    await adminPage.close().catch(() => {})
   }
   return { name, ok: issues.length === 0, issues }
 }

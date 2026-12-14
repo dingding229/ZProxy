@@ -448,3 +448,12 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 | `log.max_size_mb` | int | `50` | 单日志文件轮转大小阈值（MB） |
 | `log.max_backups` | int | `5` | 保留的历史轮转文件数量 |
 | `log.max_age_days` | int | `30` | 历史轮转文件最长保留天数（自动 gzip 压缩） |
+
+---
+
+## 7. 外部代理来源拉取安全说明（EXTSUB）
+
+- **默认关闭**：外部代理来源功能（`portal.ext_sources_enabled`）默认关闭，仅在管理员主动开启后生效。
+- **SSRF 防护**：主控拉取用户填写的外部订阅链接时，强制禁止环境变量代理（`Proxy: nil`），仅允许 `http`/`https`，重定向最多 3 跳且逐跳复核；在拨号阶段单次解析 DNS 并按字面 IP 连接（防 DNS Rebinding），强制拒绝回环、RFC1918 私网、链路本地、CGNAT `100.64.0.0/10`、组播、未指定地址、云元数据地址（`169.254.169.254` / `100.100.100.200` / `fd00:ec2::254`）、本机网卡地址及主控自身域名；响应体与 gzip/deflate 解压后均受 `portal_ext_sources_max_bytes` 上限约束（默认 2 MiB，防 zip bomb）。
+- **切勿在生产环境设置 `ZPROXY_EXTSUB_TEST_ALLOW_CIDR`**：该环境变量仅用于隔离测试容器网络的端到端测试放行指定测试 CIDR，生产部署严禁配置，以免削弱内网 SSRF 防护。
+- **不适用 ZProxy 统计与审计**：用户外部来源的代理节点流量不经过 ZProxy 节点，因此 ZProxy 的流量计费、访问规则与访问审计均不适用于这些外部节点。

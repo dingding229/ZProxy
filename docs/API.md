@@ -809,3 +809,37 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 - Agent 心跳新增 `access_log_bytes`（目录总大小，byte）与 `access_log_days`（日志文件天数），每 10 分钟缓存重算一次，随 `GET /api/nodes` / `GET /api/nodes/{id}` 的 `status` 返回。
 - `GET /api/settings` 新增 `access_log_total_bytes` 与 `access_log_nodes_reporting`，汇总所有在线节点当前的访问日志总占用。
 
+
+---
+
+## 19. 用户门户外部代理来源与订阅合并（EXTSUB）
+
+> 全局默认关闭（`portal.ext_sources_enabled = false`）。需管理员在设置页开启全局开关或对单个用户设置 `ext_sources_allowed = allow`。
+
+### 19.1 管理端控制接口
+
+- `GET /api/settings` / `PUT /api/settings` 新增字段：
+  - `portal_ext_sources_enabled`（bool，默认 `false`）
+  - `portal_ext_sources_max_sources`（int，默认 `10`，范围 `1–100`）
+  - `portal_ext_sources_max_nodes`（int，默认 `500`，范围 `10–5000`）
+  - `portal_ext_sources_max_bytes`（int，默认 `2097152`，范围 `65536–10485760`）
+  - `portal_ext_sources_fetch_timeout_sec`（int，默认 `15`，范围 `3–60`）
+  - `portal_ext_sources_min_refresh_min`（int，默认 `30`，范围 `5–1440`）
+  - `portal_ext_sources_default_refresh_min`（int，默认 `360`，范围 `min_refresh_min–10080`）
+- `PUT /api/users/{id}` 支持可选字段 `ext_sources_allowed`（`inherit` / `allow` / `deny`）；`GET /api/users/{id}` 返回 `ext_sources_allowed`、`ext_merge_enabled`、`ext_merge_position`。
+- `GET /api/users/{id}/ext-sources`：只读返回该用户的外部来源摘要列表（`url` 仅返回脱敏主机名 `url_host`，不暴露路径或 token）。
+
+### 19.2 门户接口（需门户会话 `withPortalAuth`）
+
+- `GET /api/portal/ext-settings`：始终返回 `200` 与 `{feature_enabled, allowed, merge_enabled, merge_position, limits}`。
+- 其余接口在未开启或无权限时一律返回 `403`（`error.code = "feature_disabled"`）；访问他人资源 `id` 一律返回 `404`：
+  - `PUT /api/portal/ext-settings`：更新 `{merge_enabled?, merge_position?}`（`before` / `after`）。
+  - `GET /api/portal/ext-sources`：列出本人全部外部来源（含 `url_host`、节点数、跳过数、最近状态与错误）。
+  - `POST /api/portal/ext-sources`：新建 `url` 或 `manual` 来源（`url` 类型创建后异步拉取，`manual` 同步解析）。
+  - `GET /api/portal/ext-sources/{id}`：获取单条来源详情（含完整 `url` 或 `content`，仅本人可见）。
+  - `PUT /api/portal/ext-sources/{id}`：更新来源配置。
+  - `DELETE /api/portal/ext-sources/{id}`：删除来源及缓存。
+  - `POST /api/portal/ext-sources/reorder`：按 `{ids: [...]}` 调整顺序。
+  - `POST /api/portal/ext-sources/{id}/refresh`：手动立即刷新（单来源每 5 分钟最多 1 次，超限返回 `429`）。
+  - `GET /api/portal/ext-sources/{id}/nodes`：返回已缓存的解析节点预览 `[{name, type, server, port, supported_targets[], skipped_reason?}]`。
+  - `POST /api/portal/ext-sources/preview`：不落库直接预览拉取/解析与流水线结果（每用户每分钟最多 6 次，超限返回 `429`）。

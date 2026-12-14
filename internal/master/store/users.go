@@ -8,17 +8,17 @@ import (
 )
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
-	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, credential_version, last_active_at, created_at, updated_at`
+	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, credential_version, ext_sources_allowed, ext_merge_enabled, ext_merge_position, last_active_at, created_at, updated_at`
 
 func scanUser(scan func(dest ...any) error) (User, error) {
 	var u User
-	var enabled, loginEnabled, totpEnabled int
+	var enabled, loginEnabled, totpEnabled, extMergeEnabled int
 	var maxOnlineIPs sql.NullInt64
 	err := scan(
 		&u.ID, &u.Name, &enabled, &u.SubToken, &u.SubEntries, &u.UUID, &u.SSKey,
 		&u.AnyTLSPass, &u.SocksUser, &u.SocksPass, &u.SnellPSK, &u.ShadowTLSPass, &u.Note,
 		&maxOnlineIPs, &u.OnlineIPAction, &u.PasswordHash, &loginEnabled, &u.TOTPSecretEnc, &totpEnabled,
-		&u.CredentialVersion, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.CredentialVersion, &u.ExtSourcesAllowed, &extMergeEnabled, &u.ExtMergePosition, &u.LastActiveAt, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return User{}, err
@@ -30,6 +30,13 @@ func scanUser(scan func(dest ...any) error) (User, error) {
 	}
 	u.LoginEnabled = loginEnabled != 0
 	u.TOTPEnabled = totpEnabled != 0
+	u.ExtMergeEnabled = extMergeEnabled != 0
+	if u.ExtSourcesAllowed == "" {
+		u.ExtSourcesAllowed = ExtSourcesAllowedInherit
+	}
+	if u.ExtMergePosition == "" {
+		u.ExtMergePosition = ExtMergePositionAfter
+	}
 	if u.SubEntries == "" {
 		u.SubEntries = SubEntriesBoth
 	}
