@@ -2262,6 +2262,7 @@ async function main() {
       await runInteractionSubNodesAndPlans(authCtx),
       await runInteractionSubNodeCustomName(authCtx),
       await runInteractionTlsDomainWildcard(authCtx),
+      await runInteractionFwdTargetMultiHop(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -4371,6 +4372,259 @@ async function runInteractionTlsDomainWildcard(context) {
         }, createdCertId)
         .catch(() => {})
     }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionFwdTargetMultiHop(context) {
+  const name = 'FWDTARGET 端口转发多跳链路完整展示（1440/1280/390 无截断与截图）'
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  const createdForwardIds = []
+  const createdNodeIds = []
+
+  try {
+    await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+    })
+
+    // 通过真实 API 创建 3 个中转节点并串联出 1 跳、2 跳、3 跳链路（指向种子入站 ui-snell）
+    const setup = await page.evaluate(async () => {
+      const api = async (method, url, body) => {
+        const r = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+          body: body ? JSON.stringify(body) : undefined,
+        })
+        if (!r.ok) {
+          throw new Error(`${method} ${url} -> ${r.status}: ${await r.text()}`)
+        }
+        return r.json()
+      }
+
+      const inbsRes = await api('GET', '/api/inbounds')
+      const targetInb =
+        (inbsRes.inbounds || []).find((i) => i.tag === 'ui-snell') ||
+        (inbsRes.inbounds || []).find((i) => i.port > 0)
+      if (!targetInb) throw new Error('未找到可用落地入站')
+
+      const n1 = await api('POST', '/api/nodes', { name: 'Heptasky IX', address: '10.99.10.1' })
+      const n2 = await api('POST', '/api/nodes', { name: 'Tencent GZ', address: '10.99.10.2' })
+      const n3 = await api('POST', '/api/nodes', { name: 'Tokyo Edge', address: '10.99.10.3' })
+      const nid1 = n1.node.id
+      const nid2 = n2.node.id
+      const nid3 = n3.node.id
+
+      const f1 = await api('POST', '/api/forwards', {
+        node_id: nid1,
+        name: 'Heptasky IX -> RFCHOST HK',
+        port: 34100,
+        network: 'tcp',
+        relay_inbound_id: targetInb.id,
+      })
+      const f2 = await api('POST', '/api/forwards', {
+        node_id: nid2,
+        name: 'Tencent GZ -> Heptasky IX',
+        port: 34200,
+        network: 'tcp',
+        relay_forward_id: f1.id,
+      })
+      const f3 = await api('POST', '/api/forwards', {
+        node_id: nid3,
+        name: 'Tokyo Edge -> Tencent GZ -> Heptasky IX',
+        port: 34300,
+        network: 'tcp',
+        relay_forward_id: f2.id,
+      })
+      const f4 = await api('POST', '/api/forwards', {
+        node_id: nid1,
+        name: 'Heptasky IX -> Backup (No Probe)',
+        port: 34400,
+        network: 'tcp',
+        relay_inbound_id: targetInb.id,
+      })
+
+      // 为 f1、f2 开启健康检查；f3、f4 显式关闭，用于验证单跳延迟、多跳估算延迟、部分未探测与未开启状态
+      await api('PUT', `/api/forwards/${f1.id}`, { health_check: true })
+      await api('PUT', `/api/forwards/${f2.id}`, { health_check: true })
+      await api('PUT', `/api/forwards/${f3.id}`, { health_check: false })
+      await api('PUT', `/api/forwards/${f4.id}`, { health_check: false })
+
+      const prStart = targetInb.port_range_start || targetInb.settings?.port_range_start || 0
+      const expectedLandingPort = `:${prStart > 0 ? prStart : targetInb.port}`
+
+      return {
+        nodeIds: [nid3, nid2, nid1],
+        forwardIds: [f4.id, f3.id, f2.id, f1.id],
+        f1Id: f1.id,
+        f2Id: f2.id,
+        f3Id: f3.id,
+        f4Id: f4.id,
+        expectedLandingPort,
+        expectedProto: targetInb.protocol === 'snell' ? 'Snell' : targetInb.protocol.toUpperCase(),
+      }
+    })
+
+    createdForwardIds.push(...setup.forwardIds)
+    createdNodeIds.push(...setup.nodeIds)
+
+    // 拦截 GET /api/forwards，为已开启健康检查的 f1/f2 注入实时探测延迟快照（临时节点无真实 Agent）
+    await page.route('**/api/forwards', async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue()
+        return
+      }
+      const upstream = await route.fetch()
+      const data = await upstream.json()
+      const nowSec = Math.floor(Date.now() / 1000)
+      if (Array.isArray(data.forwards)) {
+        for (const fwd of data.forwards) {
+          const targetAddr = (fwd.targets && fwd.targets[0]?.addr) || '10.99.10.1:30000'
+          if (fwd.id === setup.f1Id) {
+            fwd.health = [{ addr: targetAddr, ok: true, latency_ms: 38, error: '', checked_at: nowSec - 12 }]
+          } else if (fwd.id === setup.f2Id) {
+            fwd.health = [{ addr: targetAddr, ok: true, latency_ms: 46, error: '', checked_at: nowSec - 8 }]
+          }
+        }
+      }
+      await route.fulfill({
+        status: upstream.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(data),
+      })
+    })
+
+    await page.reload({ waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    // 1. 1440px 亮色截图（含延迟列：单跳 38ms、2 跳 84ms 估算、3 跳部分未探测、未开启 —）
+    await page.getByText('Tokyo Edge -> Tencent GZ -> Heptasky IX').first().waitFor({ state: 'visible', timeout: 10000 })
+    const checkLatency1440 = await page.evaluate(() => {
+      const problems = []
+      const rows = Array.from(document.querySelectorAll('tbody tr'))
+      const findRow = (name) => rows.find((r) => (r.innerText || '').includes(name))
+
+      const r1 = findRow('Heptasky IX -> RFCHOST HK')
+      const l1 = r1?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
+      if (!l1.includes('38ms')) {
+        problems.push(`单跳开启健康检查延迟列期望含 38ms，实际：${l1}`)
+      }
+
+      const r2 = findRow('Tencent GZ -> Heptasky IX')
+      const l2 = r2?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
+      if (!l2.includes('84ms') || !l2.includes('估算')) {
+        problems.push(`2 跳延迟列期望含 84ms 与「估算」，实际：${l2}`)
+      }
+      const c2 = r2?.querySelector('[data-forward-target-chain]')?.innerText || ''
+      if (!c2.includes('46ms') || !c2.includes('38ms')) {
+        problems.push(`2 跳目标列期望每跳旁标出 46ms 和 38ms，实际：${c2}`)
+      }
+
+      const r3 = findRow('Tokyo Edge -> Tencent GZ -> Heptasky IX')
+      const l3 = r3?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
+      if (!l3.includes('部分未探测')) {
+        problems.push(`3 跳部分开启健康检查期望显示「部分未探测」，实际：${l3}`)
+      }
+
+      const r4 = findRow('Heptasky IX -> Backup (No Probe)')
+      const l4 = r4?.querySelector('[data-forward-latency-cell]')?.innerText?.trim() || ''
+      if (!l4.includes('—')) {
+        problems.push(`未开启健康检查期望显示「—」，实际：${l4}`)
+      }
+      return problems
+    })
+    for (const p of checkLatency1440) issues.push(p)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-1440-light.png'), fullPage: false })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-latency-light.png'), fullPage: false })
+
+    // 2. 1280px 窄屏桌面断言与截图：2 跳和 3 跳目标列必须完整包含最终落地协议与端口且不被 text-overflow 截断
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.waitForTimeout(200)
+    const check1280 = await page.evaluate(
+      ({ expectedProto, expectedLandingPort }) => {
+        const problems = []
+        const rows = Array.from(document.querySelectorAll('tbody tr'))
+        for (const rowName of ['Tencent GZ -> Heptasky IX', 'Tokyo Edge -> Tencent GZ -> Heptasky IX']) {
+          const tr = rows.find((r) => (r.innerText || '').includes(rowName))
+          if (!tr) {
+            problems.push(`1280px 未找到行：${rowName}`)
+            continue
+          }
+          const chainEl = tr.querySelector('[data-forward-target-chain]')
+          if (!chainEl) {
+            problems.push(`1280px 行缺少 [data-forward-target-chain]：${rowName}`)
+            continue
+          }
+          const txt = (chainEl.innerText || '').replace(/\s+/g, ' ').trim()
+          if (!txt.includes(expectedProto) || !txt.includes(expectedLandingPort)) {
+            problems.push(`1280px 目标列缺少协议/端口(${expectedProto} / ${expectedLandingPort})，实际：${txt}`)
+          }
+          const cs = window.getComputedStyle(chainEl)
+          if (cs.textOverflow === 'ellipsis') {
+            problems.push(`1280px 目标列仍存在 text-overflow: ellipsis：${rowName}`)
+          }
+          const td = chainEl.closest('td')
+          if (td && td.scrollWidth > td.clientWidth + 2) {
+            problems.push(`1280px 目标列单元格溢出 (${td.scrollWidth} > ${td.clientWidth})：${rowName}`)
+          }
+        }
+        return problems
+      },
+      { expectedProto: setup.expectedProto, expectedLandingPort: setup.expectedLandingPort },
+    )
+    for (const p of check1280) issues.push(p)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-1280-light.png'), fullPage: false })
+
+    // 3. 390px 移动端卡片展示校验与截图
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(200)
+    const check390 = await page.evaluate(
+      ({ expectedProto, expectedLandingPort }) => {
+        const problems = []
+        if (document.documentElement.scrollWidth > window.innerWidth + 2) {
+          problems.push(`390px 存在横向溢出 (${document.documentElement.scrollWidth} > ${window.innerWidth})`)
+        }
+        const chains = Array.from(document.querySelectorAll('.md\\:hidden [data-forward-target-chain]'))
+        const matched = chains.filter((el) => {
+          const txt = (el.innerText || '').replace(/\s+/g, ' ')
+          return txt.includes(expectedProto) && txt.includes(expectedLandingPort)
+        })
+        if (matched.length < 2) {
+          problems.push(`390px 移动端卡片中完整展示协议/端口的链路数不足，实际=${matched.length}`)
+        }
+        return problems
+      },
+      { expectedProto: setup.expectedProto, expectedLandingPort: setup.expectedLandingPort },
+    )
+    for (const p of check390) issues.push(p)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdtarget-390-light.png'), fullPage: false })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page
+      .evaluate(
+        async ({ forwardIds, nodeIds }) => {
+          for (const fid of forwardIds) {
+            await fetch(`/api/forwards/${fid}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+          for (const nid of nodeIds) {
+            await fetch(`/api/nodes/${nid}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+            }).catch(() => {})
+          }
+        },
+        { forwardIds: createdForwardIds, nodeIds: createdNodeIds },
+      )
+      .catch(() => {})
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

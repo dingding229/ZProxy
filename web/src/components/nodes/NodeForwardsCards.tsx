@@ -73,7 +73,7 @@ export function NodeForwardsCards({
                       <TableCell className="whitespace-nowrap">
                         <ForwardListenCell listen={f.listen} port={f.port} publicPort={f.public_port} network={f.network} />
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell>
                         <ForwardTargetsCell forward={f} />
                       </TableCell>
                       <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
@@ -155,7 +155,8 @@ export function NodeForwardsCards({
                             <Link
                               to="/forwards/$forwardId"
                               params={{ forwardId: String(f.id) }}
-                              className="block truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
+                              className="line-clamp-2 break-words font-semibold leading-snug text-foreground hover:text-primary-ink hover:underline"
+                              title={f.name}
                             >
                               {f.name}
                             </Link>
@@ -192,20 +193,30 @@ export function NodeForwardsCards({
                 </div>
                 <div className="flex flex-col gap-2 p-3 md:hidden">
                   {hostedRelays.map((f) => (
-                    <Link
+                    <div
                       key={f.id}
-                      to="/forwards/$forwardId"
-                      params={{ forwardId: String(f.id) }}
-                      className="flex flex-col gap-1 rounded-[8px] border border-border p-3 no-underline"
+                      className="flex flex-col gap-1.5 rounded-[8px] border border-border p-3"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="truncate text-[13px] text-foreground">{f.name}</strong>
-                        <ForwardStatusBadge forward={f} />
+                      <div className="flex items-start justify-between gap-2">
+                        <Link
+                          to="/forwards/$forwardId"
+                          params={{ forwardId: String(f.id) }}
+                          className="min-w-0 break-words text-[13px] font-semibold leading-snug text-foreground hover:text-primary-ink"
+                          title={f.name}
+                        >
+                          {f.name}
+                        </Link>
+                        <span className="shrink-0">
+                          <ForwardStatusBadge forward={f} />
+                        </span>
+                      </div>
+                      <div className="text-[12px]">
+                        <RelayTargetLink forward={f} />
                       </div>
                       <div className="tabular-mono text-[12px] text-muted-foreground">
                         {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} · ↑ {fmtBytes(f.today_up)} · ↓ {fmtBytes(f.today_down)}
                       </div>
-                    </Link>
+                    </div>
                   ))}
                 </div>
               </>

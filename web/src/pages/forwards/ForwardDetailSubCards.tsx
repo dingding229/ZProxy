@@ -1,7 +1,11 @@
 import { Link } from '@tanstack/react-router'
 import type { AggregatedConn, Forward, ForwardConnLog, TargetHealth } from '@/api/types'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
-import { FORWARD_HEALTH_ERROR_ZH } from '@/lib/relays'
+import {
+  FORWARD_HEALTH_ERROR_ZH,
+  getLatencyBadgeVariant,
+  getLatencyToneClass,
+} from '@/lib/relays'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -98,7 +102,13 @@ export function ForwardTargetHealthCard({
                     )}
                   </TableCell>
                   <TableCell className="tabular-mono whitespace-nowrap text-right">
-                    {h && h.ok ? `${h.latency_ms} ms` : '—'}
+                    {h && h.ok ? (
+                      <span className={`font-semibold ${getLatencyToneClass(h.latency_ms)}`}>
+                        {h.latency_ms} ms
+                      </span>
+                    ) : (
+                      '—'
+                    )}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">
                     {h?.checked_at ? fmtTime(h.checked_at, 'relative') : '—'}
@@ -132,7 +142,7 @@ export function ForwardTargetHealthCard({
                 ) : !h ? (
                   <Badge>等待探测</Badge>
                 ) : h.ok ? (
-                  <Badge variant="success">{h.latency_ms} ms</Badge>
+                  <Badge variant={getLatencyBadgeVariant(h.latency_ms)}>{h.latency_ms} ms</Badge>
                 ) : (
                   <Badge variant="destructive">异常</Badge>
                 )}
