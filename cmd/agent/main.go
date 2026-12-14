@@ -522,6 +522,12 @@ func run(cfgPath string) error {
 	caps := []string{wire.CapOutboundSendThroughDual, wire.CapAccessRuleDomainRegex}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
+		if tcpOK, udpOK := snell.ProbeSnellSniffCapabilities(log); tcpOK {
+			caps = append(caps, wire.CapSnellSniff)
+			if udpOK {
+				caps = append(caps, wire.CapSnellSniffUDP)
+			}
+		}
 	}
 
 	c := client.New(&cfg, log,

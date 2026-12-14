@@ -51,15 +51,81 @@ func (c *AuditController) SetAccessRules(ctx context.Context, apply wire.AccessR
 	c.rawRules = apply
 	hasActive := len(c.bindings) > 0 && !c.closed
 	var nftRules []auditNFTRule
+	var sniffPorts auditNFTSniffConfig
+	var stopSniffer *snellSniffer
 	if hasActive {
+		sniffPorts, stopSniffer, _ = c.reconcileSnifferLocked()
 		nftRules = c.buildAuditNFTRulesLocked()
 	}
 	c.mu.Unlock()
+	if stopSniffer != nil {
+		stopSniffer.Close(ctx)
+	}
 	if hasActive {
-		if err := syncAuditNFT(ctx, nftRules); err != nil {
+		if err := syncAuditNFT(ctx, nftRules, sniffPorts); err != nil {
 			c.log.Warn("snell audit nft sync on access rules failed", "err", err)
 		}
 	}
+}
+
+func (c *AuditController) bindingByUID(uid uint32) (auditUserBinding, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, b := range c.bindings {
+		if b.Slot.UID == uid {
+			return b, true
+		}
+	}
+	return auditUserBinding{}, false
+}
+
+func (c *AuditController) singleSniffBinding() (auditUserBinding, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var matched auditUserBinding
+	count := 0
+	for _, b := range c.bindings {
+		if userNeedsProtocolSniff(c.rawRules, b.UserID) {
+			matched = b
+			count++
+		}
+	}
+	if count == 1 {
+		return matched, true
+	}
+	return auditUserBinding{}, false
+}
+
+func (c *AuditController) reconcileSnifferLocked() (auditNFTSniffConfig, *snellSniffer, string) {
+	needAny := false
+	for _, b := range c.bindings {
+		if userNeedsProtocolSniff(c.rawRules, b.UserID) {
+			needAny = true
+			break
+		}
+	}
+	if !needAny {
+		old := c.sniffer
+		c.sniffer = nil
+		return auditNFTSniffConfig{}, old, ""
+	}
+	if !c.sniffProbed {
+		c.sniffCapOK, c.sniffUDPOK = ProbeSnellSniffCapabilities(c.log)
+		c.sniffProbed = true
+	}
+	if !c.sniffCapOK {
+		return auditNFTSniffConfig{}, nil, ""
+	}
+	if c.sniffer == nil {
+		sn, err := startSnellSniffer(c, c.sniffUDPOK, c.log)
+		if err != nil {
+			msg := "snell protocol sniffer start failed: " + err.Error()
+			c.log.Warn(msg)
+			return auditNFTSniffConfig{}, nil, msg
+		}
+		c.sniffer = sn
+	}
+	return c.sniffer.Ports(), nil, ""
 }
 
 func (c *AuditController) buildDNSHooks(b auditUserBinding) userDNSHooks {
@@ -210,6 +276,8 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 				}
 			}
 		}
+		needSniff := userNeedsProtocolSniff(c.rawRules, b.UserID) && c.sniffer != nil
+		portsCfg := c.sniffer.Ports()
 		out = append(out, auditNFTRule{
 			UID:          b.Slot.UID,
 			CTMark:       b.Slot.CTMark,
@@ -218,6 +286,8 @@ func (c *AuditController) buildAuditNFTRulesLocked() []auditNFTRule {
 			BlockCIDRsV4: mergeOverlappingCIDRs(v4CIDRs),
 			BlockCIDRsV6: mergeOverlappingCIDRs(v6CIDRs),
 			BlockPorts:   mergeOverlappingPorts(ports),
+			SniffTCP:     needSniff && portsCfg.TCPPort > 0,
+			SniffUDP:     needSniff && (portsCfg.UDPV4Port > 0 || portsCfg.UDPV6Port > 0),
 		})
 	}
 	return out

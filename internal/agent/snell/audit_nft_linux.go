@@ -21,15 +21,17 @@ type auditNFTRule struct {
 	BlockCIDRsV4 []string
 	BlockCIDRsV6 []string
 	BlockPorts   []string // e.g. "25", "6881-6889"
+	SniffTCP     bool
+	SniffUDP     bool
 }
 
 // syncAuditNFT 原子同步 table inet zproxy_audit（独立于既有 inet zproxy_snell 表）。
 // 若 rules 为空则清理表。
-func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
+func syncAuditNFT(ctx context.Context, rules []auditNFTRule, sniff auditNFTSniffConfig) error {
 	if len(rules) == 0 {
 		return cleanupAuditNFT(ctx)
 	}
-	script := buildAuditNFTScript(rules)
+	script := buildAuditNFTScript(rules, sniff)
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	var stderr bytes.Buffer
@@ -40,15 +42,20 @@ func syncAuditNFT(ctx context.Context, rules []auditNFTRule) error {
 	return nil
 }
 
-func buildAuditNFTScript(rules []auditNFTRule) string {
+func buildAuditNFTScript(rules []auditNFTRule, sniff auditNFTSniffConfig) string {
 	sorted := append([]auditNFTRule(nil), rules...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].UID < sorted[j].UID })
 
-	var hasNAT bool
+	var hasNAT, hasSniffTCP, hasSniffUDP bool
 	for _, r := range sorted {
 		if r.FallbackPort > 0 {
 			hasNAT = true
-			break
+		}
+		if r.SniffTCP && sniff.TCPPort > 0 {
+			hasSniffTCP = true
+		}
+		if r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0) {
+			hasSniffUDP = true
 		}
 	}
 
@@ -59,6 +66,9 @@ func buildAuditNFTScript(rules []auditNFTRule) string {
 	fmt.Fprintf(&b, "table inet %s {\n", auditNFTTable)
 	b.WriteString("  chain output {\n")
 	b.WriteString("    type filter hook output priority 0; policy accept;\n")
+	if hasSniffTCP || hasSniffUDP {
+		fmt.Fprintf(&b, "    meta mark 0x%08x accept\n", snellSniffBypassMark)
+	}
 	for _, r := range sorted {
 		// 先放行该用户发往自身本地审计 DNS 的流量，避免阻断 127.0.0.0/8 或 53 端口规则打断域名解析
 		if r.FallbackPort > 0 {
@@ -88,10 +98,17 @@ func buildAuditNFTScript(rules []auditNFTRule) string {
 				fmt.Fprintf(&b, "    meta skuid %d udp dport { %s } drop\n", r.UID, pset)
 			}
 		}
-		fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+		// 对已由透明嗅探器接管的 TCP/UDP 不再打 conntrack 标记，避免与嗅探器访问日志重复记录
+		if !(r.SniffTCP && sniff.TCPPort > 0) && !(r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0)) {
+			fmt.Fprintf(&b, "    meta skuid %d ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+		} else if !(r.SniffUDP && (sniff.UDPV4Port > 0 || sniff.UDPV6Port > 0)) {
+			fmt.Fprintf(&b, "    meta skuid %d meta l4proto udp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+		} else if !(r.SniffTCP && sniff.TCPPort > 0) {
+			fmt.Fprintf(&b, "    meta skuid %d meta l4proto tcp ct state new ct mark set 0x%08x\n", r.UID, r.CTMark)
+		}
 	}
 	b.WriteString("  }\n")
-	if hasNAT {
+	if hasNAT || hasSniffTCP {
 		b.WriteString("  chain nat_output {\n")
 		b.WriteString("    type nat hook output priority -100; policy accept;\n")
 		for _, r := range sorted {
@@ -99,6 +116,48 @@ func buildAuditNFTScript(rules []auditNFTRule) string {
 				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s udp dport 53 dnat ip to 127.0.0.1:%d\n", r.UID, r.DNSIP, r.FallbackPort)
 				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s tcp dport 53 dnat ip to 127.0.0.1:%d\n", r.UID, r.DNSIP, r.FallbackPort)
 			}
+		}
+		if hasSniffTCP {
+			// 防环路与本机/DNS 豁免：Agent 自身出站、本机地址与回环地址一律不重定向
+			fmt.Fprintf(&b, "    meta mark 0x%08x return\n", snellSniffBypassMark)
+			b.WriteString("    fib daddr type local return\n")
+			b.WriteString("    ip daddr 127.0.0.0/8 return\n")
+			b.WriteString("    ip6 daddr ::1/128 return\n")
+			for _, r := range sorted {
+				if r.SniffTCP {
+					fmt.Fprintf(&b, "    meta skuid %d meta l4proto tcp redirect to :%d\n", r.UID, sniff.TCPPort)
+				}
+			}
+		}
+		b.WriteString("  }\n")
+	}
+	if hasSniffUDP {
+		b.WriteString("  chain mangle_output {\n")
+		b.WriteString("    type route hook output priority mangle; policy accept;\n")
+		fmt.Fprintf(&b, "    meta mark 0x%08x return\n", snellSniffBypassMark)
+		b.WriteString("    fib daddr type local return\n")
+		b.WriteString("    ip daddr 127.0.0.0/8 return\n")
+		b.WriteString("    ip6 daddr ::1/128 return\n")
+		for _, r := range sorted {
+			if !r.SniffUDP {
+				continue
+			}
+			if r.FallbackPort > 0 {
+				fmt.Fprintf(&b, "    meta skuid %d ip daddr 127.0.0.1 udp dport %d return\n", r.UID, r.FallbackPort)
+			}
+			if r.DNSIP != "" {
+				fmt.Fprintf(&b, "    meta skuid %d ip daddr %s udp dport 53 return\n", r.UID, r.DNSIP)
+			}
+			fmt.Fprintf(&b, "    meta skuid %d meta l4proto udp meta mark set 0x%08x\n", r.UID, snellSniffTProxyMark)
+		}
+		b.WriteString("  }\n")
+		b.WriteString("  chain tproxy_prerouting {\n")
+		b.WriteString("    type filter hook prerouting priority mangle; policy accept;\n")
+		if sniff.UDPV4Port > 0 {
+			fmt.Fprintf(&b, "    meta mark 0x%08x ip protocol udp tproxy ip to 127.0.0.1:%d accept\n", snellSniffTProxyMark, sniff.UDPV4Port)
+		}
+		if sniff.UDPV6Port > 0 {
+			fmt.Fprintf(&b, "    meta mark 0x%08x ip6 nexthdr udp tproxy ip6 to [::1]:%d accept\n", snellSniffTProxyMark, sniff.UDPV6Port)
 		}
 		b.WriteString("  }\n")
 	}

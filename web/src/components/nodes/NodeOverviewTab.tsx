@@ -176,6 +176,23 @@ export function NodeOverviewTab({
                     )
                   })()}
                 </div>
+                {(() => {
+                  const caps = node.capabilities ?? []
+                  const hasSnell = caps.includes('snell.v1')
+                  if (!hasSnell || !node.online) return null
+                  const hasTCP = caps.includes('snell.sniff.v1')
+                  const hasUDP = caps.includes('snell.sniff_udp.v1')
+                  const label = hasTCP && hasUDP
+                    ? 'TCP + UDP'
+                    : hasTCP
+                      ? '仅 TCP（UDP TPROXY 不可用）'
+                      : '未支持（需 Agent 1.0.2+）'
+                  return (
+                    <div className="mt-1 text-[11px] text-muted-foreground">
+                      Snell 协议识别：{label}
+                    </div>
+                  )
+                })()}
               </div>
             </div>
           </div>

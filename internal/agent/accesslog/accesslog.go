@@ -38,6 +38,7 @@ type Record struct {
 	DurationMs  int64  `json:"duration_ms"`
 	RuleID      int64  `json:"rule_id,omitempty"`
 	Action      string `json:"action,omitempty"`
+	Protocol    string `json:"protocol,omitempty"`
 }
 
 // Logger 按天写入 JSONL 格式的连接级访问日志，并按保留天数清理旧文件。

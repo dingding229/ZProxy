@@ -55,6 +55,7 @@ type userAccessEntryDTO struct {
 	DurationMs  int64  `json:"duration_ms"`
 	RuleID      int64  `json:"rule_id,omitempty"`
 	Action      string `json:"action,omitempty"`
+	Protocol    string `json:"protocol,omitempty"`
 }
 
 type userAccessResponseDTO struct {
@@ -351,6 +352,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				DurationMs:  e.DurationMs,
 				RuleID:      e.RuleID,
 				Action:      e.Action,
+				Protocol:    e.Protocol,
 			})
 		}
 	}

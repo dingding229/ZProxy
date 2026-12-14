@@ -68,6 +68,9 @@ const (
 	CapAccessRuleDomainRegex = "access_rule.domain_regex.v1" // 节点支持 domain_regex 访问控制规则匹配（AUDITREGEX）
 	// EGRESSIP
 	CapOutboundSendThroughDual = "outbound.send_through_dual.v1" // 节点支持出站分别绑定 IPv4 / IPv6 出口源地址
+	// SNELLSNIFF
+	CapSnellSniff    = "snell.sniff.v1"     // 节点支持 Snell TCP 透明重定向协议识别（SNELLSNIFF）
+	CapSnellSniffUDP = "snell.sniff_udp.v1" // 节点支持 Snell UDP TPROXY 协议识别（SNELLSNIFF）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -943,7 +946,8 @@ type AccessLogEntry struct {
 	Down        uint64 `json:"down"`
 	DurationMs  int64  `json:"duration_ms"`
 	RuleID      int64  `json:"rule_id,omitempty"`
-	Action      string `json:"action,omitempty"` // block | log
+	Action      string `json:"action,omitempty"`   // block | log
+	Protocol    string `json:"protocol,omitempty"` // SNELLSNIFF: 嗅探识别出的应用层协议（如 bittorrent / tls / http / quic）
 }
 
 // AccessLogDomainAgg 是按注册域聚合后的统计行（NF3）。
@@ -1045,6 +1049,7 @@ type AccessRulesApply struct {
 	Revision          int64            `json:"revision"`
 	Rules             []AccessRuleSpec `json:"rules"`
 	AccessControlMode string           `json:"access_control_mode,omitempty"`
+	SnellSniffEnabled *bool            `json:"snell_sniff_enabled,omitempty"` // SNELLSNIFF
 }
 
 type AccessRuleSpec struct {

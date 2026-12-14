@@ -331,6 +331,7 @@ func QueryDir(ctx context.Context, dir string, req wire.AccessLogQuery, maxBytes
 					DurationMs:  rec.DurationMs,
 					RuleID:      rec.RuleID,
 					Action:      rec.Action,
+					Protocol:    rec.Protocol,
 				},
 				lineNo: lineNo,
 			}
