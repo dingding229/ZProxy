@@ -188,3 +188,135 @@ func TestTailRateLimitDrop(t *testing.T) {
 		t.Fatalf("expected [dropped N lines] marker under 1200-line burst, got %d lines", len(allLines))
 	}
 }
+
+// TestTailHistoryDoneBoundary64LineChunks 验证 FIX-LOGHIST：
+// 1. 1000 行历史按 64 行分块回放（15×64 + 1×40），每块 History=true，仅最后一块 HistoryDone=true；
+// 2. 后续实时新增行 History=false、HistoryDone=false；
+// 3. 空文件时立即发送 History=true、HistoryDone=true 的完成边界标记。
+func TestTailHistoryDoneBoundary64LineChunks(t *testing.T) {
+	t.Run("1000_lines_chunked_64", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "agent.log")
+		var sb strings.Builder
+		for i := 1; i <= 1000; i++ {
+			fmt.Fprintf(&sb, "hist-%04d\n", i)
+		}
+		if err := os.WriteFile(logPath, []byte(sb.String()), 0o600); err != nil {
+			t.Fatalf("write log: %v", err)
+		}
+
+		var mu sync.Mutex
+		var chunks []wire.LogsChunk
+		tailer := New(
+			func(string) string { return logPath },
+			func(c wire.LogsChunk) error {
+				mu.Lock()
+				chunks = append(chunks, c)
+				mu.Unlock()
+				return nil
+			},
+			WithFlushInterval(30*time.Millisecond),
+			WithPollInterval(15*time.Millisecond),
+			WithBatchSize(64),
+		)
+		defer tailer.StopAll()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		tailer.Handle(ctx, wire.LogsTail{Source: "agent", Lines: 1000, Follow: true})
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			done := len(chunks) > 0 && chunks[len(chunks)-1].HistoryDone
+			mu.Unlock()
+			if done {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		mu.Lock()
+		histChunks := append([]wire.LogsChunk(nil), chunks...)
+		mu.Unlock()
+
+		if len(histChunks) != 16 {
+			t.Fatalf("expected 16 history chunks (15x64 + 1x40), got %d", len(histChunks))
+		}
+		total := 0
+		for i, c := range histChunks {
+			total += len(c.Lines)
+			if !c.History {
+				t.Fatalf("chunk %d missing History=true", i)
+			}
+			wantDone := i == len(histChunks)-1
+			if c.HistoryDone != wantDone {
+				t.Fatalf("chunk %d HistoryDone=%v, want %v", i, c.HistoryDone, wantDone)
+			}
+		}
+		if total != 1000 {
+			t.Fatalf("total history lines=%d, want 1000", total)
+		}
+
+		// 追加实时行，必须不带 History / HistoryDone
+		f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatalf("open append: %v", err)
+		}
+		_, _ = f.WriteString("live-after-history\n")
+		_ = f.Close()
+
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			gotMore := len(chunks) > 16
+			mu.Unlock()
+			if gotMore {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		mu.Lock()
+		if len(chunks) <= 16 {
+			mu.Unlock()
+			t.Fatal("timed out waiting for live chunk")
+		}
+		liveChunk := chunks[16]
+		mu.Unlock()
+		if liveChunk.History || liveChunk.HistoryDone || len(liveChunk.Lines) != 1 || liveChunk.Lines[0] != "live-after-history" {
+			t.Fatalf("unexpected live chunk: %+v", liveChunk)
+		}
+	})
+
+	t.Run("empty_file_sends_history_done", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "empty.log")
+		if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+			t.Fatalf("write empty log: %v", err)
+		}
+		gotCh := make(chan wire.LogsChunk, 4)
+		tailer := New(
+			func(string) string { return logPath },
+			func(c wire.LogsChunk) error {
+				gotCh <- c
+				return nil
+			},
+			WithFlushInterval(30*time.Millisecond),
+			WithPollInterval(15*time.Millisecond),
+		)
+		defer tailer.StopAll()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		tailer.Handle(ctx, wire.LogsTail{Source: "agent", Lines: 200, Follow: true})
+
+		select {
+		case c := <-gotCh:
+			if !c.History || !c.HistoryDone || len(c.Lines) != 0 {
+				t.Fatalf("expected empty history_done marker, got %+v", c)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for empty history_done marker")
+		}
+	})
+}

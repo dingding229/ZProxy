@@ -581,8 +581,10 @@ type LogsTail struct {
 }
 
 type LogsChunk struct {
-	Source string   `json:"source"`
-	Lines  []string `json:"lines"`
+	Source      string   `json:"source"`
+	Lines       []string `json:"lines"`
+	History     bool     `json:"history,omitempty"`      // 属于初始历史回放分块（FIX-LOGHIST）
+	HistoryDone bool     `json:"history_done,omitempty"` // 初始历史回放完成边界（最后一块，或空历史标记）
 }
 
 type ConnList struct {

@@ -156,7 +156,8 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 	curPath := t.pathFor(source)
 	var offset int64
 
-	// 1. 回放最近 N 行
+	// 1. 回放最近 N 行（按 batchSize 分块，标注 History / HistoryDone 完成边界，FIX-LOGHIST）
+	sentHistoryDone := false
 	if curPath != "" {
 		lines, endOff, err := readLastLines(curPath, replayLines)
 		if err == nil {
@@ -166,13 +167,28 @@ func (t *Tailer) runTail(ctx context.Context, source string, replayLines int) {
 				if end > len(lines) {
 					end = len(lines)
 				}
+				isLast := end >= len(lines)
 				if err := t.send(wire.LogsChunk{
-					Source: source,
-					Lines:  lines[i:end],
+					Source:      source,
+					Lines:       lines[i:end],
+					History:     true,
+					HistoryDone: isLast,
 				}); err != nil {
 					return
 				}
+				if isLast {
+					sentHistoryDone = true
+				}
 			}
+		}
+	}
+	if !sentHistoryDone {
+		if err := t.send(wire.LogsChunk{
+			Source:      source,
+			History:     true,
+			HistoryDone: true,
+		}); err != nil {
+			return
 		}
 	}
 
