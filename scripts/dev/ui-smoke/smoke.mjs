@@ -4825,6 +4825,7 @@ async function runInteractionAgentLogsTab(context) {
         stats.active += 1
         stats.created += 1
         stats.urls.push(String(url))
+        window.__lastES = this
       }
       close() {
         if (!this.__closed) {
@@ -4899,6 +4900,39 @@ async function runInteractionAgentLogsTab(context) {
     const statsAfterJump = await page.evaluate(() => window.__esStats)
     if (!statsAfterJump || statsAfterJump.active !== 1) {
       issues.push(`从节点详情跳转日志中心后期望 active EventSource=1，实际: ${JSON.stringify(statsAfterJump)}`)
+    }
+
+    // 4b. B08：模拟服务端下发 event: close 断线后，前端按退避策略主动重连并恢复「实时连接中」
+    const createdBeforeDrop = statsAfterJump ? statsAfterJump.created : 0
+    await page.evaluate(() => {
+      const es = window.__lastES
+      if (es) {
+        es.dispatchEvent(new MessageEvent('close', { data: '{"reason":"node_disconnected"}' }))
+      }
+    })
+    await page.getByText(/断线重连中/).first().waitFor({ state: 'visible', timeout: 4000 })
+    await page.getByText('实时连接中').waitFor({ state: 'visible', timeout: 8000 })
+    const statsAfterReconnect = await page.evaluate(() => window.__esStats)
+    if (!statsAfterReconnect || statsAfterReconnect.created <= createdBeforeDrop || statsAfterReconnect.active !== 1) {
+      issues.push(`B08 模拟断线后未按退避自动重连: before=${createdBeforeDrop} after=${JSON.stringify(statsAfterReconnect)}`)
+    }
+
+    // 4c. B09：首次连接失败（429 并发上限）时，错误探测不被 effect cleanup 取消且明确展示具体原因
+    const logsRoutePattern = '**/api/nodes/*/logs*'
+    await page.route(logsRoutePattern, async (route) => {
+      await route.fulfill({
+        status: 429,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'sse_limit_exceeded', message: 'too many concurrent log streams' } }),
+      })
+    })
+    try {
+      await page.getByRole('button', { name: '断开' }).first().click()
+      await page.getByRole('button', { name: '开始查看实时日志' }).first().click()
+      await page.getByText('连接失败').first().waitFor({ state: 'visible', timeout: 8000 })
+      await page.getByText(/当前并发日志流已达上限/).first().waitFor({ state: 'visible', timeout: 8000 })
+    } finally {
+      await page.unroute(logsRoutePattern).catch(() => {})
     }
 
     // 5. 触发一次诊断包导出，打开「操作记录」标签，断言中文动作名「导出诊断包」且无任何单元格/徽标溢出，并截亮色图

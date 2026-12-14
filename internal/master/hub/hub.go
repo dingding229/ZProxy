@@ -700,6 +700,11 @@ func (h *Hub) registerSession(sess *session) bool {
 	if old != nil {
 		h.log.Info("kicking previous agent session", "node_id", sess.nodeID, "node", sess.nodeName)
 		old.close(websocket.StatusPolicyViolation, "replaced by new session")
+		// B07：新会话替换旧会话时（如平滑升级），旧会话注销不会调用 NodeDisconnected，
+		// 需将当前活跃日志订阅重新派发给新会话，保证浏览器 SSE 持续收到新日志。
+		if h.logBroker != nil {
+			h.logBroker.ResubscribeNode(sess.nodeID)
+		}
 	}
 	return true
 }

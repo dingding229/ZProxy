@@ -12,6 +12,7 @@ const (
 	logSubBufSize        = 64
 	logRingMaxLines      = 1000
 	defaultTailLines     = 200
+	resubscribeTailLines = 20
 	maxLogSubsPerStream  = 16
 	maxLogSubsTotal      = 64
 )
@@ -142,9 +143,11 @@ func (b *LogBroker) SubscribeEvents(nodeID int64, source string, lines int) (<-c
 			ctrl.mu.Unlock()
 			return nil, nil, errors.New("hub: log stream closed before start")
 		}
+		// B18：首次订阅统一向 Agent 预取最大历史窗口（logRingMaxLines），
+		// 确保后续以更大 lines 加入的订阅者也能从 ring 拿到其请求的完整历史行数。
 		err := b.sendTail(nodeID, wire.LogsTail{
 			Source: source,
-			Lines:  lines,
+			Lines:  logRingMaxLines,
 			Follow: true,
 		})
 		if err != nil {
@@ -235,6 +238,44 @@ func (b *LogBroker) Publish(nodeID int64, chunk wire.LogsChunk) {
 		}
 	}
 	b.mu.Unlock()
+}
+
+// ResubscribeNode 在新 Agent 会话替换旧会话（如平滑升级）时，把该节点所有活跃日志订阅重新派发给新会话（B07）。
+func (b *LogBroker) ResubscribeNode(nodeID int64) {
+	if b.sendTail == nil {
+		return
+	}
+	type activeTarget struct {
+		key logStreamKey
+		st  *logStream
+		gen uint64
+	}
+	b.mu.Lock()
+	var targets []activeTarget
+	for key, st := range b.streams {
+		if key.nodeID != nodeID || len(st.subs) == 0 {
+			continue
+		}
+		targets = append(targets, activeTarget{key: key, st: st, gen: st.gen})
+	}
+	b.mu.Unlock()
+
+	for _, item := range targets {
+		ctrl := b.streamCtrl(item.key)
+		ctrl.mu.Lock()
+		b.mu.Lock()
+		cur, ok := b.streams[item.key]
+		stillActive := ok && cur == item.st && cur.gen == item.gen && len(cur.subs) > 0
+		b.mu.Unlock()
+		if stillActive {
+			_ = b.sendTail(nodeID, wire.LogsTail{
+				Source: item.key.source,
+				Lines:  resubscribeTailLines,
+				Follow: true,
+			})
+		}
+		ctrl.mu.Unlock()
+	}
 }
 
 // NodeDisconnected 在 Agent 断开连接时关闭该节点所有活跃日志订阅。
