@@ -18,6 +18,7 @@ import {
   formatForwardNetwork,
   formatForwardTargetChain,
   getForwardLandingInboundId,
+  isUdpOnlyForward,
 } from '@/lib/relays'
 import { Button } from '@/components/ui/button'
 import { DetailPageHeader } from '@/components/ui/detail-page-header'
@@ -363,7 +364,11 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               fwd.targets.length
             )
           }
-          meta="转发（单目标锁定）"
+          meta={
+            fwd.health_check && isUdpOnlyForward(fwd)
+              ? '纯 UDP 转发（仅 DNS 检查，无 RTT）'
+              : '转发（单目标锁定）'
+          }
         />
         <KpiCard
           label="在线连接"

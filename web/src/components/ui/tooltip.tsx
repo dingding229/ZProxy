@@ -8,15 +8,17 @@ export function Tooltip({
   children,
   side = 'top',
   className,
+  contentClassName,
 }: {
-  content: string
+  content: ReactNode
   children: ReactNode
   side?: 'top' | 'right' | 'bottom'
   className?: string
+  contentClassName?: string
 }) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLSpanElement>(null)
-  const tipRef = useRef<HTMLSpanElement>(null)
+  const tipRef = useRef<HTMLDivElement>(null)
   const tipId = useId()
 
   const handleClose = useCallback(() => {
@@ -49,16 +51,19 @@ export function Tooltip({
       {children}
       {open &&
         createPortal(
-          <span
+          <div
             ref={tipRef}
             id={tipId}
             role="tooltip"
             data-side={floating.side}
             style={floating.style}
-            className="pointer-events-none z-[70] w-max max-w-[260px] whitespace-normal rounded-[6px] bg-foreground px-2.5 py-1 text-center text-[12px] font-medium text-card shadow-[var(--shadow-popover)]"
+            className={cn(
+              'pointer-events-none z-[70] w-max max-w-[260px] whitespace-normal rounded-[6px] bg-foreground px-2.5 py-1 text-center text-[12px] font-medium text-card shadow-[var(--shadow-popover)]',
+              contentClassName,
+            )}
           >
             {content}
-          </span>,
+          </div>,
           document.body,
         )}
     </span>
