@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"zproxy/internal/wire"
@@ -26,10 +28,10 @@ func TestDefaultAuditRulesMigrationAndIdempotency(t *testing.T) {
 		matchType string
 		pattern   string
 	}{
-		"BT/P2P 特征":     {wire.AccessRuleMatchDomainRegex, `(BitTorrent|protocol|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)`},
+		"BT/P2P 特征":     {wire.AccessRuleMatchDomainRegex, `(BitTorrent|torrent|peer_id=|info_hash|get_peers|find_node|announce_peer|announce\.php\?passkey=)`},
 		"迅雷与 P2P 下载":    {wire.AccessRuleMatchDomainRegex, `(^|\.)(xunlei|thunder|sandai|00cdn|88cdn|p2p|ed2k|magnet|tracker|bttrack)(\.|$)`},
 		"敏感站点":          {wire.AccessRuleMatchDomainRegex, `(^|\.)(minghui|epochtimes|ntdtv|soundofhope|falundafa|zhengjian|dajiyuan|tuidang|shenyun|ganjingworld|aboluowang|secretchina|bannedbook|pincong|mohu|rfa|voachinese|chinadigitaltimes|boxun|creaders|dongtaiwang|wujieliulan|edoors|renminbao|kanzhongguo)\.(org|com|net|rocks|cc|tv)`},
-		"矿池":            {wire.AccessRuleMatchDomainRegex, `(^|\.)(pool|mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)`},
+		"矿池":            {wire.AccessRuleMatchDomainRegex, `(^|\.)(mining|miner|hashvault|nanopool|f2pool|antpool|nicehash|minexmr|supportxmr)(\.|$)`},
 		"安全软件与测速":       {wire.AccessRuleMatchDomainRegex, `(^|\.)(360\.cn|360safe\.com|qihoo\.com|guanjia\.qq\.com|speedtest\.net|fast\.com)(\.|$)`},
 		"BitTorrent 协议": {wire.AccessRuleMatchProtocol, wire.SniffBitTorrent},
 	}
@@ -57,6 +59,59 @@ func TestDefaultAuditRulesMigrationAndIdempotency(t *testing.T) {
 			t.Fatalf("rule %q remark mismatch: %q", r.Name, r.Remark)
 		}
 		seen[r.Name] = r
+	}
+
+	// 验证迁移写入的实际正则对常见合法域名无误拦截（B01）且正例仍命中
+	type compiledRule struct {
+		name string
+		re   *regexp.Regexp
+	}
+	var regexRules []compiledRule
+	for _, r := range rules {
+		if r.MatchType != wire.AccessRuleMatchDomainRegex {
+			continue
+		}
+		re, err := regexp.Compile("(?i)" + r.Pattern)
+		if err != nil {
+			t.Fatalf("compile migrated rule %q: %v", r.Name, err)
+		}
+		regexRules = append(regexRules, compiledRule{name: r.Name, re: re})
+	}
+	matchMigrated := func(host string) (string, bool) {
+		dom := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		for _, cr := range regexRules {
+			if cr.re.MatchString(dom) {
+				return cr.name, true
+			}
+		}
+		return "", false
+	}
+	for _, benign := range []string{
+		"protocolbuffers.github.io",
+		"pool.ntp.org",
+		"cn.pool.ntp.org",
+		"github.com",
+		"google.com",
+	} {
+		if name, hit := matchMigrated(benign); hit {
+			t.Fatalf("benign domain %q should not match any default rule, but matched %q", benign, name)
+		}
+	}
+	for _, tc := range []struct {
+		host     string
+		wantName string
+	}{
+		{"tracker.example.com", "迅雷与 P2P 下载"},
+		{"f2pool.com", "矿池"},
+		{"nanopool.org", "矿池"},
+		{"xunlei.com", "迅雷与 P2P 下载"},
+		{"BitTorrent.example.com", "BT/P2P 特征"},
+		{"epochtimes.com", "敏感站点"},
+		{"speedtest.net", "安全软件与测速"},
+	} {
+		if name, hit := matchMigrated(tc.host); !hit || name != tc.wantName {
+			t.Fatalf("expected %q to match %q, got hit=%v name=%q", tc.host, tc.wantName, hit, name)
+		}
 	}
 
 	// Idempotent insert check: re-running the same WHERE NOT EXISTS guard must not duplicate.
