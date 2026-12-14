@@ -258,7 +258,8 @@ func (c *Client) startPingWorker(
 					err := conn.Ping(pctx)
 					pcancel()
 					if err != nil && sessCtx.Err() == nil {
-						c.log.Warn("master ws ping failed, reconnecting", "timeout", timeout, "err", err)
+						// DIAGFIX-B1：单次 ping 超时记 info；若持续离线超阈值或 1 小时内频繁重连，由 Run() 统一升级为 warn 进运行问题。
+						c.log.Info("master ws ping failed, reconnecting", "timeout", timeout, "err", err)
 						sessCancel()
 						closeAbort()
 						failed = true

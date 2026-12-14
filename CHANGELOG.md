@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+### 修复与优化（Master 1.0.7 / Agent 1.0.2）
+- **实时连接查询与迟到 RPC 响应**：Hub 为近期超时/取消的 RPC 请求保留有界过期 ID 表，迟到的 `.resp` 响应改为记 `Debug`（`late rpc response dropped`，含类型、节点与迟到时长）不再误报 `Warn`「未知消息类型」；`/api/conns` 单节点超时默认由 3s 提升至 6s（可通过 `ZPROXY_CONN_LIST_TIMEOUT_SEC` 配置，聚合总上限 10s），超时节点继续通过 `partial_nodes` 返回；Agent 侧 `conn.list` 改为异步并发受控执行，避免阻塞 WebSocket 读循环与 Pong 处理，并为 Netlink `sock_diag` 增加接收超时。
+- **WebSocket 短断重连降噪与 Cloudflare 心跳适配**：主控与 Agent 优雅停机（`StatusGoingAway`/`StatusNormalClosure`）及单次短断（60 秒内重连、1 小时内不超过 6 次）降级为 `Info` 不再进入运行问题库，仅持续离线超过 60 秒或 1 小时内重连超过 6 次时升级为 `Warn` 并注明重连次数与最近原因；主控 Ping 间隔调整为 25s（最多连续跳过 2 次，最大 75s < Cloudflare 100s 空闲阈值），Agent Pong 超时放宽至 15s。
+- **Snell 审计 DNS 高端口回退日志降级**：绑定 `:53` 失败并成功回退至高端口 + nft DNAT 改为 `Info` 日志，仅回退也失败时才报 `Warn`。
+- **运行问题库自动解决与旧版本标记**：数据库迁移 `00006_error_logs_version.sql` 为 `error_logs` 新增 `master_version` 列，主控升级后对历史主控问题标注 `occurred_in_old_version`；后台清理任务新增「N 天（默认 7 天，可于设置 `error_logs_auto_resolve_days` 调整或设为 0 关闭）未再出现自动标记为已解决」。
+- **诊断包导出脱敏模式**：`GET /api/system/diagnostics.zip` 支持 `mode=redacted`（默认，额外将完整 IPv4/IPv6 脱敏为前缀）与 `mode=full`（保留完整 IP），两种模式均对凭据及 `admin_path`/`portal_path` 全量脱敏。
+
 ---
 
 ## [1.0.6] - 2026-12-14

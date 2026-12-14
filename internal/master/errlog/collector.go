@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
@@ -410,6 +411,10 @@ func (c *Collector) flush(ctx context.Context) error {
 
 	upserts := make([]store.ErrorLogUpsert, len(drained))
 	for i, e := range drained {
+		masterVer := ""
+		if e.Source == store.ErrorSourceMaster {
+			masterVer = buildinfo.Version
+		}
 		upserts[i] = store.ErrorLogUpsert{
 			Source:        e.Source,
 			NodeID:        e.NodeID,
@@ -422,6 +427,7 @@ func (c *Collector) flush(ctx context.Context) error {
 			LastAt:        e.LastAt,
 			LastRequestID: e.LastRequestID,
 			Detail:        e.Detail,
+			MasterVersion: masterVer,
 		}
 	}
 

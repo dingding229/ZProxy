@@ -60,6 +60,7 @@ func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
 		return nil, fmt.Errorf("socket(AF_NETLINK, NETLINK_SOCK_DIAG): %w", err)
 	}
 	defer syscall.Close(fd)
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 2})
 
 	sa := &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}
 	if err := syscall.Bind(fd, sa); err != nil {
@@ -67,12 +68,12 @@ func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
 	}
 
 	type query struct {
-		family   uint8
-		proto    uint8
-		network  string
-		states   uint32
-		ext      uint8
-		seq      uint32
+		family  uint8
+		proto   uint8
+		network string
+		states  uint32
+		ext     uint8
+		seq     uint32
 	}
 	queries := []query{
 		{syscall.AF_INET, syscall.IPPROTO_TCP, "tcp", 1 << tcpStateEstablished, 1 << (inetDiagInfo - 1), 1},

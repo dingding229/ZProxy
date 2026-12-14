@@ -307,7 +307,11 @@ func (t *Tracker) Unregister(id string) {
 // List 列出活跃连接；userID 为 0 时返回全部。
 func (t *Tracker) List(userID int64) []Info {
 	t.mu.RLock()
-	out := make([]Info, 0, len(t.conns))
+	initCap := len(t.conns)
+	if userID != 0 && initCap > 64 {
+		initCap = 64
+	}
+	out := make([]Info, 0, initCap)
 	for _, e := range t.conns {
 		if e.pending {
 			continue

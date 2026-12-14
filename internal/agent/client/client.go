@@ -30,10 +30,14 @@ const (
 	defaultMaxBackoff   = 60 * time.Second
 	defaultAuthBackoff  = 60 * time.Second
 	defaultDialTimeout  = 15 * time.Second
-	defaultWriteTimeout = 10 * time.Second
+	defaultWriteTimeout = 15 * time.Second
 	defaultWelcomeWait  = 15 * time.Second
 	defaultPingInterval = 30 * time.Second
-	defaultPongTimeout  = 10 * time.Second
+	defaultPongTimeout  = 15 * time.Second // DIAGFIX-B2：适配 Cloudflare 代理链路的短时抖动，同时远小于主控 45s 在线超时与 CF 100s 空闲超时
+
+	defaultReconnectGraceWindow      = 60 * time.Second
+	defaultReconnectFrequentWindow   = 1 * time.Hour
+	defaultReconnectFrequentMaxCount = 6
 )
 
 type writeMsgFunc func(context.Context, wire.Type, string, any) error
@@ -170,20 +174,21 @@ type Client struct {
 	activeUpgradeID      int64
 	activeUpgradeTaskUID string
 	switching            atomic.Bool
-	draining          atomic.Bool
-	switchWakeCh      chan struct{}
-	drainWG           sync.WaitGroup
-	readyOnce         sync.Once
-	pendingUpResMu      sync.Mutex
-	pendingUpRes        *wire.UpgradeResult
-	outboxWakeCh        chan struct{}
-	outboxRetryInterval time.Duration
-	loadOutboxFn        func(dataDir string) ([]upgrade.OutboxEntry, error)
+	draining             atomic.Bool
+	switchWakeCh         chan struct{}
+	drainWG              sync.WaitGroup
+	readyOnce            sync.Once
+	pendingUpResMu       sync.Mutex
+	pendingUpRes         *wire.UpgradeResult
+	outboxWakeCh         chan struct{}
+	outboxRetryInterval  time.Duration
+	loadOutboxFn         func(dataDir string) ([]upgrade.OutboxEntry, error)
 
 	activeSessMu   sync.Mutex
 	activeSessCtx  context.Context
 	activeWriteMsg writeMsgFunc
 	accessLogSem   chan struct{}
+	connListSem    chan struct{}
 
 	trafficIntervalFixed bool
 	trafficIntervalNs    atomic.Int64
@@ -198,25 +203,30 @@ type Client struct {
 	lastNetRx   uint64
 	lastNetTx   uint64
 	lastNetHour int64
+
+	// DIAGFIX-B1：短断重连分级状态，避免单次瞬断或主控重启产生告警噪音。
+	reconnectTracker *wsDisconnectTracker
 }
 
 func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 	c := &Client{
-		cfg:             cfg,
-		log:             log,
-		sampler:         sysinfo.NewSampler(),
-		minBackoff:      defaultMinBackoff,
-		maxBackoff:      defaultMaxBackoff,
-		authBackoff:     defaultAuthBackoff,
-		pingInterval:    defaultPingInterval,
-		pongTimeout:     defaultPongTimeout,
-		agentVersion:    buildinfo.Version,
-		protocolVersion: wire.ProtocolVersion,
+		cfg:                 cfg,
+		log:                 log,
+		sampler:             sysinfo.NewSampler(),
+		minBackoff:          defaultMinBackoff,
+		maxBackoff:          defaultMaxBackoff,
+		authBackoff:         defaultAuthBackoff,
+		pingInterval:        defaultPingInterval,
+		pongTimeout:         defaultPongTimeout,
+		agentVersion:        buildinfo.Version,
+		protocolVersion:     wire.ProtocolVersion,
 		switchWakeCh:        make(chan struct{}, 1),
 		outboxWakeCh:        make(chan struct{}, 1),
 		outboxRetryInterval: 5 * time.Second,
 		accessLogSem:        make(chan struct{}, 2),
-		trafficSendCh:   make(chan struct{}, 1),
+		connListSem:         make(chan struct{}, 4),
+		trafficSendCh:       make(chan struct{}, 1),
+		reconnectTracker:    newWSDisconnectTracker(defaultReconnectGraceWindow, defaultReconnectFrequentWindow, defaultReconnectFrequentMaxCount, time.Now),
 	}
 	c.trafficIntervalNs.Store(int64(30 * time.Second))
 	if cfg.InsecureSkipVerify {
@@ -300,6 +310,9 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if connected {
 			backoff = c.minBackoff
+			if c.reconnectTracker != nil {
+				c.reconnectTracker.MarkConnected()
+			}
 		}
 
 		var wait time.Duration
@@ -309,7 +322,18 @@ func (c *Client) Run(ctx context.Context) error {
 			c.log.Error("master rejected connection, retrying later", "err", err, "retry_in", wait.String())
 		} else {
 			wait = withJitter(backoff)
-			c.log.Warn("master connection lost, reconnecting", "err", err, "retry_in", wait.String())
+			if isGracefulWSClose(err) {
+				c.log.Info("master connection closed gracefully, reconnecting", "err", err, "retry_in", wait.String())
+			} else if c.reconnectTracker != nil {
+				warn, msg, count1h := c.reconnectTracker.RecordDisconnect(err)
+				if warn {
+					c.log.Warn(msg, "reconnect_count_1h", count1h, "last_reason", errString(err), "retry_in", wait.String())
+				} else {
+					c.log.Info("master connection lost, reconnecting", "err", err, "reconnect_count_1h", count1h, "retry_in", wait.String())
+				}
+			} else {
+				c.log.Info("master connection lost, reconnecting", "err", err, "retry_in", wait.String())
+			}
 			backoff *= 2
 			if backoff > c.maxBackoff {
 				backoff = c.maxBackoff

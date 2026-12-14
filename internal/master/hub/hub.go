@@ -27,8 +27,8 @@ const (
 	maxMessageSize           = 1 << 20 // 1 MiB
 	defaultSendQueueSize     = 64
 	defaultHandshakeTimeout  = 10 * time.Second
-	defaultPingInterval      = 30 * time.Second
-	defaultWriteTimeout      = 10 * time.Second
+	defaultPingInterval      = 25 * time.Second // DIAGFIX-B2：最多连续跳过 2 次后间隔 75s < Cloudflare 100s 空闲断开阈值
+	defaultWriteTimeout      = 15 * time.Second
 	defaultOnlineTimeout     = 45 * time.Second
 	defaultOnlineUserTimeout = 90 * time.Second
 	defaultDBLastSeenMinStep = 60 * time.Second
@@ -94,6 +94,7 @@ type nodeState struct {
 	peakHour         int64
 	peakRx           uint64
 	peakTx           uint64
+	disconnectTimes  []time.Time // DIAGFIX-B1：过去 1 小时内非优雅断线时间点，用于频繁断线告警分级
 }
 
 type Option func(*Hub)
@@ -728,8 +729,8 @@ func (h *Hub) recordAudit(action, target string, detail any, ip string) {
 // reconcileUpgradeOnHello 在 Agent 握手阶段核对节点最新升级任务状态：
 // - 目标版本连上：pending/downloading/switching 推进至 connected；
 // - 非目标版本连上且处于 pending/downloading/switching：
-//   * 若 hello.ActiveUpgradeID 仍匹配当前任务：保持在途（慢下载短暂断线重连不得误判失败）；
-//   * 否则确认 Agent 未在执行该任务：立即收敛为 failed 释放互斥槽。
+//   - 若 hello.ActiveUpgradeID 仍匹配当前任务：保持在途（慢下载短暂断线重连不得误判失败）；
+//   - 否则确认 Agent 未在执行该任务：立即收敛为 failed 释放互斥槽。
 func (h *Hub) reconcileUpgradeOnHello(node store.Node, hello wire.Hello, nowTime time.Time) bool {
 	latest, err := h.store.GetLatestAgentUpgrade(h.baseCtx, node.ID)
 	if err != nil {

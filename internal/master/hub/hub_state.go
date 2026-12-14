@@ -116,6 +116,7 @@ func (h *Hub) Request(ctx context.Context, nodeID int64, typ wire.Type, payload 
 	case env := <-respCh:
 		return env, nil
 	case <-ctx.Done():
+		sess.markPendingExpired(reqID)
 		return wire.Envelope{}, ctx.Err()
 	case <-sess.ctx.Done():
 		return wire.Envelope{}, ErrNodeOffline

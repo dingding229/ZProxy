@@ -17,11 +17,11 @@ import (
 // ---------- session ----------
 
 type session struct {
-	hub          *Hub
-	nodeID       int64
-	nodeName     string
-	remoteIP     string
-	conn         *websocket.Conn
+	hub         *Hub
+	nodeID      int64
+	nodeName    string
+	remoteIP    string
+	conn        *websocket.Conn
 	ctx         context.Context
 	cancel      context.CancelFunc
 	sendCh      chan []byte
@@ -30,7 +30,8 @@ type session struct {
 	authGen     uint64
 	lastRecvAt  atomic.Int64 // 最近一次从 Agent 收到 WS 帧的 unix 纳秒，避免活跃心跳期间重复发 WS Ping
 
-	closeOnce sync.Once
+	closeOnce        sync.Once
+	disconnectLogged atomic.Bool // DIAGFIX-B1：同一会话的 read/write/ping 断线只计数一次
 
 	mu                sync.Mutex
 	lastHeartbeatAt   time.Time
@@ -43,7 +44,13 @@ type session struct {
 	lastFlushedTx     uint64
 	lastNetFlushAt    time.Time
 	pending           map[string]chan wire.Envelope
+	expiredPending    map[string]time.Time // DIAGFIX-A1：近期已超时/取消的 RPC 请求 ID，用于识别迟到响应（有界+TTL）
 }
+
+const (
+	expiredPendingTTL = 60 * time.Second
+	expiredPendingCap = 256
+)
 
 func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6 string, conn *websocket.Conn, now time.Time) *session {
 	ctx, cancel := context.WithCancel(h.baseCtx)
@@ -61,6 +68,7 @@ func newSession(h *Hub, nodeID int64, nodeName, remoteIP, reportedV4, reportedV6
 		lastReportedV4: reportedV4,
 		lastReportedV6: reportedV6,
 		pending:        make(map[string]chan wire.Envelope),
+		expiredPending: make(map[string]time.Time),
 	}
 	s.lastRecvAt.Store(now.UnixNano())
 	return s
@@ -118,6 +126,60 @@ func (s *session) unregisterPending(id string) {
 	s.mu.Lock()
 	delete(s.pending, id)
 	s.mu.Unlock()
+}
+
+// markPendingExpired 在 RPC 请求因 ctx 超时/取消结束时记录请求 ID，以便迟到响应到达时按 Debug 丢弃而非报 unknown。
+func (s *session) markPendingExpired(id string) {
+	if id == "" {
+		return
+	}
+	now := s.hub.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expiredPending == nil {
+		s.expiredPending = make(map[string]time.Time)
+	}
+	// 先清理已过期的条目
+	for k, ts := range s.expiredPending {
+		if now.Sub(ts) > expiredPendingTTL {
+			delete(s.expiredPending, k)
+		}
+	}
+	// 仍达上限时淘汰最旧的一条，保持有界
+	if len(s.expiredPending) >= expiredPendingCap {
+		var oldestKey string
+		var oldestTS time.Time
+		for k, ts := range s.expiredPending {
+			if oldestKey == "" || ts.Before(oldestTS) {
+				oldestKey = k
+				oldestTS = ts
+			}
+		}
+		if oldestKey != "" {
+			delete(s.expiredPending, oldestKey)
+		}
+	}
+	s.expiredPending[id] = now
+}
+
+// consumeExpiredPending 检查收到的数据帧是否对应近期已过期的 RPC 请求；命中则移除并返回迟到时长。
+func (s *session) consumeExpiredPending(env wire.Envelope) (time.Duration, bool) {
+	if env.ID == "" {
+		return 0, false
+	}
+	now := s.hub.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts, ok := s.expiredPending[env.ID]
+	if !ok {
+		return 0, false
+	}
+	delete(s.expiredPending, env.ID)
+	late := now.Sub(ts)
+	if late < 0 {
+		late = 0
+	}
+	return late, true
 }
 
 func (s *session) deliverPending(env wire.Envelope) bool {
@@ -193,7 +255,7 @@ func (s *session) writeLoop() {
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Warn("agent ws write failed", "node_id", s.nodeID, "err", err)
+					s.hub.logWSDisconnect(s, "write", err)
 				}
 				s.close(websocket.StatusGoingAway, "write failed")
 				return
@@ -211,7 +273,7 @@ func (s *session) writeLoop() {
 			cancel()
 			if err != nil {
 				if s.ctx.Err() == nil {
-					s.hub.log.Warn("agent ws ping failed", "node_id", s.nodeID, "err", err)
+					s.hub.logWSDisconnect(s, "ping", err)
 				}
 				s.close(websocket.StatusGoingAway, "ping timeout")
 				return
@@ -225,7 +287,7 @@ func (s *session) readLoop() {
 		typ, data, err := s.conn.Read(s.ctx)
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.hub.log.Warn("agent ws read ended", "node_id", s.nodeID, "err", err)
+				s.hub.logWSDisconnect(s, "read", err)
 			}
 			return
 		}
@@ -239,6 +301,15 @@ func (s *session) readLoop() {
 			continue
 		}
 		if s.deliverPending(env) {
+			continue
+		}
+		if late, ok := s.consumeExpiredPending(env); ok {
+			s.hub.log.Debug("late rpc response dropped",
+				"node_id", s.nodeID,
+				"type", env.Type,
+				"req_id", env.ID,
+				"late_ms", late.Milliseconds(),
+			)
 			continue
 		}
 		safego.Run(s.hub.log, "hub.handleMessage", func() {
