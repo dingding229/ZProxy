@@ -94,6 +94,7 @@ export const extSourceItemSchema = z.object({
   last_fetch_at: z.number().int().default(0),
   last_status: extSourceStatusSchema.default('never'),
   last_error: z.string().optional().default(''),
+  syncing: z.boolean().optional().default(false),
   node_count: z.number().int().default(0),
   skipped_count: z.number().int().default(0),
   created_at: z.number().int().optional().default(0),
@@ -201,6 +202,7 @@ export function useUpdatePortalExtSettings() {
       }),
     onSuccess: (updated) => {
       qc.setQueryData(extSourceKeys.portalSettings, updated)
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }
@@ -214,6 +216,15 @@ export function usePortalExtSources(enabled = true) {
         signal,
       }),
     enabled,
+    // C19: 有启用中的 URL 来源处于待拉取或同步中时自动短轮询，收敛后停止
+    refetchInterval: (query) => {
+      const list = query.state.data
+      if (!list) return false
+      const hasPending = list.some(
+        (s) => s.enabled && s.kind === 'url' && (s.last_status === 'never' || s.syncing),
+      )
+      return hasPending ? 2000 : false
+    },
   })
 }
 
@@ -240,6 +251,7 @@ export function useCreatePortalExtSource() {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }
@@ -257,6 +269,7 @@ export function useUpdatePortalExtSource() {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalDetail(vars.id) })
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalNodes(vars.id) })
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }
@@ -274,6 +287,7 @@ export function useDeletePortalExtSource() {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       qc.removeQueries({ queryKey: extSourceKeys.portalDetail(id) })
       qc.removeQueries({ queryKey: extSourceKeys.portalNodes(id) })
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }
@@ -289,6 +303,7 @@ export function useReorderPortalExtSources() {
       }),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }
@@ -297,7 +312,7 @@ export function useRefreshPortalExtSource() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: number) =>
-      request(`api/portal/ext-sources/${id}/refresh`, {
+      requestJSON(`api/portal/ext-sources/${id}/refresh`, extSourceItemSchema, {
         method: 'POST',
         body: {},
         portal: true,
@@ -305,6 +320,7 @@ export function useRefreshPortalExtSource() {
     onSuccess: (_, id) => {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalNodes(id) })
+      void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
     },
   })
 }

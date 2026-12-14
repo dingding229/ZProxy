@@ -74,6 +74,19 @@ function makeDefaultForm(minRefreshMin: number, defaultRefreshMin: number): Form
   }
 }
 
+function formatByteLimit(bytes: number): string {
+  const b = Math.max(1, bytes || 2 * 1024 * 1024)
+  if (b >= 1024 * 1024) {
+    const mib = b / (1024 * 1024)
+    return `${Number.isInteger(mib) ? mib : mib.toFixed(2)} MiB`
+  }
+  if (b >= 1024) {
+    const kib = b / 1024
+    return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`
+  }
+  return `${b} 字节`
+}
+
 function mapExtError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     if (err.status === 429) {
@@ -185,6 +198,12 @@ export function ExtSourceFormDialog({
     } else {
       if (!form.content.trim()) {
         setFormErr('请粘贴至少一条节点 URI 或配置片段')
+        return null
+      }
+      const byteLen = new TextEncoder().encode(form.content).length
+      const maxBytes = limits.max_bytes || 2 * 1024 * 1024
+      if (byteLen > maxBytes) {
+        setFormErr(`节点内容已达 ${formatByteLimit(byteLen)}，超过上限 ${formatByteLimit(maxBytes)}`)
         return null
       }
     }
@@ -354,7 +373,7 @@ export function ExtSourceFormDialog({
                 />
                 <p className="m-0 text-[11.5px] text-muted-foreground">
                   仅支持 http/https 公网地址，链接加密存储且管理员仅可见主机名。单次响应上限{' '}
-                  {Math.round((limits.max_bytes || 2 * 1024 * 1024) / (1024 * 1024))} MiB。
+                  {formatByteLimit(limits.max_bytes || 2 * 1024 * 1024)}。
                 </p>
               </div>
 
@@ -397,6 +416,9 @@ export function ExtSourceFormDialog({
                 placeholder={'粘贴多行代理 URI（ss:// vmess:// vless:// trojan:// hy2:// anytls:// socks5:// http://）、Base64 订阅内容、Clash YAML proxies 片段或 sing-box outbounds JSON'}
                 className="tabular-mono min-h-[132px] w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 text-[12.5px] text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-2 focus:ring-primary/20"
               />
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                单次内容上限 {formatByteLimit(limits.max_bytes || 2 * 1024 * 1024)}（UTF-8 字节计）。
+              </p>
             </div>
           )}
 

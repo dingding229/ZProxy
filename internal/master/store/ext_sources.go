@@ -26,6 +26,9 @@ const (
 	ExtMergePositionAfter  = "after"
 )
 
+// ErrExtSourcesLimitExceeded 表示用户已创建的外部来源数量达到上限。
+var ErrExtSourcesLimitExceeded = errors.New("store: user ext sources limit exceeded")
+
 // UserExtSource 表示用户门户中配置的单个外部代理来源（URL 或手动节点）。
 type UserExtSource struct {
 	ID                 int64
@@ -39,6 +42,7 @@ type UserExtSource struct {
 	Sort               int
 	OptionsJSON        string
 	RefreshIntervalMin int
+	ConfigGen          int64
 	LastFetchAt        int64
 	LastStatus         string // ok | error | never
 	LastError          string
@@ -48,16 +52,18 @@ type UserExtSource struct {
 	UpdatedAt          int64
 }
 
-// UserExtCache 表示单个外部代理来源的解析缓存（加密存储）。
+// UserExtCache 表示单个外部代理来源的解析缓存（原始解析结果 + 流水线处理后结果，均加密存储）。
 type UserExtCache struct {
 	SourceID      int64
 	FetchedAt     int64
+	RawJSONEnc    string
 	ParsedJSONEnc string
+	ConfigGen     int64
 	ETag          string
 }
 
 const extSourceColumns = `id, user_id, kind, name, url_enc, content_enc, ua_mode, enabled, sort,
-	options_json, refresh_interval_min, last_fetch_at, last_status, last_error,
+	options_json, refresh_interval_min, config_gen, last_fetch_at, last_status, last_error,
 	node_count, skipped_count, created_at, updated_at`
 
 func scanExtSource(scan func(...any) error) (UserExtSource, error) {
@@ -66,7 +72,7 @@ func scanExtSource(scan func(...any) error) (UserExtSource, error) {
 	err := scan(
 		&src.ID, &src.UserID, &src.Kind, &src.Name, &src.URLEnc, &src.ContentEnc,
 		&src.UAMode, &enabled, &src.Sort, &src.OptionsJSON, &src.RefreshIntervalMin,
-		&src.LastFetchAt, &src.LastStatus, &src.LastError,
+		&src.ConfigGen, &src.LastFetchAt, &src.LastStatus, &src.LastError,
 		&src.NodeCount, &src.SkippedCount, &src.CreatedAt, &src.UpdatedAt,
 	)
 	if err != nil {
@@ -81,6 +87,9 @@ func scanExtSource(scan func(...any) error) (UserExtSource, error) {
 	}
 	if src.LastStatus == "" {
 		src.LastStatus = ExtSourceStatusNever
+	}
+	if src.ConfigGen <= 0 {
+		src.ConfigGen = 1
 	}
 	return src, nil
 }
@@ -201,11 +210,26 @@ func (s *Store) GetExtSourceByID(ctx context.Context, id int64) (UserExtSource, 
 
 // CreateUserExtSource 创建新的用户外部来源，自动分配末尾 sort（max+10）。
 func (s *Store) CreateUserExtSource(ctx context.Context, src UserExtSource) (UserExtSource, error) {
+	return s.CreateUserExtSourceWithLimit(ctx, src, 0)
+}
+
+// CreateUserExtSourceWithLimit 在同一写事务内原子校验数量上限（maxSources > 0 时）并创建来源（CT06）。
+func (s *Store) CreateUserExtSourceWithLimit(ctx context.Context, src UserExtSource, maxSources int) (UserExtSource, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return UserExtSource{}, fmt.Errorf("store: begin create user ext source: %w", err)
 	}
 	defer tx.Rollback()
+
+	if maxSources > 0 {
+		var curCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ext_sources WHERE user_id = ?`, src.UserID).Scan(&curCount); err != nil {
+			return UserExtSource{}, fmt.Errorf("store: count user ext sources: %w", err)
+		}
+		if curCount >= maxSources {
+			return UserExtSource{}, ErrExtSourcesLimitExceeded
+		}
+	}
 
 	var maxSort int
 	if err := tx.QueryRowContext(ctx,
@@ -227,9 +251,9 @@ func (s *Store) CreateUserExtSource(ctx context.Context, src UserExtSource) (Use
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO user_ext_sources (
 			user_id, kind, name, url_enc, content_enc, ua_mode, enabled, sort,
-			options_json, refresh_interval_min, last_fetch_at, last_status, last_error,
+			options_json, refresh_interval_min, config_gen, last_fetch_at, last_status, last_error,
 			node_count, skipped_count, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
 		src.UserID, src.Kind, src.Name, src.URLEnc, src.ContentEnc, src.UAMode,
 		boolToInt(src.Enabled), maxSort+10, src.OptionsJSON, src.RefreshIntervalMin,
 		src.LastFetchAt, src.LastStatus, src.LastError, src.NodeCount, src.SkippedCount,
@@ -248,28 +272,51 @@ func (s *Store) CreateUserExtSource(ctx context.Context, src UserExtSource) (Use
 	return s.GetUserExtSource(ctx, src.UserID, id)
 }
 
-// UpdateUserExtSource 更新指定用户的外部来源配置（保留 last_* 统计字段）。
-func (s *Store) UpdateUserExtSource(ctx context.Context, src UserExtSource) (UserExtSource, error) {
+// UpdateUserExtSource 更新指定用户的外部来源配置；
+// bumpConfigGen=true 时递增 config_gen；clearUpstreamCache=true 时同步清空旧 ETag 与 raw_json_enc（C06/C08/C09）。
+func (s *Store) UpdateUserExtSource(ctx context.Context, src UserExtSource, bumpConfigGen, clearUpstreamCache bool) (UserExtSource, error) {
 	if src.UAMode == "" {
 		src.UAMode = ExtSourceUADefault
 	}
 	if src.OptionsJSON == "" {
 		src.OptionsJSON = "{}"
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return UserExtSource{}, fmt.Errorf("store: begin update user %d ext source %d: %w", src.UserID, src.ID, err)
+	}
+	defer tx.Rollback()
+
+	genInc := 0
+	if bumpConfigGen {
+		genInc = 1
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_ext_sources
 		   SET kind = ?, name = ?, url_enc = ?, content_enc = ?, ua_mode = ?,
-		       enabled = ?, options_json = ?, refresh_interval_min = ?, updated_at = ?
+		       enabled = ?, options_json = ?, refresh_interval_min = ?,
+		       config_gen = config_gen + ?, updated_at = ?
 		 WHERE id = ? AND user_id = ?`,
 		src.Kind, src.Name, src.URLEnc, src.ContentEnc, src.UAMode,
-		boolToInt(src.Enabled), src.OptionsJSON, src.RefreshIntervalMin, Now(),
-		src.ID, src.UserID,
+		boolToInt(src.Enabled), src.OptionsJSON, src.RefreshIntervalMin,
+		genInc, Now(), src.ID, src.UserID,
 	)
 	if err != nil {
 		return UserExtSource{}, fmt.Errorf("store: update user %d ext source %d: %w", src.UserID, src.ID, err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return UserExtSource{}, ErrNotFound
+	}
+	if clearUpstreamCache {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE user_ext_cache SET etag = '', raw_json_enc = '', config_gen = 0 WHERE source_id = ?`,
+			src.ID,
+		); err != nil {
+			return UserExtSource{}, fmt.Errorf("store: clear upstream cache for ext source %d: %w", src.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return UserExtSource{}, fmt.Errorf("store: commit update user %d ext source %d: %w", src.UserID, src.ID, err)
 	}
 	return s.GetUserExtSource(ctx, src.UserID, src.ID)
 }
@@ -351,7 +398,7 @@ func (s *Store) ReorderUserExtSources(ctx context.Context, userID int64, ids []i
 	return tx.Commit()
 }
 
-// SaveExtSourceFetchSuccess 在单事务内写入解析缓存并更新来源状态为 ok。
+// SaveExtSourceFetchSuccess 在单事务内写入解析缓存并更新来源状态为 ok（供迁移/单测兼容调用）。
 func (s *Store) SaveExtSourceFetchSuccess(ctx context.Context, sourceID int64, fetchedAt int64, parsedJSONEnc, etag string, nodeCount, skippedCount int) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -360,8 +407,8 @@ func (s *Store) SaveExtSourceFetchSuccess(ctx context.Context, sourceID int64, f
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO user_ext_cache (source_id, fetched_at, parsed_json_enc, etag)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO user_ext_cache (source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag)
+		VALUES (?, ?, '', ?, 1, ?)
 		ON CONFLICT(source_id) DO UPDATE SET
 			fetched_at = excluded.fetched_at,
 			parsed_json_enc = excluded.parsed_json_enc,
@@ -382,46 +429,155 @@ func (s *Store) SaveExtSourceFetchSuccess(ctx context.Context, sourceID int64, f
 	return tx.Commit()
 }
 
-// SaveExtSourceNotModified 在 304 Not Modified 时刷新 fetched_at 与状态，保留既有缓存。
-func (s *Store) SaveExtSourceNotModified(ctx context.Context, sourceID int64, fetchedAt int64) error {
+// SaveExtSourceFetchSuccessIfMatch 按 (dbInstID, userID, sourceID, expectedGen) 四重条件原子提交拉取与解析结果（CS02/C06/C08）。
+// 若数据库已恢复或来源已被编辑/删除导致代次不匹配，返回 (false, nil) 并丢弃过期结果。
+func (s *Store) SaveExtSourceFetchSuccessIfMatch(
+	ctx context.Context,
+	dbInstID string,
+	userID, sourceID, expectedGen, fetchedAt int64,
+	rawJSONEnc, parsedJSONEnc, etag string,
+	nodeCount, skippedCount int,
+) (bool, error) {
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: begin save ext source %d 304: %w", sourceID, err)
+		return false, fmt.Errorf("store: begin save ext source %d success: %w", sourceID, err)
 	}
 	defer tx.Rollback()
 
-	_, _ = tx.ExecContext(ctx, `UPDATE user_ext_cache SET fetched_at = ? WHERE source_id = ?`, fetchedAt, sourceID)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE user_ext_sources
-		   SET last_fetch_at = ?, last_status = ?, last_error = '', updated_at = ?
-		 WHERE id = ?`,
-		fetchedAt, ExtSourceStatusOK, Now(), sourceID,
-	); err != nil {
-		return fmt.Errorf("store: update ext source %d 304 status: %w", sourceID, err)
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
 	}
-	return tx.Commit()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE user_ext_sources
+		   SET last_fetch_at = ?, last_status = ?, last_error = '',
+		       node_count = ?, skipped_count = ?, updated_at = ?
+		 WHERE id = ? AND user_id = ? AND config_gen = ?`,
+		fetchedAt, ExtSourceStatusOK, nodeCount, skippedCount, Now(),
+		sourceID, userID, expectedGen,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: conditional update ext source %d ok: %w", sourceID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO user_ext_cache (source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(source_id) DO UPDATE SET
+			fetched_at = excluded.fetched_at,
+			raw_json_enc = excluded.raw_json_enc,
+			parsed_json_enc = excluded.parsed_json_enc,
+			config_gen = excluded.config_gen,
+			etag = excluded.etag`,
+		sourceID, fetchedAt, rawJSONEnc, parsedJSONEnc, expectedGen, etag,
+	); err != nil {
+		return false, fmt.Errorf("store: upsert user_ext_cache %d: %w", sourceID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: commit save ext source %d success: %w", sourceID, err)
+	}
+	return true, nil
 }
 
-// SaveExtSourceFetchError 记录拉取失败信息，不覆盖已有缓存。
-func (s *Store) SaveExtSourceFetchError(ctx context.Context, sourceID int64, fetchedAt int64, errMsg string) error {
-	if _, err := s.DB.ExecContext(ctx, `
+// SaveExtSourceReprocessedIfMatch 在 304 或仅修改处理选项时，保留既有 raw_json_enc 与 etag，仅原子更新处理后缓存与 config_gen（C06）。
+func (s *Store) SaveExtSourceReprocessedIfMatch(
+	ctx context.Context,
+	dbInstID string,
+	userID, sourceID, expectedGen, fetchedAt int64,
+	parsedJSONEnc string,
+	nodeCount, skippedCount int,
+) (bool, error) {
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: begin reprocess ext source %d: %w", sourceID, err)
+	}
+	defer tx.Rollback()
+
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE user_ext_sources
+		   SET last_fetch_at = ?, last_status = ?, last_error = '',
+		       node_count = ?, skipped_count = ?, updated_at = ?
+		 WHERE id = ? AND user_id = ? AND config_gen = ?`,
+		fetchedAt, ExtSourceStatusOK, nodeCount, skippedCount, Now(),
+		sourceID, userID, expectedGen,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: conditional update ext source %d reprocessed: %w", sourceID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE user_ext_cache
+		   SET fetched_at = ?, parsed_json_enc = ?, config_gen = ?
+		 WHERE source_id = ?`,
+		fetchedAt, parsedJSONEnc, expectedGen, sourceID,
+	); err != nil {
+		return false, fmt.Errorf("store: update reprocessed cache %d: %w", sourceID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: commit reprocess ext source %d: %w", sourceID, err)
+	}
+	return true, nil
+}
+
+// SaveExtSourceFetchErrorIfMatch 按 (dbInstID, userID, sourceID, expectedGen) 条件记录拉取/解析失败，绝不覆盖已有缓存（CS02/C07/C08）。
+func (s *Store) SaveExtSourceFetchErrorIfMatch(
+	ctx context.Context,
+	dbInstID string,
+	userID, sourceID, expectedGen, fetchedAt int64,
+	errMsg string,
+) (bool, error) {
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: begin save ext source %d error: %w", sourceID, err)
+	}
+	defer tx.Rollback()
+
+	if dbInstID != "" && s.CurrentDBInstanceID() != dbInstID {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE user_ext_sources
 		   SET last_fetch_at = ?, last_status = ?, last_error = ?, updated_at = ?
-		 WHERE id = ?`,
-		fetchedAt, ExtSourceStatusError, errMsg, Now(), sourceID,
-	); err != nil {
-		return fmt.Errorf("store: update ext source %d status error: %w", sourceID, err)
+		 WHERE id = ? AND user_id = ? AND config_gen = ?`,
+		fetchedAt, ExtSourceStatusError, errMsg, Now(),
+		sourceID, userID, expectedGen,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: conditional update ext source %d error: %w", sourceID, err)
 	}
-	return nil
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: commit save ext source %d error: %w", sourceID, err)
+	}
+	return true, nil
 }
 
 // GetUserExtCache 读取指定来源的加密缓存。
 func (s *Store) GetUserExtCache(ctx context.Context, sourceID int64) (UserExtCache, error) {
 	var c UserExtCache
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT source_id, fetched_at, parsed_json_enc, etag FROM user_ext_cache WHERE source_id = ?`,
+		`SELECT source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag FROM user_ext_cache WHERE source_id = ?`,
 		sourceID,
-	).Scan(&c.SourceID, &c.FetchedAt, &c.ParsedJSONEnc, &c.ETag)
+	).Scan(&c.SourceID, &c.FetchedAt, &c.RawJSONEnc, &c.ParsedJSONEnc, &c.ConfigGen, &c.ETag)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserExtCache{}, ErrNotFound
 	}
@@ -439,7 +595,7 @@ func (s *Store) ListUserExtCachesBySourceIDs(ctx context.Context, sourceIDs []in
 		return out, nil
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT source_id, fetched_at, parsed_json_enc, etag FROM user_ext_cache WHERE source_id IN (`+sqlPlaceholders(len(uniq))+`)`,
+		`SELECT source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag FROM user_ext_cache WHERE source_id IN (`+sqlPlaceholders(len(uniq))+`)`,
 		int64Args(uniq)...,
 	)
 	if err != nil {
@@ -448,7 +604,7 @@ func (s *Store) ListUserExtCachesBySourceIDs(ctx context.Context, sourceIDs []in
 	defer rows.Close()
 	for rows.Next() {
 		var c UserExtCache
-		if err := rows.Scan(&c.SourceID, &c.FetchedAt, &c.ParsedJSONEnc, &c.ETag); err != nil {
+		if err := rows.Scan(&c.SourceID, &c.FetchedAt, &c.RawJSONEnc, &c.ParsedJSONEnc, &c.ConfigGen, &c.ETag); err != nil {
 			return nil, fmt.Errorf("store: scan user_ext_cache: %w", err)
 		}
 		out[c.SourceID] = c
@@ -456,7 +612,7 @@ func (s *Store) ListUserExtCachesBySourceIDs(ctx context.Context, sourceIDs []in
 	return out, rows.Err()
 }
 
-// ListDueURLSources 列出所有需要定时刷新的 URL 类型来源（启用中、用户启用、已到刷新周期）。
+// ListDueURLSources 列出所有需要定时刷新的 URL 类型来源（启用中、用户启用、已到刷新周期或缓存代次落后）。
 func (s *Store) ListDueURLSources(ctx context.Context, now int64, minIntervalMin int, globalEnabled bool) ([]UserExtSource, error) {
 	if minIntervalMin < 1 {
 		minIntervalMin = 30
@@ -464,6 +620,7 @@ func (s *Store) ListDueURLSources(ctx context.Context, now int64, minIntervalMin
 	q := `SELECT ` + prefixedExtSourceColumns("s") + `
 		FROM user_ext_sources s
 		JOIN users u ON u.id = s.user_id
+		LEFT JOIN user_ext_cache c ON c.source_id = s.id
 		WHERE s.kind = 'url'
 		  AND s.enabled = 1
 		  AND u.enabled = 1
@@ -473,6 +630,7 @@ func (s *Store) ListDueURLSources(ctx context.Context, now int64, minIntervalMin
 		  )
 		  AND (
 		      s.last_fetch_at = 0
+		      OR COALESCE(c.config_gen, 0) != s.config_gen
 		      OR (? - s.last_fetch_at) >= MAX(s.refresh_interval_min, ?) * 60
 		  )
 		ORDER BY s.last_fetch_at ASC, s.id ASC
@@ -497,6 +655,6 @@ func prefixedExtSourceColumns(alias string) string {
 	return alias + `.id, ` + alias + `.user_id, ` + alias + `.kind, ` + alias + `.name, ` +
 		alias + `.url_enc, ` + alias + `.content_enc, ` + alias + `.ua_mode, ` + alias + `.enabled, ` +
 		alias + `.sort, ` + alias + `.options_json, ` + alias + `.refresh_interval_min, ` +
-		alias + `.last_fetch_at, ` + alias + `.last_status, ` + alias + `.last_error, ` +
+		alias + `.config_gen, ` + alias + `.last_fetch_at, ` + alias + `.last_status, ` + alias + `.last_error, ` +
 		alias + `.node_count, ` + alias + `.skipped_count, ` + alias + `.created_at, ` + alias + `.updated_at`
 }

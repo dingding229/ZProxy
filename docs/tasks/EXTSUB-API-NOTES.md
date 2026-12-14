@@ -58,7 +58,11 @@
     }
   }
   ```
-- 其余所有 `/api/portal/ext-*` 接口（含 `PUT /api/portal/ext-settings` 及全部 `/api/portal/ext-sources*`）在 `!feature_enabled || !allowed` 时一律返回 HTTP `403`，`error.code = "feature_disabled"`。
+- 权限判定统一语义（CS05）：全局开关 `portal.ext_sources_enabled` 作为默认权限——用户覆写 `allow` 在全局关闭时依然生效（`allowed = true`），用户覆写 `deny` 在全局开启时禁止使用（`allowed = false`），`inherit` 跟随全局开关。
+- 其余所有 `/api/portal/ext-*` 接口（含 `PUT /api/portal/ext-settings` 及全部 `/api/portal/ext-sources*`）在 `!allowed` 时一律返回 HTTP `403`，`error.code = "feature_disabled"`。
+- 请求体上限（C10）：`POST /api/portal/ext-sources`、`PUT /api/portal/ext-sources/{id}`、`POST /api/portal/ext-sources/preview` 使用独立上限 `clamp(portal_ext_sources_max_bytes * 1.5, 1 MiB, 16 MiB)`，确保在管理端配置的 `max_bytes` 以内的手动节点内容可完整提交。
+- 管理端订阅预览（C24）：`GET /api/users/{id}/subscription?preview=1` 仅包含 ZProxy 自身节点，不合并用户个人外部节点（外部节点仅在用户本人 `/sub/{token}` 订阅中输出）。
+- 来源摘要新增 `syncing: boolean` 字段（表示该来源当前是否有后台拉取在排队或执行中，供门户前端短轮询直到收敛）。
 - `ua_mode` 取值：`"default"`（`ZProxy-ExtSub/1.0`）或 `"clash"`（`clash.meta`），默认 `"default"`。
 - `GET /api/portal/ext-sources` 返回来源数组 `[]`。
 - `POST /api/portal/ext-sources` 返回 HTTP `201` 与创建后的来源对象（同 `GET /api/portal/ext-sources/{id}`，含 `url`/`content`），若 `kind=url` 创建后立即异步拉取，若 `kind=manual` 同步解析并写入缓存。

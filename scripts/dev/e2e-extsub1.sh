@@ -49,13 +49,14 @@ remote "rm -rf $DEVDATA/master $DEVDATA/cookies.txt $DEVDATA/extsub1 && mkdir -p
 if ! remote "test -f web/dist/index.html"; then
   "$(dirname "$0")/web.sh" run build >/dev/null
 fi
-"$(dirname "$0")/build.sh" e2e-extsub1 >/dev/null
+MASTER_BUILD_TAGS=zproxy_e2e "$(dirname "$0")/build.sh" e2e-extsub1 >/dev/null
 "$(dirname "$0")/up.sh" "$DEV_MASTER"
 wait_health "$BASE_URL" || fail "master did not become healthy"
 
-# 启动容器内假订阅服务（在 DEV_NET 上，纯构造 fixture）
+# 启动容器内假订阅服务（在 DEV_NET 上，纯构造 fixture；支持 ETag/304 与维护页切换）
 remote "docker run -d --name $MOCK_NAME --network $DEV_NET $NODE_IMAGE node -e '
 const http = require(\"node:http\");
+let mode = \"ok\";
 const body = [
   \"proxies:\",
   \"  - name: Mock-VLESS\",
@@ -77,6 +78,22 @@ const body = [
   \"    port: 443\",
 ].join(\"\\n\") + \"\\n\";
 http.createServer((req, res) => {
+  if (req.url.startsWith(\"/__mode\")) {
+    mode = req.url.includes(\"maint\") ? \"maint\" : \"ok\";
+    res.writeHead(200);
+    res.end(mode);
+    return;
+  }
+  if (mode === \"maint\") {
+    res.writeHead(200, { \"Content-Type\": \"text/html; charset=utf-8\" });
+    res.end(\"<!DOCTYPE html><html><body>503 Maintenance</body></html>\");
+    return;
+  }
+  if (req.headers[\"if-none-match\"] === \"\\\"extsub-v1\\\"\") {
+    res.writeHead(304, { \"ETag\": \"\\\"extsub-v1\\\"\" });
+    res.end();
+    return;
+  }
   res.writeHead(200, { \"Content-Type\": \"text/yaml; charset=utf-8\", \"ETag\": \"\\\"extsub-v1\\\"\" });
   res.end(body);
 }).listen(8080, \"0.0.0.0\");
@@ -204,6 +221,67 @@ raw = base64.b64decode(sys.stdin.read().strip()).decode()
 assert "198.51.100.80:443" in raw, f"uri missing Mock-VLESS:\n{raw}"
 assert "198.51.100.81" not in raw, f"uri should filter out Snell:\n{raw}"
 ' || fail "uri merged output check failed"
+
+# C24: 管理端预览不合并外部节点
+ADMIN_PREV="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$ALICE_ID/subscription?preview=1&target=clash'")"
+printf '%s' "$ADMIN_PREV" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "[外部] Mock-VLESS" not in txt and "外部节点" not in txt, f"C24 admin preview leaked external nodes:\n{txt}"
+' || fail "C24 admin preview exclusion check failed"
+
+# C06: 修改前缀后立即基于原始缓存生效，且上游返回 304 后仍保持新前缀
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
+  -d '{\"options\":{\"prefix\":\"[新前缀] \"}}' $BASE_URL/api/portal/ext-sources/$SRC_ID >/dev/null"
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X POST -H 'Content-Type: application/json' \
+  -d '{}' $BASE_URL/api/portal/ext-sources/$SRC_ID/refresh >/dev/null"
+SUB_304="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_304" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "[新前缀] Mock-VLESS" in txt, f"C06 prefix after 304 not applied:\n{txt}"
+' || fail "C06 304 prefix check failed"
+
+# C07: 上游返回 200 HTML 维护页时保留旧缓存并记录 last_error（用第二个来源避免触发 5 分钟手动刷新限频）
+SRC2_JSON="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X POST -H 'Content-Type: application/json' \
+  -d '{\"kind\":\"url\",\"name\":\"维护页测试\",\"url\":\"http://${MOCK_IP}:8080/sub2\",\"enabled\":true,\"options\":{\"prefix\":\"[保底] \"}}' \
+  $BASE_URL/api/portal/ext-sources")"
+SRC2_ID="$(printf '%s' "$SRC2_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+for i in $(seq 1 20); do
+  CUR2="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/ext-sources/$SRC2_ID")"
+  if printf '%s' "$CUR2" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("last_status")=="ok" and d.get("node_count")==2 else 1)'; then
+    break
+  fi
+  sleep 0.5
+done
+remote "docker exec $MOCK_NAME node -e 'fetch(\"http://127.0.0.1:8080/__mode?mode=maint\")'" >/dev/null
+MAINT_REF="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X POST -H 'Content-Type: application/json' \
+  -d '{}' $BASE_URL/api/portal/ext-sources/$SRC2_ID/refresh")"
+printf '%s' "$MAINT_REF" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("last_status") == "error" and d.get("last_error"), f"C07 expected error status, got {d}"
+assert d.get("node_count") == 2, f"C07 expected old node_count=2 preserved, got {d}"
+' || fail "C07 maintenance page cache preservation failed"
+SUB_MAINT="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_MAINT" | python3 -c '
+import sys
+txt = sys.stdin.read()
+assert "[保底] Mock-VLESS" in txt, f"C07 old cached nodes lost after maintenance page:\n{txt}"
+' || fail "C07 subscription lost cached nodes"
+remote "docker exec $MOCK_NAME node -e 'fetch(\"http://127.0.0.1:8080/__mode?mode=ok\")'" >/dev/null
+
+# CS05: 全局关闭 + 单用户 allow 覆写仍可用；inherit 用户被拒绝
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"portal_ext_sources_enabled\":false}' $BASE_URL/api/settings >/dev/null"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"ext_sources_allowed\":\"allow\"}' $BASE_URL/api/users/$ALICE_ID >/dev/null"
+ALICE_ALLOW="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/ext-settings")"
+printf '%s' "$ALICE_ALLOW" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["feature_enabled"] is False and d["allowed"] is True, d' || fail "CS05 alice allow override failed"
+BOB_DENY_CODE="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/extsub1/bob.cookies $BASE_URL/api/portal/ext-sources")"
+[ "$BOB_DENY_CODE" = "403" ] || fail "CS05 expected 403 for bob inherit when global off, got $BOB_DENY_CODE"
+SUB_OVERRIDE="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_OVERRIDE" | python3 -c 'import sys; assert "[新前缀] Mock-VLESS" in sys.stdin.read()' || fail "CS05 allow override missing in subscription"
 
 echo "[7/7] Disabling merge switch and verifying external nodes are no longer output..."
 remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \

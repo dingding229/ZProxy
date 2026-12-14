@@ -323,7 +323,8 @@ func (s *Server) preReadBoundedBody(w http.ResponseWriter, r *http.Request) bool
 	if r.Body == nil || r.Body == http.NoBody {
 		return true
 	}
-	if r.ContentLength > defaultMaxBodyBytes {
+	limit := s.requestBodyLimit(r)
+	if r.ContentLength > limit {
 		w.Header().Set("Connection", "close")
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
 		return false
@@ -334,7 +335,7 @@ func (s *Server) preReadBoundedBody(w http.ResponseWriter, r *http.Request) bool
 	}
 	rc := http.NewResponseController(w)
 	deadlineSet := rc.SetReadDeadline(time.Now().Add(timeout)) == nil
-	raw, err := io.ReadAll(io.LimitReader(r.Body, defaultMaxBodyBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	_ = r.Body.Close()
 	if deadlineSet {
 		_ = rc.SetReadDeadline(time.Time{})
@@ -348,7 +349,7 @@ func (s *Server) preReadBoundedBody(w http.ResponseWriter, r *http.Request) bool
 		writeError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
 		return false
 	}
-	if int64(len(raw)) > defaultMaxBodyBytes {
+	if int64(len(raw)) > limit {
 		w.Header().Set("Connection", "close")
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
 		return false

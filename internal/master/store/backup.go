@@ -319,9 +319,8 @@ func ValidateSQLiteFile(ctx context.Context, path string) error {
 	if version.Int64 > maxVer {
 		return fmt.Errorf("%w (backup=%d, supported=%d)", ErrBackupVersionTooHigh, version.Int64, maxVer)
 	}
-	if version.Int64 < maxVer {
-		return fmt.Errorf("%w: schema version is older than current application (backup=%d, required=%d)", ErrInvalidBackup, version.Int64, maxVer)
-	}
+	// C16：允许低于当前版本的旧备份（如 v1.0.6 版本 5）通过基础安全校验，
+	// 随后由 PrepareCandidateDB 在独立候选库上执行迁移与 VerifyRestoredSchema 校验后再切换。
 
 	// 3. admins 表至少包含一个管理员
 	var adminCount int

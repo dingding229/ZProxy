@@ -4,13 +4,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"zproxy/internal/master/extsub"
 )
 
 const (
 	// defaultMaxBodyBytes 是普通写接口的默认请求体上限（1 MiB）。
 	defaultMaxBodyBytes int64 = 1 << 20
+	// extSourceMaxBodyCapBytes 是外部来源写接口请求体上限的硬顶（16 MiB，C10）。
+	extSourceMaxBodyCapBytes int64 = 16 << 20
 
 	// maxTrafficBytes 是套餐额度、追加流量、节点额度与校准偏移的单次/累计上限（1 EiB）。
 	// 1<<60 远小于 math.MaxInt64 (8 EiB - 1)，可避免 quota_bytes + extra_bytes 发生 int64 溢出。
@@ -58,13 +63,14 @@ func (s *Server) withBodyLimit(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.ContentLength > defaultMaxBodyBytes {
+		limit := s.requestBodyLimit(r)
+		if r.ContentLength > limit {
 			w.Header().Set("Connection", "close")
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body too large")
 			return
 		}
 		tracker := &maxBytesBodyTracker{
-			rc: http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes),
+			rc: http.MaxBytesReader(w, r.Body, limit),
 		}
 		r.Body = tracker
 		mw := &maxBytesResponseWriter{
@@ -73,6 +79,40 @@ func (s *Server) withBodyLimit(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(mw, r)
 	})
+}
+
+// requestBodyLimit 返回当前请求的请求体字节上限。
+// C10: 门户外部来源的创建/更新/预览接口使用 clamp(adminMaxBytes*1.5, 1MiB, 16MiB) 以容纳 JSON 转义与元数据开销。
+func (s *Server) requestBodyLimit(r *http.Request) int64 {
+	if isPortalExtSourceBodyRoute(r.Method, r.URL.Path) {
+		extMax := int64(extsub.DefaultLimits().MaxBytes)
+		if s.extSub != nil {
+			_, lim := s.extSub.LoadSettings(r.Context())
+			if lim.MaxBytes > 0 {
+				extMax = int64(lim.MaxBytes)
+			}
+		}
+		limit := extMax + extMax/2
+		if limit < defaultMaxBodyBytes {
+			limit = defaultMaxBodyBytes
+		}
+		if limit > extSourceMaxBodyCapBytes {
+			limit = extSourceMaxBodyCapBytes
+		}
+		return limit
+	}
+	return defaultMaxBodyBytes
+}
+
+func isPortalExtSourceBodyRoute(method, path string) bool {
+	if method == http.MethodPost && (path == "/api/portal/ext-sources" || path == "/api/portal/ext-sources/preview") {
+		return true
+	}
+	if method == http.MethodPut && strings.HasPrefix(path, "/api/portal/ext-sources/") {
+		rest := strings.TrimPrefix(path, "/api/portal/ext-sources/")
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
 }
 
 type maxBytesBodyTracker struct {

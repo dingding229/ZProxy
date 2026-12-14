@@ -401,7 +401,8 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 				target = parsed
 			}
 		}
-		nodes, err := s.buildUserNodesWithExternal(ctx, user)
+		// C24: 管理端预览不合并用户个人外部节点，仅输出 ZProxy 自身节点
+		nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
 		if err != nil {
 			s.serverError(w, r, "handleGetUserSubscription", err)
 			return

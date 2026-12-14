@@ -10,6 +10,15 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 
+const MIN_EXT_MAX_BYTES = 64 * 1024
+const MAX_EXT_MAX_BYTES = 10 * 1024 * 1024
+
+function formatMiBInput(bytes: number): string {
+  const mib = bytes / (1024 * 1024)
+  if (Number.isInteger(mib)) return String(mib)
+  return String(Number(mib.toFixed(4)))
+}
+
 export function ExtSubSettingsCard() {
   const settingsQ = useSettings()
   const updateMut = useUpdateSettings()
@@ -17,7 +26,9 @@ export function ExtSubSettingsCard() {
   const [enabled, setEnabled] = useState(false)
   const [maxSources, setMaxSources] = useState(10)
   const [maxNodes, setMaxNodes] = useState(500)
-  const [maxMiB, setMaxMiB] = useState(2)
+  const [origMaxBytes, setOrigMaxBytes] = useState(2 * 1024 * 1024)
+  const [maxMiBText, setMaxMiBText] = useState('2')
+  const [maxBytesDirty, setMaxBytesDirty] = useState(false)
   const [fetchTimeoutSec, setFetchTimeoutSec] = useState(15)
   const [minRefreshMin, setMinRefreshMin] = useState(30)
   const [defaultRefreshMin, setDefaultRefreshMin] = useState(360)
@@ -25,10 +36,13 @@ export function ExtSubSettingsCard() {
   useEffect(() => {
     const d = settingsQ.data
     if (!d) return
+    const bytes = d.portal_ext_sources_max_bytes ?? 2 * 1024 * 1024
     setEnabled(Boolean(d.portal_ext_sources_enabled))
     setMaxSources(d.portal_ext_sources_max_sources ?? 10)
     setMaxNodes(d.portal_ext_sources_max_nodes ?? 500)
-    setMaxMiB(Math.max(1, Math.round((d.portal_ext_sources_max_bytes ?? 2 * 1024 * 1024) / (1024 * 1024))))
+    setOrigMaxBytes(bytes)
+    setMaxMiBText(formatMiBInput(bytes))
+    setMaxBytesDirty(false)
     setFetchTimeoutSec(d.portal_ext_sources_fetch_timeout_sec ?? 15)
     setMinRefreshMin(d.portal_ext_sources_min_refresh_min ?? 30)
     setDefaultRefreshMin(d.portal_ext_sources_default_refresh_min ?? 360)
@@ -41,12 +55,25 @@ export function ExtSubSettingsCard() {
       safeMinRefresh,
       Math.min(10080, Math.floor(defaultRefreshMin) || 360),
     )
+    // C22: 未改动单来源上限时原样保留后端精确字节值；改动时支持小数 MiB（64 KiB ~ 10 MiB）
+    let nextMaxBytes = origMaxBytes
+    if (maxBytesDirty) {
+      const parsedMiB = Number(maxMiBText)
+      if (!Number.isFinite(parsedMiB) || parsedMiB <= 0) {
+        toast.error('单来源响应上限须为大于 0 的数字（支持小数，范围 0.0625 ~ 10 MiB）')
+        return
+      }
+      nextMaxBytes = Math.max(
+        MIN_EXT_MAX_BYTES,
+        Math.min(MAX_EXT_MAX_BYTES, Math.round(parsedMiB * 1024 * 1024)),
+      )
+    }
     try {
       await updateMut.mutateAsync({
         portal_ext_sources_enabled: enabled,
         portal_ext_sources_max_sources: Math.max(1, Math.min(100, Math.floor(maxSources) || 10)),
         portal_ext_sources_max_nodes: Math.max(10, Math.min(5000, Math.floor(maxNodes) || 500)),
-        portal_ext_sources_max_bytes: Math.max(1, Math.min(10, Math.floor(maxMiB) || 2)) * 1024 * 1024,
+        portal_ext_sources_max_bytes: nextMaxBytes,
         portal_ext_sources_fetch_timeout_sec: Math.max(3, Math.min(60, Math.floor(fetchTimeoutSec) || 15)),
         portal_ext_sources_min_refresh_min: safeMinRefresh,
         portal_ext_sources_default_refresh_min: safeDefaultRefresh,
@@ -128,10 +155,14 @@ export function ExtSubSettingsCard() {
               <Input
                 id="ext-max-mib"
                 type="number"
-                min={1}
+                step="any"
+                min={0.0625}
                 max={10}
-                value={maxMiB}
-                onChange={(e) => setMaxMiB(Number(e.target.value))}
+                value={maxMiBText}
+                onChange={(e) => {
+                  setMaxMiBText(e.target.value)
+                  setMaxBytesDirty(true)
+                }}
               />
             </div>
 

@@ -165,9 +165,9 @@ func TestMigrationUpgradeFrom106ToExtSub00009(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("query max version: %v", err)
 	}
-	if maxVer != 9 {
+	if maxVer != 10 {
 		_ = st.Close()
-		t.Fatalf("expected MAX(version_id)=9, got %d", maxVer)
+		t.Fatalf("expected MAX(version_id)=10, got %d", maxVer)
 	}
 
 	u, err := st.GetUserBySubToken(ctx, "tok-legacy")
@@ -211,4 +211,93 @@ func TestMigrationUpgradeFrom106ToExtSub00009(t *testing.T) {
 		t.Fatalf("second Open failed: %v", err)
 	}
 	_ = st2.Close()
+}
+
+// TestRestoreBackupFromV106 验证 C16：v1.0.6（迁移版本 5）备份可在当前版本（v10）恢复，
+// 候选库先在隔离连接完成迁移与结构校验；高于当前版本的备份仍被拒绝。
+func TestRestoreBackupFromV106(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	backupPath := filepath.Join(tmp, "v106_backup.db")
+
+	sub, err := fs.Sub(migrations.SQLite, "sqlite")
+	if err != nil {
+		t.Fatalf("fs.Sub sqlite: %v", err)
+	}
+	rawDB, err := sql.Open("sqlite", backupPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open v106 backup: %v", err)
+	}
+	prov, err := goose.NewProvider(goose.DialectSQLite3, rawDB, sub, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("goose provider: %v", err)
+	}
+	if _, err := prov.UpTo(ctx, 5); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("goose up to v5: %v", err)
+	}
+	now := Now()
+	if _, err := rawDB.ExecContext(ctx,
+		`INSERT INTO admins (username, password_hash, created_at, updated_at) VALUES ('admin106', 'hash106', ?, ?)`,
+		now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 admin: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx,
+		`INSERT INTO users (name, enabled, sub_token, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, created_at, updated_at)
+		 VALUES ('u106', 1, 'tok106', 'uuid106', 'ss', 'at', 'su', 'sp', 'psk', ?, ?)`,
+		now, now,
+	); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v106 user: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close v106 backup: %v", err)
+	}
+
+	// 1. ValidateSQLiteFile 应放行 v5（1 <= version <= maxVer）
+	if err := ValidateSQLiteFile(ctx, backupPath); err != nil {
+		t.Fatalf("ValidateSQLiteFile rejected v1.0.6 backup: %v", err)
+	}
+
+	// 2. PrepareCandidateDB 应在隔离候选库上完成迁移到最新并校验通过
+	if err := PrepareCandidateDB(ctx, backupPath); err != nil {
+		t.Fatalf("PrepareCandidateDB failed for v1.0.6 backup: %v", err)
+	}
+	candDB, err := sql.Open("sqlite", backupPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open migrated candidate db: %v", err)
+	}
+	var maxVer int64
+	if err := candDB.QueryRowContext(ctx, `SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&maxVer); err != nil {
+		_ = candDB.Close()
+		t.Fatalf("query migrated candidate version: %v", err)
+	}
+	if maxVer < 10 {
+		_ = candDB.Close()
+		t.Fatalf("expected candidate DB migrated to >= 10, got %d", maxVer)
+	}
+	var userName string
+	if err := candDB.QueryRowContext(ctx, `SELECT name FROM users WHERE sub_token = 'tok106'`).Scan(&userName); err != nil || userName != "u106" {
+		_ = candDB.Close()
+		t.Fatalf("expected legacy user u106 preserved, got %q err=%v", userName, err)
+	}
+	_ = candDB.Close()
+
+	// 3. 高于当前最高版本的备份必须拒绝
+	futurePath := filepath.Join(tmp, "future_backup.db")
+	stFuture, err := Open(ctx, futurePath)
+	if err != nil {
+		t.Fatalf("open future db: %v", err)
+	}
+	if _, err := stFuture.DB.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, maxVer+5); err != nil {
+		_ = stFuture.Close()
+		t.Fatalf("insert future version: %v", err)
+	}
+	_ = stFuture.Close()
+	if err := ValidateSQLiteFile(ctx, futurePath); err == nil {
+		t.Fatalf("expected ValidateSQLiteFile to reject future schema version %d", maxVer+5)
+	}
 }

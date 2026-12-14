@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/logx"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
@@ -27,6 +28,9 @@ const (
 	schedulerTick       = 1 * time.Minute
 )
 
+// BgJobStarter 将后台刷新任务接入主控数据库恢复屏障（CS02）。
+type BgJobStarter func(name string) (ctx context.Context, done func(), ok bool)
+
 // Service 管理用户外部代理来源的加密、拉取、解析缓存、并发限流与后台定时刷新。
 type Service struct {
 	store   *store.Store
@@ -38,14 +42,22 @@ type Service struct {
 	encKey []byte
 	keyErr error
 
-	// 并发控制：全局最多 4 个 worker；同一用户串行
-	sem       chan struct{}
-	userMuMap sync.Map // userID(int64) -> *sync.Mutex
+	barrierMu    sync.RWMutex
+	bgJobStarter BgJobStarter
+
+	testAllowCIDR string
+
+	// 并发控制（C15/CS03）：先获取可取消的按用户串行锁，再获取全局 4-worker 槽位
+	sem        chan struct{}
+	userSemMap sync.Map // userID(int64) -> chan struct{} (cap 1)
 
 	// 限流：手动刷新每来源每 5 分钟最多 1 次；预览每用户每分钟最多 6 次
-	rateMu         sync.Mutex
-	lastManualRef  map[int64]time.Time
-	previewHits    map[int64][]time.Time
+	rateMu        sync.Mutex
+	lastManualRef map[int64]time.Time
+	previewHits   map[int64][]time.Time
+
+	syncingMu sync.Mutex
+	syncing   map[int64]int
 
 	nowFn  func() time.Time
 	stopCh chan struct{}
@@ -66,11 +78,63 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger) *Service {
 		sem:           make(chan struct{}, maxWorkers),
 		lastManualRef: make(map[int64]time.Time),
 		previewHits:   make(map[int64][]time.Time),
+		syncing:       make(map[int64]int),
 		nowFn:         time.Now,
 		stopCh:        make(chan struct{}),
 	}
 	s.reloadKeyLocked()
 	return s
+}
+
+// SetBgJobStarter 注入数据库恢复屏障的任务启动器（通常为 server.bgJobs.TryStart，CS02）。
+func (s *Service) SetBgJobStarter(fn BgJobStarter) {
+	s.barrierMu.Lock()
+	s.bgJobStarter = fn
+	s.barrierMu.Unlock()
+}
+
+// SetTestAllowCIDR 仅供 Go 单元测试（testing.Testing()==true）允许访问本地 httptest 上游；生产构建中会被忽略（CS04）。
+func (s *Service) SetTestAllowCIDR(cidr string) {
+	s.barrierMu.Lock()
+	s.testAllowCIDR = cidr
+	s.barrierMu.Unlock()
+}
+
+func (s *Service) getTestAllowCIDR() string {
+	s.barrierMu.RLock()
+	defer s.barrierMu.RUnlock()
+	return s.testAllowCIDR
+}
+
+func (s *Service) acquireBgJob(parent context.Context, name string) (context.Context, func(), bool) {
+	s.barrierMu.RLock()
+	fn := s.bgJobStarter
+	s.barrierMu.RUnlock()
+	if fn == nil {
+		if parent == nil {
+			parent = context.Background()
+		}
+		return parent, func() {}, true
+	}
+	jobCtx, done, ok := fn(name)
+	if !ok {
+		return nil, func() {}, false
+	}
+	if parent == nil {
+		return jobCtx, done, true
+	}
+	ctx, cancel := context.WithCancel(jobCtx)
+	go func() {
+		select {
+		case <-parent.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		done()
+	}, true
 }
 
 func (s *Service) reloadKeyLocked() {
@@ -104,6 +168,10 @@ func (s *Service) ResetOnRestore() {
 	clear(s.lastManualRef)
 	clear(s.previewHits)
 	s.rateMu.Unlock()
+
+	s.syncingMu.Lock()
+	clear(s.syncing)
+	s.syncingMu.Unlock()
 }
 
 func (s *Service) getEncKey() ([]byte, error) {
@@ -149,9 +217,28 @@ func (s *Service) DecryptString(enc string) (string, error) {
 	return string(b), nil
 }
 
-func (s *Service) userLock(userID int64) *sync.Mutex {
-	v, _ := s.userMuMap.LoadOrStore(userID, &sync.Mutex{})
-	return v.(*sync.Mutex)
+func (s *Service) acquireUserLock(ctx context.Context, userID int64) (func(), error) {
+	v, _ := s.userSemMap.LoadOrStore(userID, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.stopCh:
+		return nil, context.Canceled
+	}
+}
+
+func (s *Service) acquireWorkerSlot(ctx context.Context) (func(), error) {
+	select {
+	case s.sem <- struct{}{}:
+		return func() { <-s.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.stopCh:
+		return nil, context.Canceled
+	}
 }
 
 // LoadSettings 读取全局开关与限额配置（带默认值兜底）。
@@ -180,17 +267,10 @@ func (s *Service) LoadSettings(ctx context.Context) (bool, Limits) {
 	return enabled, lim
 }
 
-// IsAllowedForUser 综合全局开关与用户覆盖策略，返回 (globalEnabled, effectiveAllowed)。
+// IsAllowedForUser 综合全局默认权限与用户覆盖策略，返回 (globalDefaultEnabled, effectiveAllowed)（CS05）。
 func (s *Service) IsAllowedForUser(ctx context.Context, user store.User) (bool, bool) {
 	globalEnabled, _ := s.LoadSettings(ctx)
-	switch user.ExtSourcesAllowed {
-	case store.ExtSourcesAllowedAllow:
-		return globalEnabled, true
-	case store.ExtSourcesAllowedDeny:
-		return globalEnabled, false
-	default:
-		return globalEnabled, globalEnabled
-	}
+	return globalEnabled, EffectiveAllowed(globalEnabled, user.ExtSourcesAllowed)
 }
 
 // CheckManualRefreshRate 检查并记录单个来源的手动刷新限频（每 5 分钟最多 1 次）。
@@ -202,7 +282,6 @@ func (s *Service) CheckManualRefreshRate(sourceID int64) bool {
 		return false
 	}
 	s.lastManualRef[sourceID] = now
-	// 惰性清理过期记录
 	if len(s.lastManualRef) > 4096 {
 		for k, v := range s.lastManualRef {
 			if now.Sub(v) >= manualRefreshWindow {
@@ -280,12 +359,18 @@ func (s *Service) Stop() {
 	s.wg.Wait()
 }
 
-func (s *Service) runScheduledTick(ctx context.Context) {
+func (s *Service) runScheduledTick(parentCtx context.Context) {
 	done := watchdog.Begin(WatchdogJobName)
 	defer func() { done(nil) }()
 
-	globalEnabled, lim := s.LoadSettings(ctx)
-	due, err := s.store.ListDueURLSources(ctx, store.Now(), lim.MinRefreshMin, globalEnabled)
+	jobCtx, jobDone, ok := s.acquireBgJob(parentCtx, WatchdogJobName)
+	if !ok {
+		return
+	}
+	defer jobDone()
+
+	globalEnabled, lim := s.LoadSettings(jobCtx)
+	due, err := s.store.ListDueURLSources(jobCtx, store.Now(), lim.MinRefreshMin, globalEnabled)
 	if err != nil {
 		s.log.Warn("extsub: list due url sources failed", "err", err)
 		return
@@ -293,107 +378,213 @@ func (s *Service) runScheduledTick(ctx context.Context) {
 	if len(due) == 0 {
 		return
 	}
-	var wg sync.WaitGroup
+
+	// CS03：固定长度 4-worker 有界队列，不再按来源数量无限派生 goroutine
+	jobs := make(chan store.UserExtSource, len(due))
 	for _, src := range due {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.stopCh:
-			return
-		default:
-		}
+		jobs <- src
+	}
+	close(jobs)
+
+	workerCount := maxWorkers
+	if len(due) < workerCount {
+		workerCount = len(due)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
-		srcCopy := src
-		go safego.Run(s.log, "extsub.scheduled_refresh", func() {
+		go safego.Run(s.log, "extsub.scheduled_worker", func() {
 			defer wg.Done()
-			if err := s.RefreshSource(ctx, srcCopy); err != nil {
-				s.log.Debug("extsub: scheduled refresh failed", "source_id", srcCopy.ID, "user_id", srcCopy.UserID, "err", err)
+			for src := range jobs {
+				if jobCtx.Err() != nil {
+					return
+				}
+				if err := s.refreshSourceLocked(jobCtx, src.UserID, src.ID, true); err != nil {
+					s.log.Debug("extsub: scheduled refresh failed", "source_id", src.ID, "user_id", src.UserID, "err", err)
+				}
 			}
 		})
 	}
 	wg.Wait()
 }
 
-// EnqueueRefresh 异步触发单个来源的刷新（用于 POST 创建 URL 来源后立即后台拉取）。
+func (s *Service) markSyncing(sourceID int64) func() {
+	s.syncingMu.Lock()
+	s.syncing[sourceID]++
+	s.syncingMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.syncingMu.Lock()
+			if s.syncing[sourceID] <= 1 {
+				delete(s.syncing, sourceID)
+			} else {
+				s.syncing[sourceID]--
+			}
+			s.syncingMu.Unlock()
+		})
+	}
+}
+
+// IsSourceSyncing 报告该来源当前是否有刷新正在排队或执行中（供门户前端短轮询，C19）。
+func (s *Service) IsSourceSyncing(sourceID int64) bool {
+	if s == nil {
+		return false
+	}
+	s.syncingMu.Lock()
+	defer s.syncingMu.Unlock()
+	return s.syncing[sourceID] > 0
+}
+
+// EnqueueRefresh 异步触发单个来源的刷新（接入数据库恢复屏障，超时按实际配置动态计算，CS02/C15）。
 func (s *Service) EnqueueRefresh(src store.UserExtSource) {
+	jobCtx, jobDone, ok := s.acquireBgJob(context.Background(), "extsub_async_refresh")
+	if !ok {
+		return
+	}
+	doneSyncing := s.markSyncing(src.ID)
 	s.wg.Add(1)
 	go safego.Run(s.log, "extsub.async_refresh", func() {
 		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer doneSyncing()
+		defer jobDone()
+		_, lim := s.LoadSettings(jobCtx)
+		timeout := time.Duration(lim.FetchTimeoutSec)*time.Second + 15*time.Second
+		ctx, cancel := context.WithTimeout(jobCtx, timeout)
 		defer cancel()
-		_ = s.RefreshSource(ctx, src)
+		_ = s.refreshSourceLocked(ctx, src.UserID, src.ID, true)
 	})
 }
 
-// RefreshSource 执行单次外部来源拉取（URL）或重解析（manual），受全局 4-worker 并发池与单用户串行锁约束。
+// RefreshSource 执行单次外部来源刷新（供手动刷新与测试调用）。
 func (s *Service) RefreshSource(ctx context.Context, src store.UserExtSource) error {
-	// 1. 先获取全局并发槽位
-	select {
-	case s.sem <- struct{}{}:
-		defer func() { <-s.sem }()
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.stopCh:
-		return context.Canceled
+	jobCtx, jobDone, ok := s.acquireBgJob(ctx, "extsub_manual_refresh")
+	if !ok {
+		return errors.New("数据库恢复中，暂不可刷新外部订阅")
+	}
+	defer jobDone()
+	doneSyncing := s.markSyncing(src.ID)
+	defer doneSyncing()
+	return s.refreshSourceLocked(jobCtx, src.UserID, src.ID, false)
+}
+
+func (s *Service) refreshSourceLocked(ctx context.Context, userID, sourceID int64, requireEnabled bool) error {
+	// C15：先获取可取消的单用户串行锁，再获取全局 4-worker 槽位
+	releaseUser, err := s.acquireUserLock(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer releaseUser()
+
+	releaseWorker, err := s.acquireWorkerSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseWorker()
+
+	dbInstID := s.store.CurrentDBInstanceID()
+
+	// CS02/C08/CT05：开始执行前重新读取最新来源与用户权限状态
+	src, err := s.store.GetUserExtSource(ctx, userID, sourceID)
+	if err != nil {
+		return err
+	}
+	if requireEnabled && !src.Enabled {
+		return nil
+	}
+	user, err := s.store.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	globalEnabled, lim := s.LoadSettings(ctx)
+	if !user.Enabled || !EffectiveAllowed(globalEnabled, user.ExtSourcesAllowed) {
+		return ErrFeatureDisabled
 	}
 
-	// 2. 同一用户串行
-	ulock := s.userLock(src.UserID)
-	ulock.Lock()
-	defer ulock.Unlock()
-
-	_, lim := s.LoadSettings(ctx)
+	expectedGen := src.ConfigGen
 	opts := ParseOptionsJSON(src.OptionsJSON)
 	now := store.Now()
 
 	if src.Kind == store.ExtSourceKindManual {
-		plain, err := s.DecryptString(src.ContentEnc)
-		if err != nil {
-			_ = s.store.SaveExtSourceFetchError(ctx, src.ID, now, "解密节点内容失败")
-			return err
+		plain, derr := s.DecryptString(src.ContentEnc)
+		if derr != nil {
+			_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, "解密节点内容失败")
+			return derr
 		}
-		return s.parseAndSaveCache(ctx, src.ID, now, []byte(plain), "", opts)
+		return s.parseAndSaveCacheIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, []byte(plain), "", opts)
 	}
 
 	rawURL, err := s.DecryptString(src.URLEnc)
 	if err != nil {
-		_ = s.store.SaveExtSourceFetchError(ctx, src.ID, now, "解密订阅链接失败")
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, "解密订阅链接失败")
 		return err
 	}
 
-	var etag string
-	if cache, cerr := s.store.GetUserExtCache(ctx, src.ID); cerr == nil {
-		etag = cache.ETag
+	var cache store.UserExtCache
+	hasCache := false
+	if c, cerr := s.store.GetUserExtCache(ctx, sourceID); cerr == nil {
+		cache = c
+		hasCache = true
 	}
 
 	res, err := s.fetcher.Fetch(ctx, rawURL, FetchOptions{
-		MaxBytes:  int64(lim.MaxBytes),
-		Timeout:   time.Duration(lim.FetchTimeoutSec) * time.Second,
-		UAMode:    src.UAMode,
-		ETag:      etag,
-		SelfHosts: s.selfHosts(ctx),
+		MaxBytes:      int64(lim.MaxBytes),
+		Timeout:       time.Duration(lim.FetchTimeoutSec) * time.Second,
+		UAMode:        src.UAMode,
+		ETag:          cache.ETag,
+		SelfHosts:     s.selfHosts(ctx),
+		TestAllowCIDR: s.getTestAllowCIDR(),
 	})
 	if err != nil {
-		_ = s.store.SaveExtSourceFetchError(ctx, src.ID, now, err.Error())
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, logx.SanitizeError("", err.Error(), 256))
 		return err
 	}
+
+	// C06：HTTP 304 时，使用当前配置对原始缓存重新执行处理流水线；若缺少原始缓存则去掉 ETag 重新拉取一次
 	if res.NotModified {
-		return s.store.SaveExtSourceNotModified(ctx, src.ID, now)
+		if hasCache && cache.RawJSONEnc != "" {
+			return s.reprocessRawEncIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, cache.RawJSONEnc, opts)
+		}
+		res, err = s.fetcher.Fetch(ctx, rawURL, FetchOptions{
+			MaxBytes:      int64(lim.MaxBytes),
+			Timeout:       time.Duration(lim.FetchTimeoutSec) * time.Second,
+			UAMode:        src.UAMode,
+			ETag:          "",
+			SelfHosts:     s.selfHosts(ctx),
+			TestAllowCIDR: s.getTestAllowCIDR(),
+		})
+		if err != nil {
+			_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, logx.SanitizeError("", err.Error(), 256))
+			return err
+		}
 	}
-	return s.parseAndSaveCache(ctx, src.ID, now, res.Body, res.ETag, opts)
+
+	return s.parseAndSaveCacheIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, now, res.Body, res.ETag, opts)
 }
 
-func (s *Service) parseAndSaveCache(ctx context.Context, sourceID, fetchedAt int64, body []byte, etag string, opts Options) error {
-	raw := ParseContent(body)
-	processed, err := ApplyPipeline(raw.Nodes, opts)
+func (s *Service) reprocessRawEncIfMatch(
+	ctx context.Context,
+	dbInstID string,
+	userID, sourceID, expectedGen, fetchedAt int64,
+	rawJSONEnc string,
+	opts Options,
+) error {
+	plain, err := s.DecryptString(rawJSONEnc)
 	if err != nil {
-		_ = s.store.SaveExtSourceFetchError(ctx, sourceID, fetchedAt, err.Error())
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "解密原始节点缓存失败")
 		return err
 	}
-	bundle := ParsedBundle{
-		Nodes:   processed,
-		Skipped: raw.Skipped,
+	var rawBundle ParsedBundle
+	if err := json.Unmarshal([]byte(plain), &rawBundle); err != nil {
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "解析原始节点缓存失败")
+		return err
 	}
+	processed, err := ApplyPipeline(rawBundle.Nodes, opts)
+	if err != nil {
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, err.Error())
+		return err
+	}
+	bundle := ParsedBundle{Nodes: processed, Skipped: rawBundle.Skipped}
 	if bundle.Nodes == nil {
 		bundle.Nodes = []subscription.Node{}
 	}
@@ -401,35 +592,142 @@ func (s *Service) parseAndSaveCache(ctx context.Context, sourceID, fetchedAt int
 		bundle.Skipped = []SkippedNode{}
 	}
 	bJSON, err := json.Marshal(bundle)
-	if err != nil {
-		_ = s.store.SaveExtSourceFetchError(ctx, sourceID, fetchedAt, "序列化节点缓存失败")
-		return err
+	if err != nil || len(bJSON) > MaxCacheJSONBytes {
+		errMsg := "处理后节点缓存体积超过上限"
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
+		return errors.New(errMsg)
 	}
 	enc, err := s.EncryptString(string(bJSON))
 	if err != nil {
-		_ = s.store.SaveExtSourceFetchError(ctx, sourceID, fetchedAt, "加密节点缓存失败")
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密节点缓存失败")
 		return err
 	}
-	return s.store.SaveExtSourceFetchSuccess(ctx, sourceID, fetchedAt, enc, etag, len(bundle.Nodes), len(bundle.Skipped))
+	_, err = s.store.SaveExtSourceReprocessedIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, enc, len(bundle.Nodes), len(bundle.Skipped))
+	return err
 }
 
-// ParseManualSourceSync 同步解析并写入手动来源缓存（创建或更新 manual 来源时直接生效）。
-func (s *Service) ParseManualSourceSync(ctx context.Context, sourceID int64, plainContent string, opts Options) error {
-	return s.parseAndSaveCache(ctx, sourceID, store.Now(), []byte(plainContent), "", opts)
-}
-
-// ReapplyOptionsToCache 当来源仅修改了 options（未改 URL）时，对已有缓存重新应用处理流水线。
-func (s *Service) ReapplyOptionsToCache(ctx context.Context, src store.UserExtSource, opts Options) error {
-	if src.Kind == store.ExtSourceKindManual {
-		plain, err := s.DecryptString(src.ContentEnc)
-		if err != nil {
-			return err
+func (s *Service) parseAndSaveCacheIfMatch(
+	ctx context.Context,
+	dbInstID string,
+	userID, sourceID, expectedGen, fetchedAt int64,
+	body []byte,
+	etag string,
+	opts Options,
+) error {
+	parsed := ParseContentDetailed(body)
+	// C07：格式无法识别或内容错误时保留旧缓存，写入脱敏后的 last_error，绝不覆盖有效缓存
+	if parsed.Status == ParseUnrecognized || parsed.Status == ParseMalformed {
+		errMsg := parsed.Error
+		if errMsg == "" {
+			errMsg = "订阅内容格式无法识别或解析失败"
 		}
-		return s.parseAndSaveCache(ctx, src.ID, store.Now(), []byte(plain), "", opts)
+		errMsg = logx.SanitizeError("", errMsg, 256)
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
+		return errors.New(errMsg)
 	}
-	// URL 类型重新异步拉取以保证基于原始节点重新应用正则/重命名
-	s.EnqueueRefresh(src)
-	return nil
+
+	rawBundle := parsed.Bundle
+	if rawBundle.Nodes == nil {
+		rawBundle.Nodes = []subscription.Node{}
+	}
+	if rawBundle.Skipped == nil {
+		rawBundle.Skipped = []SkippedNode{}
+	}
+
+	rawJSON, err := json.Marshal(rawBundle)
+	if err != nil || len(rawJSON) > MaxCacheJSONBytes {
+		errMsg := "解析后的原始节点缓存体积超过上限"
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
+		return errors.New(errMsg)
+	}
+	rawEnc, err := s.EncryptString(string(rawJSON))
+	if err != nil {
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密原始节点缓存失败")
+		return err
+	}
+
+	processed, err := ApplyPipeline(rawBundle.Nodes, opts)
+	if err != nil {
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, err.Error())
+		return err
+	}
+	procBundle := ParsedBundle{
+		Nodes:   processed,
+		Skipped: rawBundle.Skipped,
+	}
+	if procBundle.Nodes == nil {
+		procBundle.Nodes = []subscription.Node{}
+	}
+	procJSON, err := json.Marshal(procBundle)
+	if err != nil || len(procJSON) > MaxCacheJSONBytes {
+		errMsg := "处理后的节点缓存体积超过上限"
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, errMsg)
+		return errors.New(errMsg)
+	}
+	procEnc, err := s.EncryptString(string(procJSON))
+	if err != nil {
+		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "加密节点缓存失败")
+		return err
+	}
+
+	_, err = s.store.SaveExtSourceFetchSuccessIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, rawEnc, procEnc, etag, len(procBundle.Nodes), len(procBundle.Skipped))
+	return err
+}
+
+// ParseManualSourceSync 同步解析并写入手动来源缓存（与 URL 刷新共用同一按用户串行锁、全局执行槽与 config_gen 条件提交，CS02/CS03/C08）。
+func (s *Service) ParseManualSourceSync(ctx context.Context, src store.UserExtSource, plainContent string, opts Options) error {
+	releaseUser, err := s.acquireUserLock(ctx, src.UserID)
+	if err != nil {
+		return err
+	}
+	defer releaseUser()
+
+	releaseWorker, err := s.acquireWorkerSlot(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseWorker()
+
+	dbInstID := s.store.CurrentDBInstanceID()
+	return s.parseAndSaveCacheIfMatch(ctx, dbInstID, src.UserID, src.ID, src.ConfigGen, store.Now(), []byte(plainContent), "", opts)
+}
+
+// ReprocessSourceFromRawCache 在仅修改处理选项（或停用重启用时配置代次落后）且已有原始缓存时，
+// 直接基于 raw_json_enc 重新执行流水线并条件提交，无需重新发起网络拉取（C06/C09）。
+// 返回 reprocessed=true 表示已同步完成重处理；false 表示无可用原始缓存，调用方应触发异步拉取。
+func (s *Service) ReprocessSourceFromRawCache(ctx context.Context, src store.UserExtSource) (bool, error) {
+	releaseUser, err := s.acquireUserLock(ctx, src.UserID)
+	if err != nil {
+		return false, err
+	}
+	defer releaseUser()
+
+	releaseWorker, err := s.acquireWorkerSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer releaseWorker()
+
+	dbInstID := s.store.CurrentDBInstanceID()
+	cur, err := s.store.GetUserExtSource(ctx, src.UserID, src.ID)
+	if err != nil {
+		return false, err
+	}
+	cache, err := s.store.GetUserExtCache(ctx, src.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if cache.RawJSONEnc == "" {
+		return false, nil
+	}
+	opts := ParseOptionsJSON(cur.OptionsJSON)
+	if err := s.reprocessRawEncIfMatch(ctx, dbInstID, cur.UserID, cur.ID, cur.ConfigGen, store.Now(), cache.RawJSONEnc, opts); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // LoadSourceBundle 读取并解密单个来源的缓存节点包。
@@ -458,11 +756,17 @@ func (s *Service) LoadSourceBundle(ctx context.Context, sourceID int64) (ParsedB
 	return b, nil
 }
 
-// PreviewDraft 不落库直接预览拉取（URL）或解析（manual）并执行流水线后的节点列表。
+// PreviewDraft 不落库直接预览拉取（URL）或解析（manual）并执行流水线后的节点列表（纳入全局 4-worker 并发预算，CS03/C07）。
 func (s *Service) PreviewDraft(ctx context.Context, kind, rawURL, content, uaMode string, opts Options) ([]PreviewNodeDTO, error) {
 	if err := ValidateOptions(opts); err != nil {
 		return nil, err
 	}
+	releaseWorker, err := s.acquireWorkerSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseWorker()
+
 	_, lim := s.LoadSettings(ctx)
 	var body []byte
 	switch kind {
@@ -473,10 +777,11 @@ func (s *Service) PreviewDraft(ctx context.Context, kind, rawURL, content, uaMod
 		body = []byte(content)
 	case store.ExtSourceKindURL:
 		res, err := s.fetcher.Fetch(ctx, rawURL, FetchOptions{
-			MaxBytes:  int64(lim.MaxBytes),
-			Timeout:   time.Duration(lim.FetchTimeoutSec) * time.Second,
-			UAMode:    uaMode,
-			SelfHosts: s.selfHosts(ctx),
+			MaxBytes:      int64(lim.MaxBytes),
+			Timeout:       time.Duration(lim.FetchTimeoutSec) * time.Second,
+			UAMode:        uaMode,
+			SelfHosts:     s.selfHosts(ctx),
+			TestAllowCIDR: s.getTestAllowCIDR(),
 		})
 		if err != nil {
 			return nil, err
@@ -486,19 +791,22 @@ func (s *Service) PreviewDraft(ctx context.Context, kind, rawURL, content, uaMod
 		return nil, fmt.Errorf("%w: kind 须为 url 或 manual", ErrInvalidInput)
 	}
 
-	raw := ParseContent(body)
-	processed, err := ApplyPipeline(raw.Nodes, opts)
+	parsed := ParseContentDetailed(body)
+	if parsed.Status == ParseUnrecognized || parsed.Status == ParseMalformed {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, parsed.Error)
+	}
+	processed, err := ApplyPipeline(parsed.Bundle.Nodes, opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(processed) > lim.MaxNodes {
 		processed = processed[:lim.MaxNodes]
 	}
-	return BuildPreviewDTOs(ParsedBundle{Nodes: processed, Skipped: raw.Skipped}), nil
+	return BuildPreviewDTOs(ParsedBundle{Nodes: processed, Skipped: parsed.Bundle.Skipped}), nil
 }
 
 // LoadMergedExternalNodesForUser 仅从本地缓存读取用户已启用的外部来源节点，绝不触发任何网络拉取。
-// 仅当用户开启 ext_merge_enabled 且具备有效权限时返回节点，否则返回 nil。
+// 仅当用户开启 ext_merge_enabled 且 EffectiveAllowed 为 true 时返回节点，否则返回 nil。
 func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store.User) ([]subscription.Node, string, int) {
 	if s == nil || s.store == nil || !user.ExtMergeEnabled {
 		return nil, "", 0

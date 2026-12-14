@@ -319,26 +319,31 @@ export function UserSubscriptionCard({
               <MaskedSecret label="订阅令牌（sub_token）" value={user.sub_token} />
             </div>
           ) : activeTab === 'preview' ? (
-            <UserSubPreviewTab
-              targets={targets}
-              previewTarget={previewTarget}
-              onPreviewTargetChange={setPreviewTarget}
-              previewFilter={previewFilter}
-              onPreviewFilterChange={setPreviewFilter}
-              showRawContent={showRawContent}
-              onToggleRawContent={() => setShowRawContent((v) => !v)}
-              isLoading={previewQ.isLoading}
-              isError={previewQ.isError}
-              error={previewQ.error}
-              onRetry={() => void previewQ.refetch()}
-              fallback={previewQ.data?.fallback}
-              targetName={previewQ.data?.target}
-              rawContent={previewQ.data?.content}
-              previewNodes={previewNodes}
-              visiblePreviewNodes={visiblePreviewNodes}
-              includedCount={includedCount}
-              filteredCount={filteredCount}
-            />
+            <div className="flex flex-col gap-3">
+              <div className="rounded-[8px] border border-border bg-muted/30 px-3 py-2 text-[12px] text-muted-foreground">
+                管理端订阅预览仅包含 ZProxy 自身节点；外部节点仅在用户本人订阅中输出。
+              </div>
+              <UserSubPreviewTab
+                targets={targets}
+                previewTarget={previewTarget}
+                onPreviewTargetChange={setPreviewTarget}
+                previewFilter={previewFilter}
+                onPreviewFilterChange={setPreviewFilter}
+                showRawContent={showRawContent}
+                onToggleRawContent={() => setShowRawContent((v) => !v)}
+                isLoading={previewQ.isLoading}
+                isError={previewQ.isError}
+                error={previewQ.error}
+                onRetry={() => void previewQ.refetch()}
+                fallback={previewQ.data?.fallback}
+                targetName={previewQ.data?.target}
+                rawContent={previewQ.data?.content}
+                previewNodes={previewNodes}
+                visiblePreviewNodes={visiblePreviewNodes}
+                includedCount={includedCount}
+                filteredCount={filteredCount}
+              />
+            </div>
           ) : activeTab === 'sources' ? (
             <UserSubSourcesTab
               subIPWindow={subIPWindow}
