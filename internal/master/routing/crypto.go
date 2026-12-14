@@ -295,11 +295,20 @@ func MaskOutboundSettings(typ string, stored string) json.RawMessage {
 			"reserved":           s.Reserved,
 			"mtu":                s.MTU,
 			"keepalive_sec":      s.KeepAliveSec,
-			"domain_strategy":    s.DomainStrategy,
+			"domain_strategy":    NormalizeDomainStrategyCompat(s.DomainStrategy),
 			"has_secret_key":     hasKey,
 			"has_pre_shared_key": hasPSK,
 		}
 		b, _ := json.Marshal(m)
+		return b
+
+	case wire.OutboundTypeDirect:
+		var s wire.DirectOutboundSettings
+		if err := json.Unmarshal([]byte(stored), &s); err != nil {
+			return json.RawMessage("{}")
+		}
+		s.DomainStrategy = NormalizeDomainStrategyCompat(s.DomainStrategy)
+		b, _ := json.Marshal(s)
 		return b
 
 	default:

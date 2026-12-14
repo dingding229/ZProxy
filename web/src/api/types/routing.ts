@@ -16,7 +16,9 @@ export interface OutboundSettings {
   username?: string
   password?: string
   has_password?: boolean
+  udp?: boolean
   tls?: boolean
+  server_name?: string
   // wireguard / warp
   mode?: string // 'warp_auto'
   secret_key?: string
@@ -31,6 +33,11 @@ export interface OutboundSettings {
   keepalive_sec?: number
 }
 
+export interface OutboundEgressDelivery {
+  status: 'applied' | 'degraded' | 'stripped'
+  detail?: string
+}
+
 export interface OutboundItem {
   id: number
   tag: string
@@ -41,6 +48,7 @@ export interface OutboundItem {
   via_user_id?: number | null
   settings: OutboundSettings
   needs_reentry: boolean
+  egress_delivery?: OutboundEgressDelivery
   created_at: number
   updated_at: number
 }

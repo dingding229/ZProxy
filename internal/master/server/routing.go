@@ -49,21 +49,31 @@ func (s *Server) registerRoutingRoutes(mux *http.ServeMux) {
 
 // ---------- 出站 DTO 与校验 ----------
 
+type outboundEgressDeliveryDTO struct {
+	Status string `json:"status"` // "applied" | "degraded" | "stripped"
+	Detail string `json:"detail,omitempty"`
+}
+
 type outboundDTO struct {
-	ID              int64           `json:"id"`
-	Tag             string          `json:"tag"`
-	Name            string          `json:"name"`
-	Type            string          `json:"type"`
-	NodeID          *int64          `json:"node_id"`
-	TargetInboundID *int64          `json:"target_inbound_id,omitempty"`
-	ViaUserID       *int64          `json:"via_user_id,omitempty"`
-	Settings        json.RawMessage `json:"settings"`
-	NeedsReentry    bool            `json:"needs_reentry"`
-	CreatedAt       int64           `json:"created_at"`
-	UpdatedAt       int64           `json:"updated_at"`
+	ID              int64                      `json:"id"`
+	Tag             string                     `json:"tag"`
+	Name            string                     `json:"name"`
+	Type            string                     `json:"type"`
+	NodeID          *int64                     `json:"node_id"`
+	TargetInboundID *int64                     `json:"target_inbound_id,omitempty"`
+	ViaUserID       *int64                     `json:"via_user_id,omitempty"`
+	Settings        json.RawMessage            `json:"settings"`
+	NeedsReentry    bool                       `json:"needs_reentry"`
+	EgressDelivery  *outboundEgressDeliveryDTO `json:"egress_delivery,omitempty"`
+	CreatedAt       int64                      `json:"created_at"`
+	UpdatedAt       int64                      `json:"updated_at"`
 }
 
 func toOutboundDTO(o store.Outbound) outboundDTO {
+	return toOutboundDTOWithNode(o, nil)
+}
+
+func toOutboundDTOWithNode(o store.Outbound, node *store.Node) outboundDTO {
 	return outboundDTO{
 		ID:              o.ID,
 		Tag:             o.Tag(),
@@ -74,8 +84,77 @@ func toOutboundDTO(o store.Outbound) outboundDTO {
 		ViaUserID:       o.ViaUserID,
 		Settings:        routing.MaskOutboundSettings(o.Type, o.SettingsJSON),
 		NeedsReentry:    o.NeedsReentry,
+		EgressDelivery:  computeOutboundEgressDelivery(o, node),
 		CreatedAt:       o.CreatedAt,
 		UpdatedAt:       o.UpdatedAt,
+	}
+}
+
+// computeOutboundEgressDelivery 计算出站源地址在目标节点上的实际下发状态（B02）。
+func computeOutboundEgressDelivery(o store.Outbound, node *store.Node) *outboundEgressDeliveryDTO {
+	if o.NodeID == nil || *o.NodeID <= 0 || node == nil {
+		return nil
+	}
+	var hasV4, hasV6 bool
+	switch o.Type {
+	case wire.OutboundTypeDirect:
+		var cfg wire.DirectOutboundSettings
+		if err := json.Unmarshal([]byte(o.SettingsJSON), &cfg); err != nil {
+			return nil
+		}
+		if s := strings.TrimSpace(cfg.SendThrough); s != "" {
+			if a, err := netip.ParseAddr(s); err == nil && a.IsValid() {
+				if a.Unmap().Is4() {
+					hasV4 = true
+				} else {
+					hasV6 = true
+				}
+			}
+		}
+		if strings.TrimSpace(cfg.SendThroughV4) != "" {
+			hasV4 = true
+		}
+		if strings.TrimSpace(cfg.SendThroughV6) != "" {
+			hasV6 = true
+		}
+	case wire.OutboundTypeSocks5:
+		var cfg wire.Socks5OutboundSettings
+		if err := json.Unmarshal([]byte(o.SettingsJSON), &cfg); err != nil {
+			return nil
+		}
+		hasV4 = strings.TrimSpace(cfg.SendThroughV4) != ""
+		hasV6 = strings.TrimSpace(cfg.SendThroughV6) != ""
+	case wire.OutboundTypeHTTP:
+		var cfg wire.HTTPOutboundSettings
+		if err := json.Unmarshal([]byte(o.SettingsJSON), &cfg); err != nil {
+			return nil
+		}
+		hasV4 = strings.TrimSpace(cfg.SendThroughV4) != ""
+		hasV6 = strings.TrimSpace(cfg.SendThroughV6) != ""
+	default:
+		return nil
+	}
+	if !hasV4 && !hasV6 {
+		return nil
+	}
+	if store.NodeHasCapability(node.CapabilitiesJSON, wire.CapOutboundSendThroughDual) {
+		return &outboundEgressDeliveryDTO{Status: "applied"}
+	}
+	if o.Type == wire.OutboundTypeSocks5 || o.Type == wire.OutboundTypeHTTP {
+		return &outboundEgressDeliveryDTO{
+			Status: "stripped",
+			Detail: "该节点 Agent 需升级至 1.0.2+ 才生效，当前下发已忽略出口源地址（使用系统默认）",
+		}
+	}
+	if hasV4 && hasV6 {
+		return &outboundEgressDeliveryDTO{
+			Status: "degraded",
+			Detail: "该节点 Agent 需升级至 1.0.2+，当前仅下发 IPv4 源地址，IPv6 出口未生效",
+		}
+	}
+	return &outboundEgressDeliveryDTO{
+		Status: "applied",
+		Detail: "旧版 Agent 兼容单出口源地址下发",
 	}
 }
 
@@ -110,6 +189,9 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 				}
 			}
 			if err := validateSendThroughV4V6(cfg.SendThroughV4, cfg.SendThroughV6); err != nil {
+				return err
+			}
+			if _, err := routing.NormalizeDomainStrategy(cfg.DomainStrategy); err != nil {
 				return err
 			}
 		}
@@ -172,6 +254,9 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 				if err := json.Unmarshal(raw, &autoCfg); err != nil {
 					return fmt.Errorf("invalid auto warp settings: %w", err)
 				}
+				if _, err := routing.NormalizeDomainStrategy(autoCfg.DomainStrategy); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -180,6 +265,9 @@ func validateOutboundPayload(ctx context.Context, st *store.Store, typ string, n
 			return fmt.Errorf("invalid wireguard settings: %w", err)
 		}
 		if err := validateWGSettings(cfg); err != nil {
+			return err
+		}
+		if _, err := routing.NormalizeDomainStrategy(cfg.DomainStrategy); err != nil {
 			return err
 		}
 		return nil
@@ -229,6 +317,48 @@ func validateWGSettings(cfg wire.WireGuardOutboundSettings) error {
 	return nil
 }
 
+func normalizeOutboundSettingsForStorage(typ string, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	switch typ {
+	case wire.OutboundTypeDirect:
+		var cfg wire.DirectOutboundSettings
+		if err := json.Unmarshal(raw, &cfg); err != nil || cfg.DomainStrategy == "" {
+			return raw
+		}
+		norm, err := routing.NormalizeDomainStrategy(cfg.DomainStrategy)
+		if err != nil || norm == cfg.DomainStrategy {
+			return raw
+		}
+		cfg.DomainStrategy = norm
+		if b, err := json.Marshal(cfg); err == nil {
+			return b
+		}
+		return raw
+	case wire.OutboundTypeWireGuard:
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return raw
+		}
+		if ds, ok := m["domain_strategy"].(string); ok && ds != "" {
+			if norm, err := routing.NormalizeDomainStrategy(ds); err == nil && norm != ds {
+				if norm == "" {
+					delete(m, "domain_strategy")
+				} else {
+					m["domain_strategy"] = norm
+				}
+				if b, err := json.Marshal(m); err == nil {
+					return b
+				}
+			}
+		}
+		return raw
+	default:
+		return raw
+	}
+}
+
 // ---------- 出站 HTTP Handlers ----------
 
 func (s *Server) handleListOutbounds(w http.ResponseWriter, r *http.Request) {
@@ -237,9 +367,20 @@ func (s *Server) handleListOutbounds(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleListOutbounds", err)
 		return
 	}
+	nodeMap := make(map[int64]*store.Node)
+	if nodes, nerr := s.store.ListNodes(r.Context()); nerr == nil {
+		for i := range nodes {
+			n := nodes[i]
+			nodeMap[n.ID] = &n
+		}
+	}
 	out := make([]outboundDTO, 0, len(list))
 	for _, o := range list {
-		out = append(out, toOutboundDTO(o))
+		var node *store.Node
+		if o.NodeID != nil {
+			node = nodeMap[*o.NodeID]
+		}
+		out = append(out, toOutboundDTOWithNode(o, node))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"outbounds": out})
 }
@@ -259,7 +400,13 @@ func (s *Server) handleGetOutbound(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleGetOutbound", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toOutboundDTO(o))
+	var node *store.Node
+	if o.NodeID != nil && *o.NodeID > 0 {
+		if n, nerr := s.store.GetNode(r.Context(), *o.NodeID); nerr == nil {
+			node = &n
+		}
+	}
+	writeJSON(w, http.StatusOK, toOutboundDTOWithNode(o, node))
 }
 
 func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +460,7 @@ func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Settings = normalizeOutboundSettingsForStorage(req.Type, req.Settings)
 	encSettings, err := s.routingCrypto.EncryptOutboundSettings(req.Type, req.Settings)
 	if err != nil {
 		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt settings", "handleCreateOutbound", err)
@@ -341,7 +489,13 @@ func (s *Server) handleCreateOutbound(w http.ResponseWriter, r *http.Request) {
 		"type":        created.Type,
 		"node_id":     created.NodeID,
 	}, clientIPString(r))
-	writeJSON(w, http.StatusCreated, toOutboundDTO(created))
+	var boundNode *store.Node
+	if created.NodeID != nil && *created.NodeID > 0 {
+		if n, nerr := s.store.GetNode(r.Context(), *created.NodeID); nerr == nil {
+			boundNode = &n
+		}
+	}
+	writeJSON(w, http.StatusCreated, toOutboundDTOWithNode(created, boundNode))
 }
 
 func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
@@ -429,6 +583,7 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
+		mergedRaw = normalizeOutboundSettingsForStorage(next.Type, mergedRaw)
 		enc, err := s.routingCrypto.EncryptOutboundSettings(next.Type, mergedRaw)
 		if err != nil {
 			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to encrypt settings", "handleUpdateOutbound", err)
@@ -476,11 +631,19 @@ func (s *Server) handleUpdateOutbound(w http.ResponseWriter, r *http.Request) {
 		"outbound_id": updated.ID,
 		"type":        updated.Type,
 	}, clientIPString(r))
-	writeJSON(w, http.StatusOK, toOutboundDTO(updated))
+	var boundNode *store.Node
+	if updated.NodeID != nil && *updated.NodeID > 0 {
+		if n, nerr := s.store.GetNode(r.Context(), *updated.NodeID); nerr == nil {
+			boundNode = &n
+		}
+	}
+	writeJSON(w, http.StatusOK, toOutboundDTOWithNode(updated, boundNode))
 }
 
 func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawMessage) (json.RawMessage, error) {
 	oldDec, decErr := s.routingCrypto.DecryptOutboundSettings(typ, oldStored)
+	var incomingKeys map[string]json.RawMessage
+	_ = json.Unmarshal(incoming, &incomingKeys)
 	switch typ {
 	case wire.OutboundTypeSocks5:
 		var oldCfg, newCfg wire.Socks5OutboundSettings
@@ -489,6 +652,11 @@ func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawM
 		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
+		}
+		if decErr == nil {
+			if _, ok := incomingKeys["udp"]; !ok {
+				newCfg.UDP = oldCfg.UDP
+			}
 		}
 		if newCfg.Password == "" {
 			if decErr != nil {
@@ -507,6 +675,14 @@ func (s *Server) mergePreservedSecrets(typ, oldStored string, incoming json.RawM
 		}
 		if err := json.Unmarshal(incoming, &newCfg); err != nil {
 			return nil, err
+		}
+		if decErr == nil {
+			if _, ok := incomingKeys["tls"]; !ok {
+				newCfg.TLS = oldCfg.TLS
+			}
+			if _, ok := incomingKeys["server_name"]; !ok {
+				newCfg.ServerName = oldCfg.ServerName
+			}
 		}
 		if newCfg.Password == "" {
 			if decErr != nil {

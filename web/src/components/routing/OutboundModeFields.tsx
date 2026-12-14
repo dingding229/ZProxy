@@ -197,6 +197,7 @@ export function OutboundModeFields({
         )}
         <div className="border-t border-border pt-2.5">
           <SendThroughFields
+            outboundType={mode}
             selectedNode={selectedNode}
             sendThroughV4={sendThroughV4}
             onSendThroughV4Change={onSendThroughV4Change}
@@ -245,6 +246,7 @@ export function OutboundModeFields({
     return (
       <div className="grid grid-cols-1 gap-3 rounded-[8px] border border-border bg-muted/30 p-3.5 sm:grid-cols-2">
         <SendThroughFields
+          outboundType="direct"
           selectedNode={selectedNode}
           sendThroughV4={sendThroughV4}
           onSendThroughV4Change={onSendThroughV4Change}

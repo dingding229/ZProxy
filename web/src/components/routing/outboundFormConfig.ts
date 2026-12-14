@@ -87,10 +87,20 @@ export const MODE_CARDS: Array<{
 
 export const DOMAIN_STRATEGIES: SelectOption[] = [
   { value: '', label: '默认（不指定）' },
-  { value: 'AsIs', label: 'AsIs（保持域名）' },
-  { value: 'UseIPv4', label: 'UseIPv4（优先 IPv4）' },
-  { value: 'UseIPv6', label: 'UseIPv6（优先 IPv6）' },
+  { value: 'prefer_v4', label: '优先 IPv4（prefer_v4）' },
+  { value: 'prefer_v6', label: '优先 IPv6（prefer_v6）' },
+  { value: 'ipv4_only', label: '仅 IPv4（ipv4_only）' },
+  { value: 'ipv6_only', label: '仅 IPv6（ipv6_only）' },
 ]
+
+export function normalizeDomainStrategy(raw?: string): string {
+  const s = (raw ?? '').trim()
+  if (!s || s === 'AsIs' || s === 'as_is') return ''
+  if (s === 'UseIPv4' || s === 'prefer_v4') return 'prefer_v4'
+  if (s === 'UseIPv6' || s === 'prefer_v6') return 'prefer_v6'
+  if (s === 'ipv4_only' || s === 'ipv6_only') return s
+  return ''
+}
 
 export function parseReserved(raw: string): number[] | undefined {
   const s = raw.trim()

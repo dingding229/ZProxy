@@ -164,9 +164,15 @@ func CollectLocalAddrsWith(ifaces []NetInterface, tempV6 map[netip.Addr]bool) []
 
 // CollectLocalAddrs 采集当前宿主机的可用出口 IPv4/IPv6 地址列表。
 func CollectLocalAddrs() []wire.LocalAddr {
+	addrs, _ := CollectLocalAddrsResult()
+	return addrs
+}
+
+// CollectLocalAddrsResult 采集当前宿主机可用出口地址，并返回是否采集成功（用于区分空快照与采集失败，B14）。
+func CollectLocalAddrsResult() ([]wire.LocalAddr, bool) {
 	netIfs, err := net.Interfaces()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	ifaces := make([]NetInterface, 0, len(netIfs))
 	for _, nif := range netIfs {
@@ -201,5 +207,5 @@ func CollectLocalAddrs() []wire.LocalAddr {
 			})
 		}
 	}
-	return CollectLocalAddrsWith(ifaces, readLinuxTemporaryIPv6())
+	return CollectLocalAddrsWith(ifaces, readLinuxTemporaryIPv6()), true
 }

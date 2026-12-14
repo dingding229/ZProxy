@@ -15,7 +15,7 @@ function SingleFamilySelector({
   value,
   onChange,
   selectedNode,
-  isGlobal,
+  disabled,
   placeholder,
 }: {
   id: string
@@ -24,7 +24,7 @@ function SingleFamilySelector({
   value: string
   onChange: (next: string) => void
   selectedNode: NodeItem | null
-  isGlobal: boolean
+  disabled: boolean
   placeholder: string
 }) {
   const [forceManual, setForceManual] = useState(false)
@@ -35,9 +35,9 @@ function SingleFamilySelector({
   )
   const reportedSet = useMemo(() => new Set(reported.map((a) => a.ip)), [reported])
 
-  const isManualActive = !isGlobal && (forceManual || (value.trim() !== '' && !reportedSet.has(value.trim())))
+  const isManualActive = !disabled && (forceManual || (value.trim() !== '' && !reportedSet.has(value.trim())))
 
-  const selectValue = isGlobal
+  const selectValue = disabled
     ? ''
     : isManualActive
       ? MANUAL_SENTINEL
@@ -61,7 +61,7 @@ function SingleFamilySelector({
       <Label htmlFor={id}>{label}</Label>
       <Select
         value={selectValue}
-        disabled={isGlobal}
+        disabled={disabled}
         onChange={(v) => {
           if (v === MANUAL_SENTINEL) {
             setForceManual(true)
@@ -92,12 +92,14 @@ function SingleFamilySelector({
 }
 
 export function SendThroughFields({
+  outboundType,
   selectedNode,
   sendThroughV4,
   onSendThroughV4Change,
   sendThroughV6,
   onSendThroughV6Change,
 }: {
+  outboundType: 'direct' | 'socks5' | 'http'
   selectedNode: NodeItem | null
   sendThroughV4: string
   onSendThroughV4Change: (v: string) => void
@@ -105,11 +107,15 @@ export function SendThroughFields({
   onSendThroughV6Change: (v: string) => void
 }) {
   const isGlobal = !selectedNode
+  const isProxyType = outboundType === 'socks5' || outboundType === 'http'
   const hasReportedAddrs = Boolean(selectedNode && (selectedNode.local_addrs?.length ?? 0) > 0)
   const supportsDual = Boolean(selectedNode?.capabilities?.includes(CAP_DUAL_SEND_THROUGH))
+  const isProxyUnsupportedOnNode = !isGlobal && isProxyType && !supportsDual
+  const isDisabled = isGlobal || isProxyUnsupportedOnNode
   const hasV4 = sendThroughV4.trim() !== ''
   const hasV6 = sendThroughV6.trim() !== ''
   const hasGlobalLegacyIP = isGlobal && (hasV4 || hasV6)
+  const hasUnsupportedProxyLegacyIP = isProxyUnsupportedOnNode && (hasV4 || hasV6)
 
   return (
     <div className="flex flex-col gap-2.5 sm:col-span-2">
@@ -121,7 +127,7 @@ export function SendThroughFields({
           value={sendThroughV4}
           onChange={onSendThroughV4Change}
           selectedNode={selectedNode}
-          isGlobal={isGlobal}
+          disabled={isDisabled}
           placeholder="例如：203.0.113.10 或 10.0.0.5"
         />
         <SingleFamilySelector
@@ -131,7 +137,7 @@ export function SendThroughFields({
           value={sendThroughV6}
           onChange={onSendThroughV6Change}
           selectedNode={selectedNode}
-          isGlobal={isGlobal}
+          disabled={isDisabled}
           placeholder="例如：2001:db8::1"
         />
       </div>
@@ -170,17 +176,45 @@ export function SendThroughFields({
         </div>
       )}
 
-      {!isGlobal && !hasReportedAddrs && (
+      {isProxyUnsupportedOnNode && (
+        <div className="flex items-start justify-between gap-2 rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-2 text-[11.5px] text-warning">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              该节点 Agent 需升级到 1.0.2 才生效（当前版本不支持为{' '}
+              {outboundType === 'socks5' ? 'SOCKS5' : 'HTTP'} 出站指定出口源地址
+              {hasUnsupportedProxyLegacyIP
+                ? `；已配置的地址（${[hasV4 ? `IPv4: ${sendThroughV4.trim()}` : '', hasV6 ? `IPv6: ${sendThroughV6.trim()}` : ''].filter(Boolean).join('，')}）下发时会被忽略`
+                : '，已禁止选择'}
+              ）。
+            </span>
+          </div>
+          {hasUnsupportedProxyLegacyIP && (
+            <button
+              type="button"
+              onClick={() => {
+                onSendThroughV4Change('')
+                onSendThroughV6Change('')
+              }}
+              className="shrink-0 cursor-pointer underline underline-offset-2 hover:opacity-80"
+            >
+              清空
+            </button>
+          )}
+        </div>
+      )}
+
+      {!isGlobal && !isProxyUnsupportedOnNode && !hasReportedAddrs && (
         <p className="m-0 text-[11.5px] text-muted-foreground">
           该节点 Agent 未上报本机地址（节点离线或 Agent 版本较低），可选择「手动输入…」。
         </p>
       )}
 
-      {!isGlobal && !supportsDual && hasV6 && (
+      {!isGlobal && outboundType === 'direct' && !supportsDual && hasV6 && (
         <div className="flex items-start gap-2 rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-2 text-[11.5px] text-warning">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>
-            该节点 Agent 版本较低（需升级至 1.0.2+），当前下发时仅会兼容单个出口源 IP（优先 IPv4）；升级 Agent 后 IPv6 出口将自动同时生效。
+            该节点 Agent 需升级到 1.0.2 才生效：旧版 Agent 仅支持单个直连出口源地址（当前下发优先 IPv4，升级 Agent 后 IPv6 出口将自动同时生效）。
           </span>
         </div>
       )}

@@ -29,9 +29,14 @@ import {
   DEFAULT_WG_MTU,
   isCreateOutboundDirty,
 } from './outboundDirty'
-import { parseAddressList, parseReserved, type CreateMode } from './outboundFormConfig'
+import {
+  normalizeDomainStrategy,
+  parseAddressList,
+  parseReserved,
+  resolveOutboundEgressPair,
+  type CreateMode,
+} from './outboundFormConfig'
 import { OutboundModeFields, OutboundModePicker } from './OutboundModeFields'
-import { resolveOutboundEgressPair } from './outboundFormConfig'
 
 export function OutboundFormDialog({
   open,
@@ -156,7 +161,7 @@ export function OutboundFormDialog({
       const pair = resolveOutboundEgressPair(editing)
       setSendThroughV4(pair.v4)
       setSendThroughV6(pair.v6)
-      setDomainStrategy(s.domain_strategy ?? '')
+      setDomainStrategy(normalizeDomainStrategy(s.domain_strategy))
       setTargetInboundId(editing.target_inbound_id ? String(editing.target_inbound_id) : '')
       setViaUserId(editing.via_user_id ? String(editing.via_user_id) : '')
       setSecretKey('')
@@ -272,7 +277,10 @@ export function OutboundFormDialog({
             setFormErr('请填写有效的代理服务器地址与端口（1-65535）')
             return
           }
+          const prev = editing.settings ?? {}
           settings = {
+            ...(editing.type === 'socks5' && typeof prev.udp === 'boolean' ? { udp: prev.udp } : {}),
+            ...(editing.type === 'http' && prev.server_name ? { server_name: prev.server_name } : {}),
             server: server.trim(),
             port: p,
             username: username.trim() || undefined,
@@ -548,6 +556,32 @@ export function OutboundFormDialog({
                     // 切换为全局时清空本机出口选择，避免跨节点误绑
                     setSendThroughV4('')
                     setSendThroughV6('')
+                    return
+                  }
+                  if (nextNodeId !== nodeId) {
+                    // B13：切换节点时清除不属于新节点的已选地址；B02：旧端代理出站禁止带入源地址
+                    const nextNode = nodes.find((n) => String(n.id) === nextNodeId)
+                    const supportsDual = Boolean(
+                      nextNode?.capabilities?.includes('outbound.send_through_dual.v1'),
+                    )
+                    if ((mode === 'socks5' || mode === 'http') && !supportsDual) {
+                      setSendThroughV4('')
+                      setSendThroughV6('')
+                      return
+                    }
+                    const nextAddrs = nextNode?.local_addrs ?? []
+                    const v4Set = new Set(
+                      nextAddrs.filter((a) => a.family === 'ipv4').map((a) => a.ip),
+                    )
+                    const v6Set = new Set(
+                      nextAddrs.filter((a) => a.family === 'ipv6').map((a) => a.ip),
+                    )
+                    if (sendThroughV4.trim() && !v4Set.has(sendThroughV4.trim())) {
+                      setSendThroughV4('')
+                    }
+                    if (sendThroughV6.trim() && !v6Set.has(sendThroughV6.trim())) {
+                      setSendThroughV6('')
+                    }
                   }
                 }}
                 options={optionalNodeOptions}

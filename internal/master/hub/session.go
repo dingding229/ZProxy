@@ -549,9 +549,12 @@ func sanitizeLocalAddrs(raw []wire.LocalAddr) []wire.LocalAddr {
 	return out
 }
 
-func (s *session) handleReportedLocalAddrs(raw []wire.LocalAddr) {
+func (s *session) handleReportedLocalAddrs(raw []wire.LocalAddr, reported bool) {
 	clean := sanitizeLocalAddrs(raw)
-	if len(clean) == 0 {
+	if clean == nil {
+		clean = []wire.LocalAddr{}
+	}
+	if len(clean) == 0 && !reported {
 		return
 	}
 	b, err := json.Marshal(clean)

@@ -38,7 +38,8 @@ type Outbound struct {
 	dialer            net.Dialer
 	sendV4            netip.Addr
 	sendV6            netip.Addr
-	testAfterResponse func() // 仅单测用于确定性复现 dctx 超时竞态
+	lookupFn          bindlog.LookupIPFunc // 仅单测注入多地址解析
+	testAfterResponse func()               // 仅单测用于确定性复现 dctx 超时竞态
 }
 
 var _ core.Outbound = (*Outbound)(nil)
@@ -72,43 +73,17 @@ func New(cfg Config) (*Outbound, error) {
 }
 
 func (o *Outbound) dialServer(ctx context.Context) (net.Conn, error) {
-	if !o.sendV4.IsValid() && !o.sendV6.IsValid() {
-		return o.dialer.DialContext(ctx, "tcp", o.addr)
-	}
-	var targetIP netip.Addr
-	if a, err := netip.ParseAddr(strings.Trim(o.cfg.Server, "[]")); err == nil && a.IsValid() {
-		targetIP = a.Unmap()
-	} else {
-		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", o.cfg.Server)
-		if err != nil || len(ips) == 0 {
-			if err != nil {
-				return nil, fmt.Errorf("resolve %s: %w", o.cfg.Server, err)
-			}
-			return nil, fmt.Errorf("resolve %s: no IP", o.cfg.Server)
-		}
-		targetIP = ips[0].Unmap()
-	}
-	d := o.dialer
-	network := "tcp4"
-	var bound netip.Addr
-	if targetIP.Is4() {
-		if o.sendV4.IsValid() {
-			d.LocalAddr = &net.TCPAddr{IP: net.IP(o.sendV4.AsSlice())}
-			bound = o.sendV4
-		}
-	} else {
-		network = "tcp6"
-		if o.sendV6.IsValid() {
-			d.LocalAddr = &net.TCPAddr{IP: net.IP(o.sendV6.AsSlice())}
-			bound = o.sendV6
-		}
-	}
-	conn, err := d.DialContext(ctx, network, net.JoinHostPort(targetIP.String(), strconv.Itoa(o.cfg.Port)))
-	if err != nil && bound.IsValid() {
-		bindlog.WarnIfLocalBindError("socks5 outbound: bind local source failed", bound.String(), err, "server", o.addr)
-		return nil, fmt.Errorf("via local %s: %w", bound.String(), err)
-	}
-	return conn, err
+	return bindlog.DialTCPWithSource(
+		ctx,
+		o.dialer,
+		o.cfg.Server,
+		o.cfg.Port,
+		o.sendV4,
+		o.sendV6,
+		o.lookupFn,
+		"socks5 outbound: bind local source failed",
+		o.addr,
+	)
 }
 
 func (o *Outbound) Close() error { return nil }
@@ -346,9 +321,30 @@ func (o *Outbound) ListenPacket(ctx context.Context) (net.PacketConn, error) {
 	}
 	relayAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(bndIP, bndPort))
 
-	udpConn, err := net.DialUDP("udp", nil, relayAddr)
+	udpNet := "udp"
+	var udpLocal *net.UDPAddr
+	var udpBound netip.Addr
+	if bndIP.Is4() {
+		if o.sendV4.IsValid() {
+			udpNet = "udp4"
+			udpLocal = &net.UDPAddr{IP: net.IP(o.sendV4.AsSlice())}
+			udpBound = o.sendV4
+		}
+	} else if bndIP.Is6() {
+		if o.sendV6.IsValid() {
+			udpNet = "udp6"
+			udpLocal = &net.UDPAddr{IP: net.IP(o.sendV6.AsSlice())}
+			udpBound = o.sendV6
+		}
+	}
+
+	udpConn, err := net.DialUDP(udpNet, udpLocal, relayAddr)
 	if err != nil {
 		_ = ctrl.Close()
+		if udpBound.IsValid() {
+			bindlog.WarnIfLocalBindError("socks5 outbound: bind udp relay local source failed", udpBound.String(), err, "relay", relayAddr.String())
+			return nil, fmt.Errorf("socks5 outbound: dial udp relay %s via local %s: %w", relayAddr, udpBound.String(), err)
+		}
 		return nil, fmt.Errorf("socks5 outbound: dial udp relay %s: %w", relayAddr, err)
 	}
 
