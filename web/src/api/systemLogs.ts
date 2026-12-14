@@ -25,6 +25,7 @@ export interface ErrorLogsResponse {
   total: number
   unresolved_errors: number
   filtered_unresolved?: number
+  count_error?: boolean
 }
 
 export interface ErrorLogsSummaryResponse {

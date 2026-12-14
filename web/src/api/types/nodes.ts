@@ -306,6 +306,7 @@ export interface NodeItem {
   reported_ip_at?: number
   agent_remote_ip?: string
   local_addrs?: NodeLocalAddr[]
+  local_addrs_stale?: boolean
   token?: string
   enabled: boolean
   online: boolean

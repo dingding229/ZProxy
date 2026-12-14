@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
+import { fmtTime } from '@/lib/format'
 import { NodeInstallCard } from './NodeInstallCard'
 import { NodeQuotaCard } from './NodeQuotaCard'
 import { formatRegionDisplay } from './nodeRegions'
@@ -64,11 +65,20 @@ export function NodeSettingsTab({
           </div>
 
           <div className="mt-3.5 border-t border-border pt-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-foreground">本机 IP（可供出站选择）</span>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[12px] font-semibold text-foreground">本机 IP（可供出站选择）</span>
+                {node.local_addrs && node.local_addrs.length > 0 && node.local_addrs_stale && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-[10.5px]">
+                    历史快照
+                  </Badge>
+                )}
+              </div>
               <span className="text-[11px] text-muted-foreground">
                 {node.local_addrs && node.local_addrs.length > 0
-                  ? `共 ${node.local_addrs.length} 个地址`
+                  ? node.local_addrs_stale
+                    ? `共 ${node.local_addrs.length} 个地址 · 上次上报于 ${fmtTime(node.reported_ip_at || node.last_seen_at || node.updated_at)}（Agent 未上报最新地址）`
+                    : `共 ${node.local_addrs.length} 个地址`
                   : '暂未上报'}
               </span>
             </div>

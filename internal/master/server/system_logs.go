@@ -142,14 +142,27 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	unresolved, _ := s.store.CountUnresolvedErrors(r.Context())
-	filteredUnresolved, _ := s.store.CountUnresolvedErrorLogs(r.Context(), filter)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":               items,
-		"total":               total,
-		"unresolved_errors":   unresolved,
-		"filtered_unresolved": filteredUnresolved,
-	})
+	unresolved, uerr := s.store.CountUnresolvedErrors(r.Context())
+	if uerr != nil {
+		s.log.Warn("count unresolved error logs failed", "request_id", RequestID(r), "err", uerr)
+	}
+	filteredUnresolved, ferr := s.store.CountUnresolvedErrorLogs(r.Context(), filter)
+	countErr := false
+	if ferr != nil {
+		countErr = true
+		s.log.Warn("count filtered unresolved error logs failed", "request_id", RequestID(r), "err", ferr)
+	}
+	resp := map[string]any{
+		"items":             items,
+		"total":             total,
+		"unresolved_errors": unresolved,
+	}
+	if countErr {
+		resp["count_error"] = true
+	} else {
+		resp["filtered_unresolved"] = filteredUnresolved
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleErrorLogsSummary(w http.ResponseWriter, r *http.Request) {

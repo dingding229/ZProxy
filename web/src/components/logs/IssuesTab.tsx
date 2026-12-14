@@ -230,7 +230,7 @@ export function IssuesTab() {
               <RefreshCw className={isFetching ? 'animate-spin' : ''} />
               刷新
             </Button>
-            {unresolvedItems.length > 0 && (
+            {resolveTargetCount > 0 && !data?.count_error && (
               <Button
                 variant="outline"
                 size="sm"
@@ -243,6 +243,11 @@ export function IssuesTab() {
             )}
           </div>
         </CardContent>
+        {data?.count_error && (
+          <div className="border-t border-border bg-warning-soft px-4 py-2 text-[12px] text-warning">
+            未解决总数统计失败，暂不可批量标记已解决，请刷新重试。
+          </div>
+        )}
       </Card>
 
       {isLoading && items.length === 0 ? (

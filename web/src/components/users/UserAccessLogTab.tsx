@@ -37,6 +37,23 @@ import {
 
 type AccessLogViewMode = UserAccessGroupBy | 'stats'
 
+function formatAccessProtocol(raw?: string): string {
+  const p = (raw ?? '').trim().toLowerCase()
+  if (!p) return ''
+  switch (p) {
+    case 'bittorrent':
+      return 'BitTorrent'
+    case 'http':
+      return 'HTTP'
+    case 'tls':
+      return 'TLS'
+    case 'quic':
+      return 'QUIC'
+    default:
+      return p.toUpperCase()
+  }
+}
+
 type TimePreset = '1h' | '24h' | '7d' | 'custom'
 
 export interface AssignedInboundItem {
@@ -434,6 +451,11 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                         {e.action === 'log' && (
                           <Badge variant="info" className="px-1.5 py-0 text-[10px]">
                             记录
+                          </Badge>
+                        )}
+                        {e.protocol && (
+                          <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                            协议：{formatAccessProtocol(e.protocol)}
                           </Badge>
                         )}
                         <Badge variant="default" className="tabular-mono">

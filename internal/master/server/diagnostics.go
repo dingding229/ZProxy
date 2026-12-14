@@ -82,8 +82,9 @@ func isSensitiveSettingKey(k string) bool {
 }
 
 var (
-	// diagHistoricalPathRe 匹配历史日志或错误详情中残留的自定义管理/门户路径结构：/<任意前缀>/api/...（FIX107-S01）。
-	diagHistoricalPathRe = regexp.MustCompile(`(^|[\s"'=:(]|https?://[^/\s"'?&#]+)(/[A-Za-z0-9._~-]{1,64})(/api/(?:portal/)?)`)
+	// diagHistoricalPathRe 匹配历史日志或错误详情中残留的自定义管理/门户路径结构：
+	// 既包含 /<任意前缀>/api/...，也包含 /<任意前缀>/{nodes,inbounds,settings,login,...} 等历史 SPA 页面路径（FIX107-B S01）。
+	diagHistoricalPathRe = regexp.MustCompile(`(^|[\s"'=:(]|https?://[^/\s"'?&#]+)(/[A-Za-z0-9._~-]{1,64})(/api/(?:portal/)?|/(?:nodes|inbounds|forwards|routing|certificates|users|plans|conns|traffic|logs|settings|login|access-rules|probes|sub-nodes|config-history|portal)(?:/|[?#"'\s]|$))`)
 )
 
 func maskNetIPAddr(addr netip.Addr) string {
@@ -140,17 +141,31 @@ func redactIPToken(tok string) string {
 		}
 	}
 
-	// 剥离尾部标点（保留方括号、斜杠、冒号供下方解析）
+	// 处理 Go net.OpError 中的 local->remote 形式（如 10.0.0.2:54321->203.0.113.42:443:）
+	if arrow := strings.Index(tok, "->"); arrow > 0 && arrow+2 < len(tok) {
+		left := redactIPToken(tok[:arrow])
+		right := redactIPToken(tok[arrow+2:])
+		if left != tok[:arrow] || right != tok[arrow+2:] {
+			return left + "->" + right
+		}
+	}
+
+	// 剥离尾部标点（包含网络错误文本中紧邻地址/端口的单个冒号及 `->` 被 `>` 分词后遗留的 `-`，如 "1.2.3.4:443:"、"10.0.0.2:54321-"，但保留压缩 IPv6 结尾 "::"）
 	trimmed := tok
 	trailing := ""
 	for len(trimmed) > 0 {
 		last := trimmed[len(trimmed)-1]
-		if last == '.' || last == ',' || last == ';' || last == '!' || last == '?' {
+		if last == '.' || last == ',' || last == ';' || last == '!' || last == '?' || last == '-' {
 			trailing = string(last) + trailing
 			trimmed = trimmed[:len(trimmed)-1]
-		} else {
-			break
+			continue
 		}
+		if last == ':' && !strings.HasSuffix(trimmed, "::") {
+			trailing = ":" + trailing
+			trimmed = trimmed[:len(trimmed)-1]
+			continue
+		}
+		break
 	}
 	if trimmed == "" {
 		return tok
@@ -220,20 +235,44 @@ func isIPTokenDelimiter(b byte) bool {
 	return false
 }
 
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 // redactIPsInText 按完整地址分词并经 netip 校验，将文本中的完整 IPv4/IPv6（含压缩写法、方括号+端口、CIDR、zone）脱敏为前缀（DIAGFIX-E / FIX107-S02）。
+// 同时识别 JSON 序列化产生的转义序列（如 \n、\t、\"、\u003e 等），避免 `a->b` 经 json.Marshal 变为 `a-\u003eb` 或多行文本 `ip1\nip2` 粘连导致漏脱敏。
 func redactIPsInText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	n := len(s)
 	i := 0
 	for i < n {
+		if s[i] == '\\' {
+			if i+6 <= n && s[i+1] == 'u' &&
+				isHexDigit(s[i+2]) && isHexDigit(s[i+3]) && isHexDigit(s[i+4]) && isHexDigit(s[i+5]) {
+				b.WriteString(s[i : i+6])
+				i += 6
+				continue
+			}
+			if i+2 <= n {
+				switch s[i+1] {
+				case 'n', 'r', 't', '"', '\\', '/':
+					b.WriteString(s[i : i+2])
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
 		if isIPTokenDelimiter(s[i]) {
 			b.WriteByte(s[i])
 			i++
 			continue
 		}
 		start := i
-		for i < n && !isIPTokenDelimiter(s[i]) {
+		for i < n && s[i] != '\\' && !isIPTokenDelimiter(s[i]) {
 			i++
 		}
 		b.WriteString(redactIPToken(s[start:i]))
@@ -262,7 +301,8 @@ func redactDiagnosticsPaths(s, adminPath, portalPath string) string {
 			return m
 		}
 		placeholder := "/<admin>"
-		if strings.EqualFold(apiTail, "/api/portal/") {
+		lowerTail := strings.ToLower(apiTail)
+		if strings.HasPrefix(lowerTail, "/api/portal/") || strings.HasPrefix(lowerTail, "/portal") {
 			placeholder = "/<portal>"
 		}
 		return lead + placeholder + apiTail

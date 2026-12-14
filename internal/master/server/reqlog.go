@@ -162,23 +162,28 @@ var nodeRPCSlowRouteRules = []slowRouteRule{
 	{prefix: "/api/outbounds/", suffix: "/test"},
 }
 
-func (s *Server) normalizeRequestLogPath(rawPath string) string {
-	if s != nil {
-		if ap := s.AdminPath(); ap != "" && ap != "/" {
-			if rawPath == ap {
-				return "/"
-			}
-			if strings.HasPrefix(rawPath, ap+"/") {
-				return rawPath[len(ap):]
-			}
+func normalizeRequestLogPathWithPrefix(rawPath, adminPath string) string {
+	if adminPath != "" && adminPath != "/" {
+		if rawPath == adminPath {
+			return "/"
+		}
+		if strings.HasPrefix(rawPath, adminPath+"/") {
+			return rawPath[len(adminPath):]
 		}
 	}
 	return rawPath
 }
 
-// redactRequestLogPath 在请求日志写入时即将自定义管理路径与门户路径前缀规范化为固定占位符（/<admin>、/<portal>），
-// 并对订阅令牌与敏感查询参数脱敏，避免历史隐藏入口路径落盘进入 master.log 或问题库详情（FIX107-S01）。
-func (s *Server) redactRequestLogPath(rawURI string) string {
+func (s *Server) normalizeRequestLogPath(rawPath string) string {
+	if s == nil {
+		return rawPath
+	}
+	return normalizeRequestLogPathWithPrefix(rawPath, s.AdminPath())
+}
+
+// redactRequestLogPathWithPrefixes 使用进入请求前快照的管理路径与门户路径前缀将 URI 脱敏为固定占位符（/<admin>、/<portal>），
+// 避免修改路径的请求在业务层发布新路径后，日志反而落出旧前缀（FIX107-B S01）。
+func redactRequestLogPathWithPrefixes(rawURI, adminPath, portalPath string) string {
 	if rawURI == "" {
 		return ""
 	}
@@ -190,21 +195,35 @@ func (s *Server) redactRequestLogPath(rawURI string) string {
 		queryPart = rawURI[idx+1:]
 		hasQuery = true
 	}
-	if s != nil {
-		ap := s.AdminPath()
-		pp := s.PortalPath()
-		switch {
-		case ap != "" && ap != "/" && (pathPart == ap || strings.HasPrefix(pathPart, ap+"/")):
-			pathPart = "/<admin>" + pathPart[len(ap):]
-		case pp != "" && pp != "/" && pp != ap && (pathPart == pp || strings.HasPrefix(pathPart, pp+"/")):
-			pathPart = "/<portal>" + pathPart[len(pp):]
-		}
+	switch {
+	case adminPath != "" && adminPath != "/" && (pathPart == adminPath || strings.HasPrefix(pathPart, adminPath+"/")):
+		pathPart = "/<admin>" + pathPart[len(adminPath):]
+	case portalPath != "" && portalPath != "/" && portalPath != adminPath && (pathPart == portalPath || strings.HasPrefix(pathPart, portalPath+"/")):
+		pathPart = "/<portal>" + pathPart[len(portalPath):]
 	}
 	pathPart = redactSubPath(pathPart)
 	if !hasQuery {
 		return pathPart
 	}
 	return pathPart + "?" + redactQuery(queryPart)
+}
+
+func (s *Server) redactRequestLogPath(rawURI string) string {
+	if s == nil {
+		return redactRequestLogPathWithPrefixes(rawURI, "", "")
+	}
+	return redactRequestLogPathWithPrefixes(rawURI, s.AdminPath(), s.PortalPath())
+}
+
+// requestRedactedPath 优先读取 withRequestLog 在进入 Handler 前快照的脱敏路径，供 error/panic 日志复用。
+func (s *Server) requestRedactedPath(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v, ok := r.Context().Value(ctxRedactedPath).(string); ok && v != "" {
+		return v
+	}
+	return s.redactRequestLogPath(r.URL.RequestURI())
 }
 
 func isNodeRPCRoute(normPath string) bool {
@@ -267,8 +286,16 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		reqID := generateRequestID()
 		w.Header().Set("X-Request-Id", reqID)
 		errLogged := new(atomic.Bool)
+		// FIX107-B S01：在进入业务 Handler 之前快照当前管理/门户路径并完成路径脱敏，
+		// 防止修改 admin_path/portal_path 的请求在完成前发布新前缀导致本条请求日志泄露旧前缀。
+		snapAdminPath := s.AdminPath()
+		snapPortalPath := s.PortalPath()
+		redacted := redactRequestLogPathWithPrefixes(r.URL.RequestURI(), snapAdminPath, snapPortalPath)
+		normPath := normalizeRequestLogPathWithPrefix(r.URL.Path, snapAdminPath)
+
 		ctx := context.WithValue(r.Context(), ctxRequestID, reqID)
 		ctx = context.WithValue(ctx, ctxErrLogged, errLogged)
+		ctx = context.WithValue(ctx, ctxRedactedPath, redacted)
 		r = r.WithContext(ctx)
 
 		rec := &statusRecorder{ResponseWriter: w}
@@ -279,8 +306,6 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		}
 		dur := nowFn().Sub(start)
 		durMs := float64(dur.Microseconds()) / 1000.0
-		redacted := s.redactRequestLogPath(r.URL.RequestURI())
-		normPath := s.normalizeRequestLogPath(r.URL.Path)
 		slowThreshold, skipSlow := slowRequestPolicy(normPath)
 
 		attrs := []any{

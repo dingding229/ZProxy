@@ -131,6 +131,23 @@ function DomainDetailSubpanel({
   )
 }
 
+function formatAccessProtocol(raw?: string): string {
+  const p = (raw ?? '').trim().toLowerCase()
+  if (!p) return ''
+  switch (p) {
+    case 'bittorrent':
+      return 'BitTorrent'
+    case 'http':
+      return 'HTTP'
+    case 'tls':
+      return 'TLS'
+    case 'quic':
+      return 'QUIC'
+    default:
+      return p.toUpperCase()
+  }
+}
+
 function AccessEntryRow({
   entry: e,
   nodeNameMap,
@@ -267,6 +284,11 @@ function AccessEntryRow({
           {e.action === 'log' && (
             <Badge variant="info" className="shrink-0 px-1.5 py-0 text-[10px]">
               记录
+            </Badge>
+          )}
+          {e.protocol && (
+            <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
+              协议：{formatAccessProtocol(e.protocol)}
             </Badge>
           )}
         </div>
