@@ -116,6 +116,7 @@ type Server struct {
 	sseLimiter           *sseConnLimiter
 	connListNodeTimeout  time.Duration
 	connListTotalTimeout time.Duration
+	reqLogNow            func() time.Time // 仅测试用：覆盖 withRequestLog 计时时钟
 }
 
 type Option func(*Server)

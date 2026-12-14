@@ -138,6 +138,69 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+const (
+	defaultSlowRequestThreshold = 3 * time.Second
+	nodeRPCSlowRequestThreshold = 12 * time.Second
+)
+
+type slowRouteRule struct {
+	exact  string
+	prefix string
+	suffix string
+}
+
+// nodeRPCSlowRouteRules 列出需要向节点扇出 Hub.Request 的接口（已去除自定义 admin_path 前缀），
+// 这类接口本就需要等待跨地域节点响应，慢请求阈值提高至 nodeRPCSlowRequestThreshold（12s），避免把正常等待记成运行问题。
+var nodeRPCSlowRouteRules = []slowRouteRule{
+	{exact: "/api/conns"},
+	{exact: "/api/access-stats"},
+	{prefix: "/api/nodes/", suffix: "/conns"},
+	{prefix: "/api/nodes/", suffix: "/diag"},
+	{prefix: "/api/nodes/", suffix: "/port-guard/scan"},
+	{prefix: "/api/nodes/", suffix: "/probe/reality"},
+	{prefix: "/api/users/", suffix: "/access"},
+	{prefix: "/api/outbounds/", suffix: "/test"},
+}
+
+func (s *Server) normalizeRequestLogPath(rawPath string) string {
+	if s != nil {
+		if ap := s.AdminPath(); ap != "" && ap != "/" {
+			if rawPath == ap {
+				return "/"
+			}
+			if strings.HasPrefix(rawPath, ap+"/") {
+				return rawPath[len(ap):]
+			}
+		}
+	}
+	return rawPath
+}
+
+func isNodeRPCRoute(normPath string) bool {
+	for _, rule := range nodeRPCSlowRouteRules {
+		if rule.exact != "" {
+			if normPath == rule.exact {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(normPath, rule.prefix) && strings.HasSuffix(normPath, rule.suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func slowRequestPolicy(normPath string) (threshold time.Duration, skipSlow bool) {
+	if isStreamingOrDownloadPath(normPath) {
+		return 0, true
+	}
+	if isNodeRPCRoute(normPath) {
+		return nodeRPCSlowRequestThreshold, false
+	}
+	return defaultSlowRequestThreshold, false
+}
+
 func isStreamingOrDownloadPath(path string) bool {
 	if path == "/api/agent/ws" || strings.HasPrefix(path, "/dl/") || strings.HasPrefix(path, AgentIPListPathPrefix) {
 		return true
@@ -159,13 +222,17 @@ func isSubFetchPath(path string) bool {
 // withRequestLog 为每个请求注入 12 位短编号 X-Request-Id 并按状态码与耗时分层记录请求日志：
 // - 5xx → Error（若已由 serverError/withRecover 记录则不重复入问题库）
 // - 499（客户端中途断开）→ Debug
-// - 耗时 >3s（流式/WS/下载除外）→ Warn
+// - 耗时超过该路由慢请求阈值（普通接口 3s，节点 RPC 扇出接口 12s，流式/WS/下载跳过）→ Warn
 // - 4xx → Info
-// - 成功且 <3s 的 GET（/sub/ 拉取除外）→ Debug
+// - 成功且未超慢阈值的 GET（/sub/ 拉取除外）→ Debug
 // - 写操作与 /sub/ 拉取 → Info
 func (s *Server) withRequestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+		nowFn := time.Now
+		if s.reqLogNow != nil {
+			nowFn = s.reqLogNow
+		}
+		start := nowFn()
 		reqID := generateRequestID()
 		w.Header().Set("X-Request-Id", reqID)
 		errLogged := new(atomic.Bool)
@@ -179,9 +246,11 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		dur := time.Since(start)
+		dur := nowFn().Sub(start)
 		durMs := float64(dur.Microseconds()) / 1000.0
 		redacted := redactPath(r.URL.RequestURI())
+		normPath := s.normalizeRequestLogPath(r.URL.Path)
+		slowThreshold, skipSlow := slowRequestPolicy(normPath)
 
 		attrs := []any{
 			"request_id", reqID,
@@ -202,11 +271,11 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 			}
 		case status == StatusClientClosedRequest:
 			s.log.Debug("http request", attrs...)
-		case dur > 3*time.Second && !isStreamingOrDownloadPath(r.URL.Path):
+		case !skipSlow && dur > slowThreshold:
 			s.log.Warn("http slow request", attrs...)
 		case status >= 400:
 			s.log.Info("http request", attrs...)
-		case r.Method == http.MethodGet && !isSubFetchPath(r.URL.Path):
+		case r.Method == http.MethodGet && !isSubFetchPath(normPath):
 			s.log.Debug("http request", attrs...)
 		default:
 			s.log.Info("http request", attrs...)
