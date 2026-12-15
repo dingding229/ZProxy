@@ -78,6 +78,8 @@ export function ForwardListenCell({
   portEnd,
   publicPort,
   network,
+  sendThrough,
+  sendThroughStatus,
   hideNetwork = false,
 }: {
   listen: string
@@ -85,14 +87,30 @@ export function ForwardListenCell({
   portEnd?: number | null
   publicPort?: number | null
   network: string
+  sendThrough?: string
+  sendThroughStatus?: string
   hideNetwork?: boolean
 }) {
   const netLabel = formatForwardNetwork(network)
+  const st = (sendThrough ?? '').trim()
   return (
     <div className="min-w-0">
       <div className="tabular-mono text-[12px] font-semibold leading-snug whitespace-normal break-words">
         {formatForwardListen(listen, port, portEnd, publicPort)}
       </div>
+      {st && (
+        <div
+          className="tabular-mono mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground"
+          title={sendThroughStatus === 'stripped' ? `出口 IP ${st}（旧 Agent 未生效）` : `出口 IP：${st}`}
+        >
+          <span className="truncate">出口 {st}</span>
+          {sendThroughStatus === 'stripped' && (
+            <Badge variant="warning" className="px-1 py-0 text-[10px]">
+              未生效
+            </Badge>
+          )}
+        </div>
+      )}
       {!hideNetwork && (
         <div className="mt-0.5">
           <Badge variant={netLabel === 'TCP+UDP' ? 'info' : 'default'} className="px-1.5 py-0 text-[10px]">

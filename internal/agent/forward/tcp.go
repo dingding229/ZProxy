@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/outbound/bindlog"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/safego"
 	"zproxy/internal/wire"
@@ -207,25 +208,99 @@ func copyTCPChunked(dst, src *net.TCPConn, onBytes func(uint64)) {
 	}
 }
 
+func (r *ruleRunner) dialHealthTCP(ctx context.Context, target string) (net.Conn, error) {
+	c, err := r.dialTCPCandidate(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (r *ruleRunner) dialTCPCandidate(ctx context.Context, target string) (*net.TCPConn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, tcpDialTimeout)
 	defer cancel()
 
-	ap, err := r.dns.ResolveAddrPort(dialCtx, target)
+	aps, err := r.dns.ResolveAddrPorts(dialCtx, target)
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(dialCtx, "tcp", ap.String())
-	if err != nil {
-		return nil, err
+
+	srcAddr, hasSrc := r.getSendThrough()
+	if !hasSrc {
+		var lastErr error
+		for _, ap := range aps {
+			var d net.Dialer
+			conn, derr := d.DialContext(dialCtx, "tcp", ap.String())
+			if derr == nil {
+				tcpConn, ok := conn.(*net.TCPConn)
+				if !ok {
+					_ = conn.Close()
+					return nil, fmt.Errorf("unexpected tcp conn type %T", conn)
+				}
+				return tcpConn, nil
+			}
+			lastErr = derr
+		}
+		return nil, lastErr
 	}
-	tcpConn, ok := conn.(*net.TCPConn)
-	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("unexpected tcp conn type %T", conn)
+
+	matched := filterAddrPortsByFamily(aps, srcAddr)
+	if len(matched) == 0 {
+		r.warnFamilyMismatch("tcp", srcAddr, target)
+		return nil, fmt.Errorf("%w: local %s vs target %s", ErrAddressFamilyMismatch, srcAddr.String(), target)
 	}
-	return tcpConn, nil
+
+	network := "tcp4"
+	if srcAddr.Is6() {
+		network = "tcp6"
+	}
+	localTCP := &net.TCPAddr{IP: net.IP(srcAddr.AsSlice())}
+	var lastErr error
+	for _, ap := range matched {
+		d := net.Dialer{LocalAddr: localTCP}
+		conn, derr := d.DialContext(dialCtx, network, ap.String())
+		if derr == nil {
+			tcpConn, ok := conn.(*net.TCPConn)
+			if !ok {
+				_ = conn.Close()
+				return nil, fmt.Errorf("unexpected tcp conn type %T", conn)
+			}
+			return tcpConn, nil
+		}
+		bindlog.WarnIfLocalBindError("forward tcp dial bind failed", srcAddr.String(), derr,
+			"forward_id", r.id, "tag", r.tag, "target", target, "candidate", ap.String())
+		lastErr = fmt.Errorf("via local %s: %w", srcAddr.String(), derr)
+		if bindlog.IsLocalBindError(derr) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func filterAddrPortsByFamily(aps []netip.AddrPort, src netip.Addr) []netip.AddrPort {
+	want4 := src.Unmap().Is4()
+	out := make([]netip.AddrPort, 0, len(aps))
+	for _, ap := range aps {
+		if ap.Addr().Unmap().Is4() == want4 {
+			out = append(out, ap)
+		}
+	}
+	return out
+}
+
+func (r *ruleRunner) warnFamilyMismatch(proto string, src netip.Addr, target string) {
+	key := "forward-family:" + src.String()
+	emit, total, suppressed := bindlog.Default.Allow(key)
+	if !emit {
+		return
+	}
+	if r.log != nil {
+		attrs := []any{"proto", proto, "local_ip", src.String(), "target", target, "count", total}
+		if suppressed > 0 {
+			attrs = append(attrs, "suppressed", suppressed)
+		}
+		r.log.Warn("forward send_through address family mismatches target", attrs...)
+	}
 }
 
 func listenNetworkAddr(proto, listen string, port int) (string, string) {

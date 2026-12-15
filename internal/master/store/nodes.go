@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -228,8 +229,8 @@ func NormalizeEgressIPs(raw string) ([]string, string, error) {
 			return nil, "", fmt.Errorf("invalid egress IP %q: must be a valid IPv4 or IPv6 address", p)
 		}
 		addr = addr.Unmap()
-		if addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
-			return nil, "", fmt.Errorf("invalid egress IP %q: loopback, multicast, and unspecified addresses are not allowed", p)
+		if addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			return nil, "", fmt.Errorf("invalid egress IP %q: loopback, multicast, broadcast, and unspecified addresses are not allowed", p)
 		}
 		norm := addr.String()
 		if _, dup := seen[norm]; dup {
@@ -241,6 +242,7 @@ func NormalizeEgressIPs(raw string) ([]string, string, error) {
 			return nil, "", fmt.Errorf("egress_ips must not exceed %d addresses", MaxNodeEgressIPs)
 		}
 	}
+	sort.Strings(out)
 	return out, strings.Join(out, ","), nil
 }
 

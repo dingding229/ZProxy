@@ -25,8 +25,9 @@ const (
 )
 
 var (
-	ErrIPv6Disabled = errors.New("forward: IPv6 disabled")
-	ErrNoResolvedIP = errors.New("forward: no IP resolved")
+	ErrIPv6Disabled          = errors.New("forward: IPv6 disabled")
+	ErrNoResolvedIP          = errors.New("forward: no IP resolved")
+	ErrAddressFamilyMismatch = errors.New("forward: target address family mismatches send_through")
 )
 
 type dnsKey struct {
@@ -150,19 +151,44 @@ func (c *DNSCache) clampTTL(ttl time.Duration) time.Duration {
 
 // ResolveAddrPort 解析 host:port（字面 IP 直接返回，域名走 TTL 缓存并在失败时回退旧值）。
 func (c *DNSCache) ResolveAddrPort(ctx context.Context, hostPort string) (netip.AddrPort, error) {
-	host, portStr, err := net.SplitHostPort(hostPort)
-	if err != nil {
-		return netip.AddrPort{}, fmt.Errorf("forward: invalid target %q: %w", hostPort, err)
-	}
-	portNum, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil || portNum == 0 {
-		return netip.AddrPort{}, fmt.Errorf("forward: invalid target port %q", hostPort)
-	}
-	addrs, err := c.ResolveHost(ctx, host, true)
+	aps, err := c.ResolveAddrPorts(ctx, hostPort)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	return netip.AddrPortFrom(addrs[0], uint16(portNum)), nil
+	return aps[0], nil
+}
+
+// ResolveAddrPorts 解析 host:port 并返回全部候选 AddrPort（去重且保持解析顺序）。
+func (c *DNSCache) ResolveAddrPorts(ctx context.Context, hostPort string) ([]netip.AddrPort, error) {
+	host, portStr, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return nil, fmt.Errorf("forward: invalid target %q: %w", hostPort, err)
+	}
+	portNum, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || portNum == 0 {
+		return nil, fmt.Errorf("forward: invalid target port %q", hostPort)
+	}
+	addrs, err := c.ResolveHost(ctx, host, true)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[netip.Addr]struct{}, len(addrs))
+	out := make([]netip.AddrPort, 0, len(addrs))
+	for _, a := range addrs {
+		u := a.Unmap()
+		if !u.IsValid() {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, netip.AddrPortFrom(u, uint16(portNum)))
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrNoResolvedIP, host)
+	}
+	return out, nil
 }
 
 // ResolveHost 解析主机名或字面 IP。allowStale=true 时在解析失败时返回上次缓存的结果。

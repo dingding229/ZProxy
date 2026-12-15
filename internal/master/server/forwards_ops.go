@@ -38,6 +38,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name           *string               `json:"name"`
 		Listen         *string               `json:"listen"`
+		SendThrough    *string               `json:"send_through"`
 		Port           *int                  `json:"port"`
 		PublicPort     *int                  `json:"public_port"`
 		PortSpan       *int                  `json:"port_span"`
@@ -118,6 +119,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	in := forwardInput{
 		Name:        existing.Name,
 		Listen:      existing.Listen,
+		SendThrough: existing.SendThrough,
 		Port:        existing.Port,
 		Network:     existing.Network,
 		Targets:     existing.Targets,
@@ -131,6 +133,9 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Listen != nil {
 		in.Listen = *req.Listen
+	}
+	if req.SendThrough != nil {
+		in.SendThrough = *req.SendThrough
 	}
 	if req.Port != nil {
 		in.Port = *req.Port
@@ -177,6 +182,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		NodeID:      existing.NodeID,
 		Name:        v.Name,
 		Listen:      v.Listen,
+		SendThrough: v.SendThrough,
 		Port:        v.Port,
 		PublicPort:  publicPort,
 		Network:     v.Network,
@@ -237,6 +243,9 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	now := store.Now()
 	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{updated}, todayMap, monthMap)
+	if len(dtos) > 0 {
+		dtos[0].Warnings = checkForwardLocalAddrWarnings(node, updated.Listen, updated.SendThrough)
+	}
 	writeJSON(w, http.StatusOK, dtos[0])
 }
 

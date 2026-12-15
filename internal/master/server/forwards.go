@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 
@@ -22,21 +21,24 @@ type forwardDTO struct {
 	RelayInbound   *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
 	RelayForwardID *int64                  `json:"relay_forward_id,omitempty"`
 	Chain          *forwardChainDTO        `json:"chain,omitempty"`
-	Name           string                  `json:"name"`
-	Listen         string                  `json:"listen"`
-	Port           int                     `json:"port"`
-	PublicPort     int                     `json:"public_port"`
-	PortEnd        int                     `json:"port_end"`
-	Network        string                  `json:"network"`
-	Targets        []wire.ForwardTarget    `json:"targets"`
-	HealthCheck    bool                    `json:"health_check"`
-	ConnLog        bool                    `json:"conn_log"`
-	UDPIdleSec     int                     `json:"udp_idle_sec"`
-	Enabled        bool                    `json:"enabled"`
-	Remark         string                  `json:"remark"`
-	Status         string                  `json:"status"`
-	Error          string                  `json:"error,omitempty"`
-	Health         []wire.TargetHealth     `json:"health,omitempty"`
+	Name              string                  `json:"name"`
+	Listen            string                  `json:"listen"`
+	SendThrough       string                  `json:"send_through,omitempty"`
+	SendThroughStatus string                  `json:"send_through_status,omitempty"`
+	Port              int                     `json:"port"`
+	PublicPort        int                     `json:"public_port"`
+	PortEnd           int                     `json:"port_end"`
+	Network           string                  `json:"network"`
+	Targets           []wire.ForwardTarget    `json:"targets"`
+	HealthCheck       bool                    `json:"health_check"`
+	ConnLog           bool                    `json:"conn_log"`
+	UDPIdleSec        int                     `json:"udp_idle_sec"`
+	Enabled           bool                    `json:"enabled"`
+	Remark            string                  `json:"remark"`
+	Status            string                  `json:"status"`
+	Error             string                  `json:"error,omitempty"`
+	Warnings          []string                `json:"warnings,omitempty"`
+	Health            []wire.TargetHealth     `json:"health,omitempty"`
 	TodayUp        int64                   `json:"today_up"`
 	TodayDown      int64                   `json:"today_down"`
 	MonthUp        int64                   `json:"month_up"`
@@ -95,6 +97,7 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 		Chain:          chainDTO,
 		Name:           f.Name,
 		Listen:         f.Listen,
+		SendThrough:    f.SendThrough,
 		Port:           f.Port,
 		PublicPort:     f.PublicPort,
 		PortEnd:        f.PortEnd(),
@@ -119,8 +122,24 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 
 func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forward, todayMap, monthMap map[int64]store.TrafficPair) []forwardDTO {
 	var chains map[int64]store.ForwardChain
+	var nodeByID map[int64]store.Node
 	if len(list) > 0 {
 		chains, _ = s.store.ResolveForwardChainsBatch(ctx)
+		needNodes := false
+		for _, f := range list {
+			if strings.TrimSpace(f.SendThrough) != "" {
+				needNodes = true
+				break
+			}
+		}
+		if needNodes {
+			if nodes, err := s.store.ListNodes(ctx); err == nil {
+				nodeByID = make(map[int64]store.Node, len(nodes))
+				for _, n := range nodes {
+					nodeByID[n.ID] = n
+				}
+			}
+		}
 	}
 	out := make([]forwardDTO, 0, len(list))
 	for _, f := range list {
@@ -138,9 +157,44 @@ func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forwa
 		if monthMap != nil {
 			mo = monthMap[f.ID]
 		}
-		out = append(out, s.toForwardDTOWithChain(f, td, mo, chPtr))
+		dto := s.toForwardDTOWithChain(f, td, mo, chPtr)
+		if strings.TrimSpace(f.SendThrough) != "" && nodeByID != nil {
+			if n, ok := nodeByID[f.NodeID]; ok {
+				if store.NodeHasCapability(n.CapabilitiesJSON, wire.CapForwardSendThrough) {
+					dto.SendThroughStatus = "applied"
+				} else {
+					dto.SendThroughStatus = "stripped"
+				}
+			}
+		}
+		out = append(out, dto)
 	}
 	return out
+}
+
+func (s *Server) attachForwardDTOWarnings(ctx context.Context, dtos []forwardDTO) []string {
+	if len(dtos) == 0 {
+		return nil
+	}
+	nodeCache := make(map[int64]store.Node)
+	var all []string
+	for i := range dtos {
+		n, ok := nodeCache[dtos[i].NodeID]
+		if !ok {
+			loaded, err := s.store.GetNode(ctx, dtos[i].NodeID)
+			if err != nil {
+				continue
+			}
+			n = loaded
+			nodeCache[dtos[i].NodeID] = n
+		}
+		ws := checkForwardLocalAddrWarnings(n, dtos[i].Listen, dtos[i].SendThrough)
+		if len(ws) > 0 {
+			dtos[i].Warnings = ws
+			all = append(all, ws...)
+		}
+	}
+	return all
 }
 
 func (s *Server) handleListForwards(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +237,7 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		RelayForwardID *int64               `json:"relay_forward_id"`
 		Name           string               `json:"name"`
 		Listen         string               `json:"listen"`
+		SendThrough    string               `json:"send_through"`
 		Port           int                  `json:"port"`
 		PublicPort     int                  `json:"public_port"`
 		Network        string               `json:"network"`
@@ -215,20 +270,24 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, ppCode, ppMsg)
 			return
 		}
-		listen := strings.TrimSpace(req.Listen)
-		if listen != "" {
-			if _, perr := netip.ParseAddr(listen); perr != nil {
-				writeError(w, http.StatusBadRequest, "bad_request", "listen must be a valid IP address")
-				return
-			}
+		listen, _, lerr := validateForwardListen(req.Listen)
+		if lerr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", lerr.Error())
+			return
+		}
+		sendThrough, serr := validateForwardSendThrough(req.SendThrough)
+		if serr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", serr.Error())
+			return
 		}
 		item := store.RelayCreateItem{
-			NodeID:     req.NodeID,
-			Port:       req.Port,
-			PublicPort: req.PublicPort,
-			Listen:     listen,
-			Name:       strings.TrimSpace(req.Name),
-			Network:    strings.TrimSpace(req.Network),
+			NodeID:      req.NodeID,
+			Port:        req.Port,
+			PublicPort:  req.PublicPort,
+			Listen:      listen,
+			SendThrough: sendThrough,
+			Name:        strings.TrimSpace(req.Name),
+			Network:     strings.TrimSpace(req.Network),
 		}
 		var (
 			created       []store.Forward
@@ -254,6 +313,9 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 		if len(dtos) == 0 {
 			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "failed to create relay forward", "handleCreateForward", errors.New("create relay forward returned empty result"), "node_id", req.NodeID)
 			return
+		}
+		if relayNode, nerr := s.store.GetNode(ctx, dtos[0].NodeID); nerr == nil {
+			dtos[0].Warnings = checkForwardLocalAddrWarnings(relayNode, dtos[0].Listen, dtos[0].SendThrough)
 		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
 			"node_id":          dtos[0].NodeID,

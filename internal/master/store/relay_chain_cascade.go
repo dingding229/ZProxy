@@ -318,11 +318,11 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE forwards
-		    SET name = ?, listen = ?, port = ?, public_port = ?, port_span = ?, network = ?, targets = ?,
+		    SET name = ?, listen = ?, send_through = ?, port = ?, public_port = ?, port_span = ?, network = ?, targets = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?,
 		        relay_inbound_id = ?, relay_forward_id = ?, updated_at = ?
 		  WHERE id = ?`,
-		f.Name, f.Listen, f.Port, f.PublicPort, portSpan, network, targetsJSON,
+		f.Name, f.Listen, f.SendThrough, f.Port, f.PublicPort, portSpan, network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
 		boolToInt(f.Enabled), f.Remark, inbVal, fwdVal, now, f.ID,
 	)

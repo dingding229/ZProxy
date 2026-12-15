@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,8 +36,9 @@ type ruleRunner struct {
 
 	onConnEvent func(wire.ConnEvent)
 
-	connLog    atomic.Bool
-	udpIdleSec atomic.Int64
+	connLog     atomic.Bool
+	udpIdleSec  atomic.Int64
+	sendThrough atomic.Pointer[netip.Addr]
 
 	up   atomic.Uint64
 	down atomic.Uint64
@@ -63,7 +65,35 @@ type ruleRunner struct {
 	wg     sync.WaitGroup
 }
 
+func (r *ruleRunner) setSendThrough(raw string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		r.sendThrough.Store(nil)
+		return
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" {
+		r.sendThrough.Store(nil)
+		return
+	}
+	u := addr.Unmap()
+	if u.IsUnspecified() || u.IsMulticast() {
+		r.sendThrough.Store(nil)
+		return
+	}
+	r.sendThrough.Store(&u)
+}
+
+func (r *ruleRunner) getSendThrough() (netip.Addr, bool) {
+	p := r.sendThrough.Load()
+	if p == nil || !p.IsValid() {
+		return netip.Addr{}, false
+	}
+	return *p, true
+}
+
 func (r *ruleRunner) UpdateInPlace(ctx context.Context, spec wire.ForwardSpec) {
+	r.setSendThrough(spec.SendThrough)
 	r.balancer.Update(spec.Balance, spec.Targets)
 	r.connLog.Store(spec.ConnLog)
 	r.udpIdleSec.Store(int64(spec.UDPIdleSec))
@@ -291,7 +321,6 @@ func (m *Manager) startRuleWithRetry(ctx context.Context, spec wire.ForwardSpec,
 func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen string) (*ruleRunner, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	bal := NewBalancer(spec.Balance, spec.Targets)
-	hc := NewHealthChecker(spec.ID, spec.Network, m.dns, bal)
 
 	var rlog *slog.Logger
 	if m.log != nil {
@@ -307,13 +336,22 @@ func (m *Manager) startRule(ctx context.Context, spec wire.ForwardSpec, listen s
 		tracker:     m.tracker,
 		ipBlocker:   m.ipBlocker.Load(),
 		balancer:    bal,
-		health:      hc,
 		log:         rlog,
 		onConnEvent: m.recordConnEvent,
 		cancel:      cancel,
 	}
+	r.setSendThrough(spec.SendThrough)
 	r.connLog.Store(spec.ConnLog)
 	r.udpIdleSec.Store(int64(spec.UDPIdleSec))
+	hc := NewHealthChecker(
+		spec.ID,
+		spec.Network,
+		m.dns,
+		bal,
+		WithHealthDial(r.dialHealthTCP),
+		WithHealthSendThrough(r.getSendThrough),
+	)
+	r.health = hc
 
 	if spec.Network == wire.ForwardNetTCP || spec.Network == wire.ForwardNetTCPUDP {
 		var inheritedTCP *net.TCPListener

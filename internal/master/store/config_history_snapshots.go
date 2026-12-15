@@ -46,6 +46,7 @@ type ForwardSnapshot struct {
 	NodeID         int64           `json:"node_id"`
 	Name           string          `json:"name"`
 	Listen         string          `json:"listen"`
+	SendThrough    string          `json:"send_through,omitempty"`
 	Port           int             `json:"port"`
 	PublicPort     int             `json:"public_port,omitempty"`
 	PortSpan       int             `json:"port_span"`
@@ -78,6 +79,7 @@ func makeForwardSnapshot(f Forward) ForwardSnapshot {
 		NodeID:         f.NodeID,
 		Name:           f.Name,
 		Listen:         f.Listen,
+		SendThrough:    f.SendThrough,
 		Port:           f.Port,
 		PublicPort:     f.PublicPort,
 		PortSpan:       span,

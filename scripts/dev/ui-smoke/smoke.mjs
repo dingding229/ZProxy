@@ -2306,6 +2306,7 @@ async function main() {
       await runInteractionSelectPopInDialog(authCtx),
       await runInteractionProtoSel(authCtx),
       await runInteractionFwdTargetMultiHop(authCtx),
+      await runInteractionFwdIP(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionCFIPsSettings(authCtx),
       await runInteractionPortalUI1(browser, authCtx),
@@ -6011,6 +6012,172 @@ async function runInteractionProtoSel(authCtx) {
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionFwdIP(authCtx) {
+  const name = 'interaction:fwdip-listen-egress-selectors'
+  const page = await authCtx.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const nodeId = SEED_IDS.node_id || 1
+  let origFwdId = 0
+  let origListen = '::'
+  let origSendThrough = ''
+  let origNodeEgress = ''
+
+  try {
+    // 1. 转发表单：选择入口 IP 与出口 IP，保存后回显正确
+    await page.goto(`${BASE_URL}/forwards`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+
+    const fwdInfo = await page.evaluate(async () => {
+      const r = await fetch('/api/forwards')
+      if (!r.ok) return null
+      const d = await r.json()
+      const list = d.forwards || []
+      return list[0] || null
+    })
+    if (fwdInfo) {
+      origFwdId = fwdInfo.id
+      origListen = fwdInfo.listen || '::'
+      origSendThrough = fwdInfo.send_through || ''
+    }
+
+    const editBtn = page.getByRole('button', { name: '编辑转发' }).first()
+    await editBtn.waitFor({ state: 'visible', timeout: 10000 })
+    await editBtn.click()
+
+    const dlg = page.locator('[role="dialog"]').first()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+
+    // 选择入口 IP：仅 IPv4 全部（0.0.0.0）
+    const listenTrigger = dlg.locator('#ff-listen')
+    await listenTrigger.waitFor({ state: 'visible', timeout: 5000 })
+    await listenTrigger.click()
+    const listenMenu = page.locator('body > [role="listbox"]').first()
+    await listenMenu.waitFor({ state: 'visible', timeout: 5000 })
+    await listenMenu.getByRole('option', { name: /0\.0\.0\.0/ }).click()
+    await listenMenu.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 选择出口 IP（若节点支持能力则填自定义 IP，否则验证禁用提示）
+    const stTrigger = dlg.locator('#ff-send-through')
+    await stTrigger.waitFor({ state: 'visible', timeout: 5000 })
+    const stDisabled = await stTrigger.isDisabled()
+    let expectedST = ''
+    if (!stDisabled) {
+      await stTrigger.click()
+      const stMenu = page.locator('body > [role="listbox"]').first()
+      await stMenu.waitFor({ state: 'visible', timeout: 5000 })
+      await stMenu.getByRole('option', { name: /自定义/ }).click()
+      await stMenu.waitFor({ state: 'hidden', timeout: 5000 })
+      const stCustom = dlg.locator('#ff-send-through-custom')
+      await stCustom.waitFor({ state: 'visible', timeout: 5000 })
+      expectedST = '203.0.113.20'
+      await stCustom.fill(expectedST)
+    }
+
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdip-forward-form-light.png'), fullPage: false })
+
+    await dlg.getByRole('button', { name: '保存并下发' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 重新打开编辑，验证回显正确
+    await editBtn.click()
+    const dlg2 = page.locator('[role="dialog"]').first()
+    await dlg2.waitFor({ state: 'visible', timeout: 8000 })
+    const listenAfter = ((await dlg2.locator('#ff-listen').innerText()) || '').trim()
+    if (!listenAfter.includes('0.0.0.0')) {
+      issues.push(`转发入口 IP 保存后未回显 0.0.0.0: got=${JSON.stringify(listenAfter)}`)
+    }
+    if (expectedST) {
+      const stCustomAfter = await dlg2.locator('#ff-send-through-custom').inputValue().catch(() => '')
+      if (stCustomAfter.trim() !== expectedST) {
+        issues.push(`转发出口 IP 保存后未回显 ${expectedST}: got=${JSON.stringify(stCustomAfter)}`)
+      }
+    }
+    await dlg2.getByRole('button', { name: '取消' }).click()
+    await dlg2.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 2. 节点编辑：勾选出口 IP 候选芯片 + 添加自定义 IP，保存后回显正确
+    await page.goto(`${BASE_URL}/nodes/${nodeId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    origNodeEgress = await page.evaluate(async (nid) => {
+      const r = await fetch(`/api/nodes/${nid}`)
+      if (!r.ok) return ''
+      const d = await r.json()
+      return d.egress_ips || ''
+    }, nodeId)
+
+    await page.getByRole('button', { name: '编辑' }).first().click()
+    const nodeDlg = page.locator('[role="dialog"]').first()
+    await nodeDlg.waitFor({ state: 'visible', timeout: 8000 })
+
+    const egressInput = nodeDlg.locator('#edit-node-egress-ips')
+    await egressInput.scrollIntoViewIfNeeded()
+    await egressInput.waitFor({ state: 'visible', timeout: 5000 })
+
+    // 若存在候选芯片，勾选第一个
+    const firstCand = nodeDlg.locator('[role="checkbox"]').first()
+    if ((await firstCand.count()) > 0 && (await firstCand.getAttribute('aria-checked')) !== 'true') {
+      await firstCand.click()
+    }
+    // 添加自定义出口 IP
+    await egressInput.fill('203.0.113.88')
+    await egressInput.press('Enter')
+    await nodeDlg.getByText('203.0.113.88').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'fwdip-node-edit-light.png'), fullPage: false })
+
+    await nodeDlg.getByRole('button', { name: '保存' }).click()
+    await nodeDlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 重新打开编辑，验证 203.0.113.88 芯片回显正确
+    await page.getByRole('button', { name: '编辑' }).first().click()
+    const nodeDlg2 = page.locator('[role="dialog"]').first()
+    await nodeDlg2.waitFor({ state: 'visible', timeout: 8000 })
+    await nodeDlg2.locator('#edit-node-egress-ips').scrollIntoViewIfNeeded()
+    await nodeDlg2.getByText('203.0.113.88').first().waitFor({ state: 'visible', timeout: 5000 })
+    await nodeDlg2.getByRole('button', { name: '取消' }).click()
+    await nodeDlg2.waitFor({ state: 'hidden', timeout: 5000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    if (origFwdId > 0) {
+      await page
+        .evaluate(
+          async ({ id, listen, send_through }) => {
+            await fetch(`/api/forwards/${id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+              body: JSON.stringify({ listen, send_through }),
+            }).catch(() => {})
+          },
+          { id: origFwdId, listen: origListen, send_through: origSendThrough },
+        )
+        .catch(() => {})
+    }
+    await page
+      .evaluate(
+        async ({ nid, egress_ips }) => {
+          await fetch(`/api/nodes/${nid}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+            body: JSON.stringify({ egress_ips }),
+          }).catch(() => {})
+        },
+        { nid: nodeId, egress_ips: origNodeEgress },
+      )
+      .catch(() => {})
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

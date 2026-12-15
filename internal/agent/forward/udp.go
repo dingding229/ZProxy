@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zproxy/internal/core"
+	"zproxy/internal/core/outbound/bindlog"
 	"zproxy/internal/core/tracker"
 	"zproxy/internal/safego"
 	"zproxy/internal/wire"
@@ -222,14 +223,34 @@ func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip
 	target := cands[0]
 
 	resolveCtx, cancel := context.WithTimeout(ctx, tcpDialTimeout)
-	ap, err := r.dns.ResolveAddrPort(resolveCtx, target)
+	aps, err := r.dns.ResolveAddrPorts(resolveCtx, target)
 	cancel()
 	if err != nil {
 		return nil
 	}
-	upConn, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(ap))
-	if err != nil {
-		return nil
+	var upConn *net.UDPConn
+	if srcAddr, hasSrc := r.getSendThrough(); hasSrc {
+		matched := filterAddrPortsByFamily(aps, srcAddr)
+		if len(matched) == 0 {
+			r.warnFamilyMismatch("udp", srcAddr, target)
+			return nil
+		}
+		network := "udp4"
+		if srcAddr.Is6() {
+			network = "udp6"
+		}
+		laddr := &net.UDPAddr{IP: net.IP(srcAddr.AsSlice())}
+		upConn, err = net.DialUDP(network, laddr, net.UDPAddrFromAddrPort(matched[0]))
+		if err != nil {
+			bindlog.WarnIfLocalBindError("forward udp dial bind failed", srcAddr.String(), err,
+				"forward_id", r.id, "tag", r.tag, "target", target, "candidate", matched[0].String())
+			return nil
+		}
+	} else {
+		upConn, err = net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(aps[0]))
+		if err != nil {
+			return nil
+		}
 	}
 
 	sess := &udpSession{

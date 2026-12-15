@@ -71,6 +71,8 @@ const (
 	// SNELLSNIFF
 	CapSnellSniff    = "snell.sniff.v1"     // 节点支持 Snell TCP 透明重定向协议识别（SNELLSNIFF）
 	CapSnellSniffUDP = "snell.sniff_udp.v1" // 节点支持 Snell UDP TPROXY 协议识别（SNELLSNIFF）
+	// FWDIP
+	CapForwardSendThrough = "forward.send_through.v1" // 节点支持转发规则绑定出口源 IP（FWDIP）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -220,6 +222,8 @@ type ForwardSpec struct {
 	ConnLog bool `json:"conn_log"`
 	// UDPIdleSec 是 UDP 会话空闲超时，0 表示默认 60 秒。
 	UDPIdleSec int `json:"udp_idle_sec,omitempty"`
+	// SendThrough 转发连接目标时绑定的本机出口源 IP；空串表示由系统默认路由决定（FWDIP）。
+	SendThrough string `json:"send_through,omitempty"`
 }
 
 type ForwardTarget struct {

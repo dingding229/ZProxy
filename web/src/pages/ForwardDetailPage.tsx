@@ -220,6 +220,13 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
             </Link>
             {' · '}
             {formatForwardListen(fwd.listen, fwd.port, fwd.port_end, fwd.public_port)}
+            {fwd.send_through ? (
+              <>
+                {' · 出口 '}
+                {fwd.send_through}
+                {fwd.send_through_status === 'stripped' ? '（旧 Agent 未生效）' : ''}
+              </>
+            ) : null}
             {' · '}
             {formatForwardNetwork(fwd.network)}
             {isRelay && (fwd.relay_inbound || fwd.relay_forward_id || (fwd.chain?.hops?.length ?? 0) > 0) ? (

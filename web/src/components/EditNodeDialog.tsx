@@ -23,6 +23,7 @@ import {
   type NodeQuotaFormState,
 } from './nodes/nodeQuotaForm'
 import { NodeRegionSelect } from './nodes/NodeRegionSelect'
+import { NodeEgressIPPicker } from './nodes/NodeEgressIPPicker'
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
@@ -58,6 +59,7 @@ export function EditNodeDialog({
     handleSubmit,
     reset,
     setValue,
+    watch,
     formState: { errors, isDirty },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
@@ -246,14 +248,13 @@ export function EditNodeDialog({
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="edit-node-egress-ips">出口 IP（可选）</Label>
-            <textarea
+            <NodeEgressIPPicker
               id="edit-node-egress-ips"
-              rows={2}
-              className="tabular-mono w-full rounded-[6px] border border-input bg-background px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              placeholder="多个 IPv4 / IPv6 用逗号或换行分隔，例如：203.0.113.10, 2001:db8::1"
-              autoComplete="off"
-              spellCheck={false}
-              {...register('egress_ips')}
+              node={node}
+              value={watch('egress_ips') ?? ''}
+              onChange={(next) =>
+                setValue('egress_ips', next, { shouldDirty: true, shouldValidate: true })
+              }
             />
             {errors.egress_ips ? (
               <p className="m-0 text-[11.5px] text-destructive">{errors.egress_ips.message}</p>

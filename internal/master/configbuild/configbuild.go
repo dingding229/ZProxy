@@ -41,9 +41,10 @@ type Input struct {
 	Outbound      *wire.OutboundSpec
 	Log           *wire.LogSpec
 	Probes        *wire.ProbeSpec
-	Outbounds     []wire.OutboundItem
-	Routing       *wire.RoutingSpec
-	GeoData       *wire.GeoDataSpec
+	Outbounds                  []wire.OutboundItem
+	Routing                    *wire.RoutingSpec
+	GeoData                    *wire.GeoDataSpec
+	SupportsForwardSendThrough bool // 节点具备 forward.send_through.v1 能力时才下发 ForwardSpec.SendThrough（FWDIP）
 }
 
 // CertResolver 将入站 settings_json 中的 cert_id 展开为内联 cert_pem / key_pem，使 Agent 无感知。
@@ -200,9 +201,10 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 			Outbound:      outbound,
 			Log:           logSpec,
 			Probes:        probes,
-			Outbounds:     outbounds,
-			Routing:       routingSpec,
-			GeoData:       geoData,
+			Outbounds:                  outbounds,
+			Routing:                    routingSpec,
+			GeoData:                    geoData,
+			SupportsForwardSendThrough: store.NodeHasCapability(node.CapabilitiesJSON, wire.CapForwardSendThrough),
 		}),
 		Skipped: skipped,
 	}, nil
@@ -421,12 +423,16 @@ func Build(in Input) wire.ConfigApply {
 				listen = "::"
 			}
 			balance := wire.BalanceRoundRobin
+			sendThrough := ""
+			if in.SupportsForwardSendThrough {
+				sendThrough = strings.TrimSpace(f.SendThrough)
+			}
 			if f.PortSpan > 1 && (f.RelayInboundID != nil || f.RelayForwardID != nil) {
 				rc, ok := in.RelayLandings[f.ID]
 				if !ok && f.RelayInboundID != nil {
 					rc = in.RelayLandings[*f.RelayInboundID]
 				}
-				expanded := expandRangeRelayForward(f, listen, balance, rc, in.Users)
+				expanded := expandRangeRelayForward(f, listen, sendThrough, balance, rc, in.Users)
 				out.Forwards = append(out.Forwards, expanded...)
 				continue
 			}
@@ -442,6 +448,7 @@ func Build(in Input) wire.ConfigApply {
 				HealthCheck: f.HealthCheck,
 				ConnLog:     f.ConnLog,
 				UDPIdleSec:  f.UDPIdleSec,
+				SendThrough: sendThrough,
 			})
 		}
 	}
@@ -496,7 +503,7 @@ func selectInboundUsers(
 
 func expandRangeRelayForward(
 	f store.Forward,
-	listen, balance string,
+	listen, sendThrough, balance string,
 	rc RelayLandingContext,
 	users []store.User,
 ) []wire.ForwardSpec {
@@ -575,6 +582,7 @@ func expandRangeRelayForward(
 			HealthCheck: f.HealthCheck,
 			ConnLog:     f.ConnLog,
 			UDPIdleSec:  f.UDPIdleSec,
+			SendThrough: sendThrough,
 		})
 	}
 	return out

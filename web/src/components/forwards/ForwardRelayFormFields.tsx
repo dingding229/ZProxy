@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react'
+import type { NodeItem } from '@/api/nodes'
 import type { Forward, ForwardNetwork } from '@/api/types'
 import {
   formatForwardNetwork,
@@ -10,6 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
+import { ForwardListenIPField, ForwardSendThroughField } from './ForwardIPSelectors'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
 
 export function ForwardToggleRow({
@@ -42,6 +44,7 @@ export function ForwardToggleRow({
 
 export function ForwardRelayFormFields({
   existing,
+  selectedNode,
   relayTargetType,
   onRelayTargetTypeChange,
   relayTargetInboundId,
@@ -54,6 +57,8 @@ export function ForwardRelayFormFields({
   onNameChange,
   listen,
   onListenChange,
+  sendThrough,
+  onSendThroughChange,
   port,
   onPortChange,
   publicPort,
@@ -74,6 +79,7 @@ export function ForwardRelayFormFields({
   errors,
 }: {
   existing?: Forward | null
+  selectedNode: NodeItem | null
   relayTargetType: 'inbound' | 'forward'
   onRelayTargetTypeChange: (v: 'inbound' | 'forward') => void
   relayTargetInboundId: number
@@ -91,6 +97,8 @@ export function ForwardRelayFormFields({
   onNameChange: (v: string) => void
   listen: string
   onListenChange: (v: string) => void
+  sendThrough: string
+  onSendThroughChange: (v: string) => void
   port: string
   onPortChange: (v: string) => void
   publicPort: string
@@ -180,17 +188,13 @@ export function ForwardRelayFormFields({
         {errors.name && <p className="text-[12px] text-destructive">{errors.name}</p>}
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ff-listen">监听 IP</Label>
-        <Input
-          id="ff-listen"
-          className="tabular-mono"
-          value={listen}
-          onChange={(e) => onListenChange(e.target.value)}
-          placeholder="::"
-        />
-        <p className="text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
-      </div>
+      <ForwardListenIPField
+        id="ff-listen"
+        value={listen}
+        onChange={onListenChange}
+        node={selectedNode}
+        error={errors.listen}
+      />
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="ff-port">{relayRangeSpan > 0 ? '起始端口' : '监听端口'}</Label>
@@ -214,6 +218,16 @@ export function ForwardRelayFormFields({
         ) : (
           <p className="text-[11px] text-muted-foreground">范围 1–65535</p>
         )}
+      </div>
+
+      <div className="sm:col-span-2">
+        <ForwardSendThroughField
+          id="ff-send-through"
+          value={sendThrough}
+          onChange={onSendThroughChange}
+          node={selectedNode}
+          error={errors.send_through}
+        />
       </div>
 
       <div className="sm:col-span-2">

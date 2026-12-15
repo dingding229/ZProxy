@@ -540,7 +540,7 @@ func run(cfgPath string) error {
 		},
 	})
 
-	caps := []string{wire.CapOutboundSendThroughDual, wire.CapAccessRuleDomainRegex}
+	caps := []string{wire.CapOutboundSendThroughDual, wire.CapAccessRuleDomainRegex, wire.CapForwardSendThrough}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
 		if tcpOK, udpOK := snell.ProbeSnellSniffCapabilities(log); tcpOK {

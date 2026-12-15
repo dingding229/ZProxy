@@ -8,6 +8,21 @@
 
 ---
 
+## [1.0.9] - 2026-12-15
+
+Master 1.0.9 / Agent 1.0.3（转发出口 IP 需 Agent 1.0.3+）
+
+Master 1.0.9 / Agent 1.0.3（转发出口源 IP 需 Agent 1.0.3+）
+
+### 新增
+- **转发规则支持入口监听 IP 与出口源 IP 绑定（FWDIP，出口源 IP 需 Agent 1.0.3+）**：
+  - 数据库迁移 `00012_forward_send_through.sql` 为 `forwards` 表新增 `send_through` 列（默认空串，接入配置历史快照/回滚及单跳/多跳中转全路径）。
+  - 转发创建/编辑 API（`POST/PUT /api/forwards`、`POST /api/inbounds/{id}/relays`、`POST /api/forwards/{id}/relays`）支持校验 `listen` 与 `send_through`（拒绝组播、广播、带 zone 地址，`send_through` 另拒绝 `0.0.0.0`/`::`）；地址不在节点 `local_addrs` 中时允许保存并在响应返回非阻断 `warnings`。
+  - Agent 转发内核（TCP、UDP 与健康检查）支持绑定 `send_through` 本机源地址与原地热更新（不影响平滑升级 FD 交接），目标地址族不匹配或绑定失败显式报错并限流记 WARN、绝不静默回退；Agent 上报能力 `forward.send_through.v1`，主控对旧 Agent 自动剥离 `SendThrough` 并在 DTO 返回 `send_through_status=stripped`。
+  - 节点 `egress_ips` 保存时校验合法性（拒绝广播/组播/回环/未指定/zone）并自动去重排序。
+
+---
+
 ## [1.0.8] - 2026-12-15
 
 Master 1.0.8（仅主控，Agent 保持 1.0.2）

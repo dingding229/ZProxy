@@ -6,6 +6,7 @@ import { useCreateForward, useForwards, useUpdateForward } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward, ForwardNetwork } from '@/api/types'
 import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
+import { reconcileForwardIPsOnNodeChange } from '@/lib/forwardIp'
 import {
   formatRelayApiError,
   formatUpstreamForwardOptionLabel,
@@ -74,6 +75,7 @@ export function ForwardFormDialog({
   const [relayTargetForwardId, setRelayTargetForwardId] = useState<number>(0)
   const [name, setName] = useState('')
   const [listen, setListen] = useState('::')
+  const [sendThrough, setSendThrough] = useState('')
   const [port, setPort] = useState('18443')
   const [publicPort, setPublicPort] = useState('')
   const [network, setNetwork] = useState<ForwardNetwork>('tcp+udp')
@@ -92,6 +94,7 @@ export function ForwardFormDialog({
     relayTargetForwardId,
     name,
     listen,
+    sendThrough,
     port,
     publicPort,
     network,
@@ -119,6 +122,7 @@ export function ForwardFormDialog({
       }
       setName(existing.name)
       setListen(existing.listen || '::')
+      setSendThrough(existing.send_through || '')
       setPort(String(existing.port))
       setPublicPort(existing.public_port && existing.public_port > 0 ? String(existing.public_port) : '')
       setNetwork(
@@ -145,6 +149,7 @@ export function ForwardFormDialog({
       setNodeId(initialNode ? String(initialNode) : '')
       setName('')
       setListen('::')
+      setSendThrough('')
       setPort('18443')
       setPublicPort('')
       setNetwork('tcp+udp')
@@ -337,9 +342,10 @@ export function ForwardFormDialog({
             relayTargetType === 'forward'
               ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)
               : relayTargetInboundId > 0 && relayTargetInboundId !== (existing.relay_inbound_id ?? 0)
-          await updateMut.mutateAsync({
+          const saved = await updateMut.mutateAsync({
             name: name.trim(),
             listen: listen.trim() || '::',
+            send_through: sendThrough.trim(),
             port: portNum,
             public_port: publicPortNum,
             network: effNet,
@@ -354,14 +360,18 @@ export function ForwardFormDialog({
             remark: remark.trim(),
           })
           toast.success('转发已更新并下发')
+          if (saved.warnings.length > 0) {
+            toast.warning(saved.warnings.join('；'))
+          }
         } else {
           const cleaned = targets.map((t) => ({
             addr: t.addr.trim(),
             weight: Number(t.weight || 1),
           }))
-          await updateMut.mutateAsync({
+          const saved = await updateMut.mutateAsync({
             name: name.trim(),
             listen: listen.trim() || '::',
+            send_through: sendThrough.trim(),
             port: portNum,
             public_port: publicPortNum,
             network,
@@ -372,16 +382,20 @@ export function ForwardFormDialog({
             remark: remark.trim(),
           })
           toast.success('转发规则已更新（原地热更新不断连）')
+          if (saved.warnings.length > 0) {
+            toast.warning(saved.warnings.join('；'))
+          }
         }
       } else {
         const cleaned = targets.map((t) => ({
           addr: t.addr.trim(),
           weight: Number(t.weight || 1),
         }))
-        await createMut.mutateAsync({
+        const saved = await createMut.mutateAsync({
           node_id: Number(nodeId),
           name: name.trim(),
           listen: listen.trim() || '::',
+          send_through: sendThrough.trim(),
           port: portNum,
           public_port: publicPortNum,
           network,
@@ -393,6 +407,9 @@ export function ForwardFormDialog({
           remark: remark.trim(),
         })
         toast.success('通用转发规则已创建并下发')
+        if (saved.warnings.length > 0) {
+          toast.warning(saved.warnings.join('；'))
+        }
         onCreated?.()
       }
       onOpenChange(false)
@@ -413,6 +430,19 @@ export function ForwardFormDialog({
         toast.error('保存转发规则失败')
       }
     }
+  }
+
+  const selectedNode = useMemo(
+    () => nodeMap.get(Number(nodeId)) ?? null,
+    [nodeMap, nodeId],
+  )
+
+  const handleNodeIdChange = (nextId: string) => {
+    setNodeId(nextId)
+    const nextNode = nodeMap.get(Number(nextId)) ?? null
+    const reconciled = reconcileForwardIPsOnNodeChange(listen, sendThrough, nextNode)
+    setListen(reconciled.listen)
+    setSendThrough(reconciled.sendThrough)
   }
 
   const title = isEdit
@@ -450,6 +480,7 @@ export function ForwardFormDialog({
         {isRelay ? (
           <ForwardRelayFormFields
             existing={existing}
+            selectedNode={selectedNode}
             relayTargetType={relayTargetType}
             onRelayTargetTypeChange={setRelayTargetType}
             relayTargetInboundId={relayTargetInboundId}
@@ -467,6 +498,8 @@ export function ForwardFormDialog({
             onNameChange={setName}
             listen={listen}
             onListenChange={setListen}
+            sendThrough={sendThrough}
+            onSendThroughChange={setSendThrough}
             port={port}
             onPortChange={setPort}
             publicPort={publicPort}
@@ -490,12 +523,15 @@ export function ForwardFormDialog({
           <ForwardGenericFormFields
             isEdit={isEdit}
             nodeId={nodeId}
-            onNodeIdChange={setNodeId}
+            onNodeIdChange={handleNodeIdChange}
             nodeOptions={nodeOptions}
+            selectedNode={selectedNode}
             name={name}
             onNameChange={setName}
             listen={listen}
             onListenChange={setListen}
+            sendThrough={sendThrough}
+            onSendThroughChange={setSendThrough}
             port={port}
             onPortChange={setPort}
             publicPort={publicPort}

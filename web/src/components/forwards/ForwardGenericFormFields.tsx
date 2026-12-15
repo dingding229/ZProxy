@@ -1,5 +1,6 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react'
+import type { NodeItem } from '@/api/nodes'
 import type { ForwardNetwork } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
+import { ForwardListenIPField, ForwardSendThroughField } from './ForwardIPSelectors'
 import { ForwardToggleRow } from './ForwardRelayFormFields'
 
 export interface TargetDraft {
@@ -20,10 +22,13 @@ export function ForwardGenericFormFields({
   nodeId,
   onNodeIdChange,
   nodeOptions,
+  selectedNode,
   name,
   onNameChange,
   listen,
   onListenChange,
+  sendThrough,
+  onSendThroughChange,
   port,
   onPortChange,
   publicPort,
@@ -46,10 +51,13 @@ export function ForwardGenericFormFields({
   nodeId: string
   onNodeIdChange: (v: string) => void
   nodeOptions: Array<{ value: string; label: string }>
+  selectedNode: NodeItem | null
   name: string
   onNameChange: (v: string) => void
   listen: string
   onListenChange: (v: string) => void
+  sendThrough: string
+  onSendThroughChange: (v: string) => void
   port: string
   onPortChange: (v: string) => void
   publicPort: string
@@ -108,17 +116,13 @@ export function ForwardGenericFormFields({
         {errors.name && <p className="text-[12px] text-destructive">{errors.name}</p>}
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ff-listen">监听 IP</Label>
-        <Input
-          id="ff-listen"
-          className="tabular-mono"
-          value={listen}
-          onChange={(e) => onListenChange(e.target.value)}
-          placeholder="::"
-        />
-        <p className="text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
-      </div>
+      <ForwardListenIPField
+        id="ff-listen"
+        value={listen}
+        onChange={onListenChange}
+        node={selectedNode}
+        error={errors.listen}
+      />
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="ff-port">监听端口</Label>
@@ -151,6 +155,14 @@ export function ForwardGenericFormFields({
           ]}
         />
       </div>
+
+      <ForwardSendThroughField
+        id="ff-send-through"
+        value={sendThrough}
+        onChange={onSendThroughChange}
+        node={selectedNode}
+        error={errors.send_through}
+      />
 
       <div className="sm:col-span-2 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">

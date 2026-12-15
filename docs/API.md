@@ -134,9 +134,9 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`local_addrs`（Agent 上报的本机可用出口 IPv4/IPv6 列表，含 `ip`/`iface`/`family`/`scope`）、`warp_statuses`、中转地址 `relay_address`、手工出口 IP `egress_ips`、检测到的出口 IP `reported_ipv4`/`reported_ipv6`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
-| `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，自动规范化去重，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
+| `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，逐项校验合法性并自动规范化去重排序，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
 | `GET /api/nodes/{id}` | 获取单个节点详情（含 `relay_address`、`egress_ips`、`local_addrs`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
-| `PUT /api/nodes/{id}` | 更新节点名称、地址、`relay_address`、`egress_ips`（支持逗号/换行分隔的多个 IPv4/IPv6，非法返回 `400 invalid_egress_ips`；变更后自动向全节点推送更新后的 IP 封禁白名单）、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
+| `PUT /api/nodes/{id}` | 更新节点名称、地址、`relay_address`、`egress_ips`（支持逗号/换行分隔的多个 IPv4/IPv6，自动去重排序，非法返回 `400 invalid_egress_ips`；变更后自动向全节点推送更新后的 IP 封禁白名单）、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
 | `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
 | `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
 | `GET /api/nodes/{id}/status` | 获取节点最近一次心跳与 `config.result` 应用结果。 |
@@ -259,10 +259,10 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>`）；每条转发包含 `port`、`public_port`（对外映射端口，`0` 表示与监听端口相同）、`port_end`、以及中转链路字段 `relay_forward_id` 与 `chain`（`{hops: [{forward_id, node_id, node_name, port, port_end}], inbound: {...}}`）。 |
-| `POST /api/forwards` | 创建端口转发（`201 Created`），可选 `public_port`（`0` 或 `1–65535`，对外端口映射）；传 `relay_inbound_id` 或 `relay_forward_id`（二选一）可创建单跳或多层中转转发（总跳数 ≤ 5，超限返回 `400 forward_chain_too_long`，成环返回 `400`，`network` 须为上游子集）；端口冲突返回 `409 port_conflict`。 |
-| `GET /api/forwards/{id}` | 获取单条转发详情（含 `port_end`、`relay_forward_id`、`chain`）。 |
-| `PUT /api/forwards/{id}` | 更新转发规则并级联重建下游转发；中转入口可修改 `port`、`network` 及目标（`relay_inbound_id` / `relay_forward_id`），`port_span` / `targets` / `balance` 锁定（`400 relay_locked`）。 |
+| `GET /api/forwards` | 列出全部端口转发（支持 `?node_id=<id>`）；每条转发包含 `listen`（入口监听 IP，默认 `"::"`）、`send_through`（可选出口源 IP）、`send_through_status`（`applied` / `stripped`，配置了 `send_through` 时返回；旧 Agent 无 `forward.send_through.v1` 能力时自动剥离并显示 `stripped`）、`port`、`public_port`（对外映射端口，`0` 表示与监听端口相同）、`port_end`、以及中转链路字段 `relay_forward_id` 与 `chain`（`{hops: [{forward_id, node_id, node_name, port, port_end}], inbound: {...}}`）。 |
+| `POST /api/forwards` | 创建端口转发（`201 Created`），可选 `listen`（入口监听 IP，空串默认 `"::"`，拒绝组播/广播/zone）、`send_through`（出口源 IP，空串为系统默认，拒绝 `0.0.0.0`/`::`/组播/广播/zone；不在节点 `local_addrs` 时允许保存并返回非阻断 `warnings`）、`public_port`（`0` 或 `1–65535`，对外端口映射）；传 `relay_inbound_id` 或 `relay_forward_id`（二选一）可创建单跳或多层中转转发（总跳数 ≤ 5，超限返回 `400 forward_chain_too_long`，成环返回 `400`，`network` 须为上游子集）；端口冲突返回 `409 port_conflict`。 |
+| `GET /api/forwards/{id}` | 获取单条转发详情（含 `listen`、`send_through`、`send_through_status`、`port_end`、`relay_forward_id`、`chain`）。 |
+| `PUT /api/forwards/{id}` | 更新转发规则并级联重建下游转发；支持修改 `listen`、`send_through`（不在节点 `local_addrs` 时返回 `warnings`）、`port`、`network` 及目标（`relay_inbound_id` / `relay_forward_id`），`port_span` / `targets` / `balance` 锁定（`400 relay_locked`）。 |
 | `DELETE /api/forwards/{id}` | 删除转发规则并推送配置；若被下游多层转发引用返回 `409 forward_in_use`（`error.details.downstreams` 列出引用它的下游转发 `id` / `name` / `node_id` / `node_name`）。 |
 | `POST /api/forwards/{id}/enable` | 启用转发规则并级联恢复下游转发下发。 |
 | `POST /api/forwards/{id}/disable` | 停用转发规则并级联暂停下游转发下发。 |

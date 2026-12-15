@@ -95,6 +95,12 @@ export const forwardSchema = z.object({
       return v
     }),
   listen: z.string(),
+  send_through: z.string().optional().default(''),
+  send_through_status: z.enum(['', 'applied', 'stripped']).optional().default(''),
+  warnings: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
   port: z.number().int(),
   public_port: z.number().int().optional().default(0),
   port_end: z.number().int().optional(),
@@ -135,6 +141,7 @@ export const createForwardRequestSchema = z.object({
   node_id: z.number().int().positive(),
   name: z.string().trim().optional(),
   listen: z.string().optional(),
+  send_through: z.string().optional(),
   port: z.number().int().min(0).max(65535),
   public_port: z.number().int().min(0).max(65535).optional(),
   network: forwardNetworkSchema.optional(),
@@ -152,6 +159,7 @@ export type CreateForwardRequest = z.infer<typeof createForwardRequestSchema>
 export const updateForwardRequestSchema = z.object({
   name: z.string().trim().min(1).optional(),
   listen: z.string().optional(),
+  send_through: z.string().optional(),
   port: z.number().int().min(1).max(65535).optional(),
   public_port: z.number().int().min(0).max(65535).optional(),
   network: forwardNetworkSchema.optional(),

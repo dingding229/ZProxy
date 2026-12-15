@@ -76,7 +76,7 @@ func TestNormalizeEgressIPs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeEgressIPs valid: %v", err)
 	}
-	want := []string{"203.0.113.10", "2001:db8::1", "198.51.100.2", "10.10.0.5"}
+	want := []string{"10.10.0.5", "198.51.100.2", "2001:db8::1", "203.0.113.10"}
 	if !reflect.DeepEqual(ips, want) {
 		t.Fatalf("got %v, want %v", ips, want)
 	}
@@ -84,7 +84,7 @@ func TestNormalizeEgressIPs(t *testing.T) {
 		t.Fatalf("joined = %q, want %q", joined, strings.Join(want, ","))
 	}
 
-	for _, bad := range []string{"not-an-ip", "127.0.0.1", "::1", "0.0.0.0", "224.0.0.1", "fe80::1%eth0"} {
+	for _, bad := range []string{"not-an-ip", "127.0.0.1", "::1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "fe80::1%eth0"} {
 		if _, _, err := NormalizeEgressIPs(bad); err == nil {
 			t.Fatalf("expected error for invalid egress IP %q", bad)
 		}

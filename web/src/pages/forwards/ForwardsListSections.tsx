@@ -90,6 +90,8 @@ export function ForwardsRelayList({
                       portEnd={f.port_end}
                       publicPort={f.public_port}
                       network={f.network}
+                      sendThrough={f.send_through}
+                      sendThroughStatus={f.send_through_status}
                       hideNetwork
                     />
                   </TableCell>
@@ -186,6 +188,16 @@ export function ForwardsRelayList({
                 {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} ({formatForwardNetwork(f.network)})
               </span>
             </div>
+            {f.send_through && (
+              <div className="tabular-mono flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                <span>出口 IP：{f.send_through}</span>
+                {f.send_through_status === 'stripped' && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                    旧 Agent 未生效
+                  </Badge>
+                )}
+              </div>
+            )}
             <div className="rounded-[6px] bg-muted/40 px-2.5 py-1.5 text-[12px]">
               <RelayTargetLink forward={f} forwardMap={forwardMap} />
             </div>

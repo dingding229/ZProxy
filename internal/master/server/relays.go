@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 
@@ -207,12 +206,13 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 
 	var req struct {
 		Items []struct {
-			NodeID     int64  `json:"node_id"`
-			Port       int    `json:"port"`
-			PublicPort int    `json:"public_port"`
-			Listen     string `json:"listen"`
-			Name       string `json:"name"`
-			Network    string `json:"network"`
+			NodeID      int64  `json:"node_id"`
+			Port        int    `json:"port"`
+			PublicPort  int    `json:"public_port"`
+			Listen      string `json:"listen"`
+			SendThrough string `json:"send_through"`
+			Name        string `json:"name"`
+			Network     string `json:"network"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -238,20 +238,24 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, ppCode, fmt.Sprintf("items[%d].%s", i, ppMsg))
 			return
 		}
-		listen := strings.TrimSpace(it.Listen)
-		if listen != "" {
-			if _, err := netip.ParseAddr(listen); err != nil {
-				writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].listen must be a valid IP address", i))
-				return
-			}
+		listen, _, lerr := validateForwardListen(it.Listen)
+		if lerr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, lerr.Error()))
+			return
+		}
+		sendThrough, serr := validateForwardSendThrough(it.SendThrough)
+		if serr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, serr.Error()))
+			return
 		}
 		items = append(items, store.RelayCreateItem{
-			NodeID:     it.NodeID,
-			Port:       it.Port,
-			PublicPort: it.PublicPort,
-			Listen:     listen,
-			Name:       strings.TrimSpace(it.Name),
-			Network:    strings.TrimSpace(it.Network),
+			NodeID:      it.NodeID,
+			Port:        it.Port,
+			PublicPort:  it.PublicPort,
+			Listen:      listen,
+			SendThrough: sendThrough,
+			Name:        strings.TrimSpace(it.Name),
+			Network:     strings.TrimSpace(it.Network),
 		})
 	}
 
@@ -270,13 +274,18 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 		createdIDs = append(createdIDs, f.ID)
 	}
 	out := s.toForwardDTOsWithChains(ctx, created, nil, nil)
+	allWarnings := s.attachForwardDTOWarnings(ctx, out)
 	s.audit(ctx, admin.Username, "relay.create", inb.Tag, map[string]any{
 		"inbound_id":  inb.ID,
 		"forward_ids": createdIDs,
 		"relay_nodes": affectedNodes,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusCreated, map[string]any{"relays": out})
+	resp := map[string]any{"relays": out}
+	if len(allWarnings) > 0 {
+		resp["warnings"] = allWarnings
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request) {
@@ -345,12 +354,13 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 
 	var req struct {
 		Items []struct {
-			NodeID     int64  `json:"node_id"`
-			Port       int    `json:"port"`
-			PublicPort int    `json:"public_port"`
-			Listen     string `json:"listen"`
-			Name       string `json:"name"`
-			Network    string `json:"network"`
+			NodeID      int64  `json:"node_id"`
+			Port        int    `json:"port"`
+			PublicPort  int    `json:"public_port"`
+			Listen      string `json:"listen"`
+			SendThrough string `json:"send_through"`
+			Name        string `json:"name"`
+			Network     string `json:"network"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -376,20 +386,24 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, ppCode, fmt.Sprintf("items[%d].%s", i, ppMsg))
 			return
 		}
-		listen := strings.TrimSpace(it.Listen)
-		if listen != "" {
-			if _, err := netip.ParseAddr(listen); err != nil {
-				writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].listen must be a valid IP address", i))
-				return
-			}
+		listen, _, lerr := validateForwardListen(it.Listen)
+		if lerr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, lerr.Error()))
+			return
+		}
+		sendThrough, serr := validateForwardSendThrough(it.SendThrough)
+		if serr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, serr.Error()))
+			return
 		}
 		items = append(items, store.RelayCreateItem{
-			NodeID:     it.NodeID,
-			Port:       it.Port,
-			PublicPort: it.PublicPort,
-			Listen:     listen,
-			Name:       strings.TrimSpace(it.Name),
-			Network:    strings.TrimSpace(it.Network),
+			NodeID:      it.NodeID,
+			Port:        it.Port,
+			PublicPort:  it.PublicPort,
+			Listen:      listen,
+			SendThrough: sendThrough,
+			Name:        strings.TrimSpace(it.Name),
+			Network:     strings.TrimSpace(it.Network),
 		})
 	}
 
@@ -407,13 +421,18 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 		createdIDs = append(createdIDs, f.ID)
 	}
 	out := s.toForwardDTOsWithChains(ctx, created, nil, nil)
+	allWarnings := s.attachForwardDTOWarnings(ctx, out)
 	s.audit(ctx, admin.Username, "relay.create", upFwd.Name, map[string]any{
 		"relay_forward_id": upFwd.ID,
 		"forward_ids":      createdIDs,
 		"relay_nodes":      affectedNodes,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusCreated, map[string]any{"relays": out})
+	resp := map[string]any{"relays": out}
+	if len(allWarnings) > 0 {
+		resp["warnings"] = allWarnings
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.Request) {

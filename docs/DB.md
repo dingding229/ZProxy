@@ -48,7 +48,7 @@ ZProxy 主控使用 SQLite（WAL 模式、`PRAGMA foreign_keys = ON`、`busy_tim
 
 | 表名 | 迁移 | 主键 | 用途 |
 |---|---|---|---|
-| `forwards` | 00001, 00002 | `id` | 节点中转与端口转发规则（`port`、`public_port` 对外映射端口、`port_span`、`relay_inbound_id`、`relay_forward_id`） |
+| `forwards` | 00001, 00002, 00012 | `id` | 节点中转与端口转发规则（`listen`、`send_through` 出口源 IP、`port`、`public_port` 对外映射端口、`port_span`、`relay_inbound_id`、`relay_forward_id`） |
 | `forward_traffic_hourly` | 00006 | `(forward_id, hour_ts)` | 转发规则按小时聚合的上下行流量 |
 | `forward_conn_logs` | 00006 | `id` | 开启 `conn_log` 的转发规则新连接来源记录 |
 

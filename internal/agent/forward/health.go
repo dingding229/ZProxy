@@ -3,7 +3,9 @@ package forward
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"syscall"
 	"time"
@@ -37,8 +39,9 @@ type HealthChecker struct {
 	balancer  *Balancer
 	interval  time.Duration
 	timeout   time.Duration
-	now       func() time.Time
-	dialFn    func(ctx context.Context, addr string) (net.Conn, error)
+	now           func() time.Time
+	dialFn        func(ctx context.Context, addr string) (net.Conn, error)
+	sendThroughFn func() (netip.Addr, bool)
 
 	mu      sync.Mutex
 	enabled bool
@@ -55,6 +58,14 @@ func WithHealthDial(fn func(ctx context.Context, addr string) (net.Conn, error))
 	return func(h *HealthChecker) {
 		if fn != nil {
 			h.dialFn = fn
+		}
+	}
+}
+
+func WithHealthSendThrough(fn func() (netip.Addr, bool)) HealthOption {
+	return func(h *HealthChecker) {
+		if fn != nil {
+			h.sendThroughFn = fn
 		}
 	}
 }
@@ -242,17 +253,36 @@ func (h *HealthChecker) ProbeOnce(ctx context.Context) {
 
 func (h *HealthChecker) probeTarget(ctx context.Context, target string) error {
 	if h.network == wire.ForwardNetUDP {
-		// 纯 UDP 规则只做 DNS 解析检查（不走过期缓存）
+		// 纯 UDP 规则只做 DNS 解析检查（不走过期缓存），并校验与 send_through 地址族一致
 		host, _, err := net.SplitHostPort(target)
 		if err != nil {
 			return err
 		}
+		var addrs []netip.Addr
 		if h.dns != nil {
-			_, err = h.dns.ResolveHost(ctx, host, false)
+			addrs, err = h.dns.ResolveHost(ctx, host, false)
+		} else {
+			addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+		if err != nil {
 			return err
 		}
-		_, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		return err
+		if h.sendThroughFn != nil {
+			if srcAddr, ok := h.sendThroughFn(); ok {
+				want4 := srcAddr.Unmap().Is4()
+				matched := false
+				for _, a := range addrs {
+					if a.Unmap().Is4() == want4 {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return fmt.Errorf("%w: local %s vs target %s", ErrAddressFamilyMismatch, srcAddr.String(), target)
+				}
+			}
+		}
+		return nil
 	}
 
 	if h.dialFn != nil {

@@ -54,6 +54,7 @@ type RelayCreateItem struct {
 	Port        int    // 0 表示默认取入站端口，冲突时自动往上顺延
 	PublicPort  int    // 可选对外映射端口；0 表示与监听端口相同
 	Listen      string // 空表示 "::"
+	SendThrough string // 可选出口源 IP；空表示由系统默认路由决定
 	Name        string // 空表示自动生成
 	Network     string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
 	HealthCheck *bool  // nil 表示默认 true
@@ -393,9 +394,9 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			enabled = *it.Enabled
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.NodeID, name, listen, port, it.PublicPort, span, network, targetsJSON,
+			`INSERT INTO forwards (node_id, name, listen, send_through, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.NodeID, name, listen, strings.TrimSpace(it.SendThrough), port, it.PublicPort, span, network, targetsJSON,
 			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, inboundID, now, now,
 		)
 		if err != nil {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -16,6 +17,7 @@ var forwardDNSLabel = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA
 type forwardInput struct {
 	Name        string
 	Listen      string
+	SendThrough string
 	Port        int
 	Network     string
 	Targets     []wire.ForwardTarget
@@ -28,6 +30,7 @@ type forwardInput struct {
 type validatedForward struct {
 	Name        string
 	Listen      string
+	SendThrough string
 	Port        int
 	Network     string
 	Targets     []wire.ForwardTarget
@@ -35,6 +38,77 @@ type validatedForward struct {
 	ConnLog     bool
 	UDPIdleSec  int
 	Remark      string
+}
+
+var ipv4LimitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// validateForwardListen 校验并规范化转发规则的入口监听 IP（空串默认 "::"）。
+// 拒绝带 zone 的地址、组播地址与 IPv4 受限广播地址（255.255.255.255）。
+func validateForwardListen(raw string) (string, netip.Addr, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "::", netip.IPv6Unspecified(), nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" {
+		return "", netip.Addr{}, fmt.Errorf("listen must be a valid IP address without zone")
+	}
+	addr = addr.Unmap()
+	if addr.IsMulticast() || addr == ipv4LimitedBroadcast {
+		return "", netip.Addr{}, fmt.Errorf("listen IP %q cannot be multicast or broadcast", s)
+	}
+	return addr.String(), addr, nil
+}
+
+// validateForwardSendThrough 校验并规范化转发规则的出口源 IP（空串表示系统默认）。
+// 拒绝带 zone 的地址、未指定地址（0.0.0.0 / ::）、组播地址与 IPv4 受限广播地址。
+func validateForwardSendThrough(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || !addr.IsValid() || addr.Zone() != "" {
+		return "", fmt.Errorf("send_through must be a valid IP address without zone")
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() || addr == ipv4LimitedBroadcast {
+		return "", fmt.Errorf("send_through IP %q cannot be unspecified, multicast, or broadcast", s)
+	}
+	return addr.String(), nil
+}
+
+// checkForwardLocalAddrWarnings 检查 listen / send_through 是否在节点上报的 local_addrs 中。
+// 不阻断保存，仅返回提示文案，方便离线预设或浮动 IP 场景。
+func checkForwardLocalAddrWarnings(node store.Node, listen, sendThrough string) []string {
+	checkListen := listen != "" && listen != "::" && listen != "0.0.0.0"
+	checkSendThrough := sendThrough != ""
+	if !checkListen && !checkSendThrough {
+		return nil
+	}
+	localAddrs := store.ParseNodeLocalAddrs(node.LocalAddrsJSON)
+	localSet := make(map[string]struct{}, len(localAddrs))
+	for _, a := range localAddrs {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(a.IP)); err == nil && ip.IsValid() {
+			localSet[ip.Unmap().String()] = struct{}{}
+		}
+	}
+	var warnings []string
+	if checkListen {
+		if len(localSet) == 0 {
+			warnings = append(warnings, fmt.Sprintf("节点 %s 尚未上报本机地址列表，无法确认监听地址 %s 是否存在于该节点", node.Name, listen))
+		} else if _, ok := localSet[listen]; !ok {
+			warnings = append(warnings, fmt.Sprintf("监听地址 %s 不在节点 %s 当前上报的本机地址列表中，下发后可能绑定失败", listen, node.Name))
+		}
+	}
+	if checkSendThrough {
+		if len(localSet) == 0 {
+			warnings = append(warnings, fmt.Sprintf("节点 %s 尚未上报本机地址列表，无法确认出口源地址 %s 是否存在于该节点", node.Name, sendThrough))
+		} else if _, ok := localSet[sendThrough]; !ok {
+			warnings = append(warnings, fmt.Sprintf("出口源地址 %s 不在节点 %s 当前上报的本机地址列表中，转发连接目标时可能绑定失败", sendThrough, node.Name))
+		}
+	}
+	return warnings
 }
 
 // validForwardRemote 参照 Forward-Go 的 validRemote 校验单个 host:port 目标地址。
@@ -77,15 +151,15 @@ func validateForward(in forwardInput, nodeAddress string) (validatedForward, str
 		return validatedForward{}, "bad_request", "name is required and must be at most 100 characters"
 	}
 
-	listen := strings.TrimSpace(in.Listen)
-	if listen == "" {
-		listen = "::"
-	}
-	listenAddr, err := netip.ParseAddr(listen)
+	listen, listenAddr, err := validateForwardListen(in.Listen)
 	if err != nil {
-		return validatedForward{}, "bad_request", "listen must be a valid IP address"
+		return validatedForward{}, "bad_request", err.Error()
 	}
-	listen = listenAddr.String()
+
+	sendThrough, err := validateForwardSendThrough(in.SendThrough)
+	if err != nil {
+		return validatedForward{}, "bad_request", err.Error()
+	}
 
 	if in.Port < 1 || in.Port > 65535 {
 		return validatedForward{}, "bad_request", "port must be between 1 and 65535"
@@ -127,6 +201,7 @@ func validateForward(in forwardInput, nodeAddress string) (validatedForward, str
 	return validatedForward{
 		Name:        name,
 		Listen:      listen,
+		SendThrough: sendThrough,
 		Port:        in.Port,
 		Network:     network,
 		Targets:     normTargets,
