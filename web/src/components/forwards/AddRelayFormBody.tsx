@@ -10,6 +10,7 @@ import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
+import { RelayTargetHostField } from './ForwardIPSelectors'
 
 export type RelayTargetType = 'inbound' | 'forward'
 
@@ -40,6 +41,9 @@ export function StandaloneRelayFields({
   upstreamForwardOptions,
   targetForwardId,
   onTargetForwardIdChange,
+  relayTargetHost,
+  onRelayTargetHostChange,
+  upstreamNode,
   singlePort,
   onSinglePortChange,
   activePortSpan,
@@ -63,6 +67,9 @@ export function StandaloneRelayFields({
   upstreamForwardOptions: UpstreamForwardOption[]
   targetForwardId: number
   onTargetForwardIdChange: (id: number) => void
+  relayTargetHost: string
+  onRelayTargetHostChange: (v: string) => void
+  upstreamNode: NodeItem | null
   singlePort: string
   onSinglePortChange: (v: string) => void
   activePortSpan: number
@@ -158,6 +165,14 @@ export function StandaloneRelayFields({
               <p className="text-[11px] text-muted-foreground">
                 相邻两跳不能在同一节点上（同节点选项已禁用），且总跳数上限为 5 跳。
               </p>
+            )}
+            {targetForwardId > 0 && (
+              <RelayTargetHostField
+                id="rp-relay-target-host"
+                value={relayTargetHost}
+                onChange={onRelayTargetHostChange}
+                upstreamNode={upstreamNode}
+              />
             )}
           </>
         )}

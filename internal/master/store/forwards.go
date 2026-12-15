@@ -29,9 +29,10 @@ type Forward struct {
 	UDPIdleSec     int
 	Enabled        bool
 	Remark         string
-	RelayInboundID *int64
-	RelayForwardID *int64
-	CreatedAt      int64
+	RelayInboundID  *int64
+	RelayForwardID  *int64
+	RelayTargetHost string
+	CreatedAt       int64
 	UpdatedAt      int64
 
 	// 由 LEFT JOIN 填充的落地入站摘要
@@ -92,7 +93,7 @@ func scanForwardJoined(scan func(dest ...any) error) (Forward, error) {
 	if err := scan(
 		&f.ID, &f.NodeID, &f.NodeName, &f.Name, &f.Listen, &f.SendThrough, &f.Port, &f.PublicPort, &f.PortSpan, &f.Network,
 		&f.TargetsJSON, &healthCheck, &connLog, &f.UDPIdleSec,
-		&enabled, &f.Remark, &relayInbID, &relayFwdID, &f.CreatedAt, &f.UpdatedAt,
+		&enabled, &f.Remark, &relayInbID, &relayFwdID, &f.RelayTargetHost, &f.CreatedAt, &f.UpdatedAt,
 		&f.RelayInboundTag, &f.RelayInboundName, &f.RelayInboundProto, &f.RelayInboundPort, &inbEnabled,
 		&f.RelayLandingNodeID, &f.RelayLandingNodeName, &landingEnabled,
 	); err != nil {

@@ -33,20 +33,13 @@ func syncDownstreamForwardsTx(ctx context.Context, tx *sql.Tx, rootForwardID int
 			}
 			nodeCache[parent.NodeID] = parentNode
 		}
-		host, targetPort := RelayTargetHostPort(parentNode, parent.Port, parent.PublicPort)
-		if host == "" {
-			return nil, fmt.Errorf("store: upstream relay node %d has empty address", parentNode.ID)
-		}
-		newTargets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
-		targetsBytes, _ := json.Marshal(newTargets)
-		targetsJSON := string(targetsBytes)
 		newSpan := parent.PortSpan
 		if newSpan < 1 {
 			newSpan = 1
 		}
 
 		rows, err := tx.QueryContext(ctx,
-			`SELECT f.id, f.node_id, n.name, f.name, f.port, f.port_span, f.network
+			`SELECT f.id, f.node_id, n.name, f.name, f.port, f.port_span, f.network, f.relay_target_host
 			   FROM forwards f
 			   JOIN nodes n ON n.id = f.node_id
 			  WHERE f.relay_forward_id = ?
@@ -57,18 +50,19 @@ func syncDownstreamForwardsTx(ctx context.Context, tx *sql.Tx, rootForwardID int
 			return nil, fmt.Errorf("store: query downstream forwards of %d: %w", parentID, err)
 		}
 		type childRow struct {
-			id       int64
-			nodeID   int64
-			nodeName string
-			name     string
-			port     int
-			portSpan int
-			network  string
+			id              int64
+			nodeID          int64
+			nodeName        string
+			name            string
+			port            int
+			portSpan        int
+			network         string
+			relayTargetHost string
 		}
 		var children []childRow
 		for rows.Next() {
 			var c childRow
-			if err := rows.Scan(&c.id, &c.nodeID, &c.nodeName, &c.name, &c.port, &c.portSpan, &c.network); err != nil {
+			if err := rows.Scan(&c.id, &c.nodeID, &c.nodeName, &c.name, &c.port, &c.portSpan, &c.network, &c.relayTargetHost); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -134,6 +128,14 @@ func syncDownstreamForwardsTx(ctx context.Context, tx *sql.Tx, rootForwardID int
 					}
 				}
 			}
+
+			host, targetPort := RelayForwardTargetHostPort(parentNode, parent, c.relayTargetHost)
+			if host == "" {
+				return nil, fmt.Errorf("store: upstream relay node %d has empty address", parentNode.ID)
+			}
+			newTargets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
+			targetsBytes, _ := json.Marshal(newTargets)
+			targetsJSON := string(targetsBytes)
 
 			var parentInbVal any
 			if parent.RelayInboundID != nil {
@@ -210,6 +212,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 	}
 	relayInbID := existing.RelayInboundID
 	relayFwdID := existing.RelayForwardID
+	relayTargetHost := f.RelayTargetHost
 	targets := f.Targets
 	network := f.Network
 
@@ -247,6 +250,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			portSpan = newSpan
 			relayInbID = &inbID
 			relayFwdID = nil
+			relayTargetHost = ""
 		} else if targetOpt.RelayForwardID != nil {
 			upID := *targetOpt.RelayForwardID
 			upFwd, upNode, landingInb, upDepth, err := resolveUpstreamChainTx(ctx, tx, upID, existing.ID)
@@ -267,7 +271,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			if err != nil {
 				return Forward{}, nil, err
 			}
-			host, targetPort := RelayTargetHostPort(upNode, upFwd.Port, upFwd.PublicPort)
+			host, targetPort := RelayForwardTargetHostPort(upNode, upFwd, relayTargetHost)
 			if host == "" {
 				return Forward{}, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
 			}
@@ -281,6 +285,20 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			relayInbID = &landID
 			relayFwdID = &upID
 		}
+	} else if relayFwdID != nil && relayTargetHost != existing.RelayTargetHost {
+		upFwd, err := getForwardTx(ctx, tx, *relayFwdID)
+		if err != nil {
+			return Forward{}, nil, err
+		}
+		upNode, err := getNodeTx(ctx, tx, upFwd.NodeID)
+		if err != nil {
+			return Forward{}, nil, err
+		}
+		host, targetPort := RelayForwardTargetHostPort(upNode, upFwd, relayTargetHost)
+		if host == "" {
+			return Forward{}, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
+		}
+		targets = []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
 	}
 
 	portEnd := f.Port + portSpan - 1
@@ -320,11 +338,11 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 		`UPDATE forwards
 		    SET name = ?, listen = ?, send_through = ?, port = ?, public_port = ?, port_span = ?, network = ?, targets = ?,
 		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?,
-		        relay_inbound_id = ?, relay_forward_id = ?, updated_at = ?
+		        relay_inbound_id = ?, relay_forward_id = ?, relay_target_host = ?, updated_at = ?
 		  WHERE id = ?`,
 		f.Name, f.Listen, f.SendThrough, f.Port, f.PublicPort, portSpan, network, targetsJSON,
 		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
-		boolToInt(f.Enabled), f.Remark, inbVal, fwdVal, now, f.ID,
+		boolToInt(f.Enabled), f.Remark, inbVal, fwdVal, relayTargetHost, now, f.ID,
 	)
 	if err != nil {
 		return Forward{}, nil, fmt.Errorf("store: update forward %d: %w", f.ID, err)
@@ -343,7 +361,7 @@ func (s *Store) UpdateForwardWithCascade(ctx context.Context, f Forward, targetO
 			return Forward{}, nil, err
 		}
 	}
-	if relayInbID != nil || relayFwdID != nil {
+	if relayInbID != nil || relayFwdID != nil || existing.Listen != f.Listen || existing.Port != f.Port || existing.PublicPort != f.PublicPort {
 		affectedDownstream, err = syncDownstreamForwardsTx(ctx, tx, f.ID, now)
 		if err != nil {
 			return Forward{}, nil, err
@@ -481,4 +499,102 @@ func (s *Store) SetForwardEnabledWithCascade(ctx context.Context, id int64, enab
 		return Forward{}, nil, err
 	}
 	return updated, downNodes, nil
+}
+
+// ReconcileChainedForwardTargets 在主控启动时幂等重算存量链式转发的 targets（FWDHOP）：
+// 若上游转发设置了具体的公网 listen IP，确保下游转发 targets 指向该 IP:port 并递增受影响节点 revision。
+func (s *Store) ReconcileChainedForwardTargets(ctx context.Context) (int, []int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("store: begin reconcile chained forward targets: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, node_id, relay_forward_id, relay_target_host, targets
+		   FROM forwards
+		  WHERE relay_forward_id IS NOT NULL
+		  ORDER BY id ASC`,
+	)
+	if err != nil {
+		return 0, nil, fmt.Errorf("store: list chained forwards for reconcile: %w", err)
+	}
+	type row struct {
+		id              int64
+		nodeID          int64
+		upstreamID      int64
+		relayTargetHost string
+		targets         string
+	}
+	var chained []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.nodeID, &r.upstreamID, &r.relayTargetHost, &r.targets); err != nil {
+			rows.Close()
+			return 0, nil, fmt.Errorf("store: scan chained forward for reconcile: %w", err)
+		}
+		chained = append(chained, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	if len(chained) == 0 {
+		return 0, nil, nil
+	}
+
+	fwdCache := make(map[int64]Forward)
+	nodeCache := make(map[int64]Node)
+	affectedSet := make(map[int64]bool)
+	updated := 0
+	now := Now()
+
+	for _, r := range chained {
+		upFwd, ok := fwdCache[r.upstreamID]
+		if !ok {
+			loaded, err := getForwardTx(ctx, tx, r.upstreamID)
+			if err != nil {
+				continue
+			}
+			upFwd = loaded
+			fwdCache[r.upstreamID] = upFwd
+		}
+		upNode, ok := nodeCache[upFwd.NodeID]
+		if !ok {
+			loaded, err := getNodeTx(ctx, tx, upFwd.NodeID)
+			if err != nil {
+				continue
+			}
+			upNode = loaded
+			nodeCache[upFwd.NodeID] = upNode
+		}
+		host, targetPort := RelayForwardTargetHostPort(upNode, upFwd, r.relayTargetHost)
+		if host == "" {
+			continue
+		}
+		wantBytes, err := json.Marshal([]wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}})
+		if err != nil {
+			return 0, nil, fmt.Errorf("store: marshal reconciled target for forward %d: %w", r.id, err)
+		}
+		wantJSON := string(wantBytes)
+		if r.targets == wantJSON {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE forwards SET targets = ?, updated_at = ? WHERE id = ?`, wantJSON, now, r.id); err != nil {
+			return 0, nil, fmt.Errorf("store: update reconciled target for forward %d: %w", r.id, err)
+		}
+		affectedSet[r.nodeID] = true
+		updated++
+	}
+
+	affectedNodes := sortedKeys(affectedSet)
+	for _, nid := range affectedNodes {
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, nid); err != nil {
+			return 0, nil, fmt.Errorf("store: bump node %d revision for chained target reconcile: %w", nid, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, fmt.Errorf("store: commit reconcile chained forward targets: %w", err)
+	}
+	return updated, affectedNodes, nil
 }

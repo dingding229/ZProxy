@@ -11,7 +11,11 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
-import { ForwardListenIPField, ForwardSendThroughField } from './ForwardIPSelectors'
+import {
+  ForwardListenIPField,
+  ForwardSendThroughField,
+  RelayTargetHostField,
+} from './ForwardIPSelectors'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
 
 export function ForwardToggleRow({
@@ -53,6 +57,9 @@ export function ForwardRelayFormFields({
   relayTargetForwardId,
   onRelayTargetForwardIdChange,
   relayUpstreamForwardOptions,
+  relayTargetHost,
+  onRelayTargetHostChange,
+  upstreamNode,
   name,
   onNameChange,
   listen,
@@ -93,6 +100,9 @@ export function ForwardRelayFormFields({
     disabled?: boolean
     badge?: string
   }>
+  relayTargetHost: string
+  onRelayTargetHostChange: (v: string) => void
+  upstreamNode: NodeItem | null
   name: string
   onNameChange: (v: string) => void
   listen: string
@@ -166,14 +176,24 @@ export function ForwardRelayFormFields({
             className="w-full"
           />
         ) : (
-          <Select
-            value={relayTargetForwardId ? String(relayTargetForwardId) : ''}
-            onChange={(v) => onRelayTargetForwardIdChange(Number(v))}
-            options={relayUpstreamForwardOptions}
-            placeholder="选择上游转发"
-            ariaLabel="选择上游转发"
-            className="w-full"
-          />
+          <>
+            <Select
+              value={relayTargetForwardId ? String(relayTargetForwardId) : ''}
+              onChange={(v) => onRelayTargetForwardIdChange(Number(v))}
+              options={relayUpstreamForwardOptions}
+              placeholder="选择上游转发"
+              ariaLabel="选择上游转发"
+              className="w-full"
+            />
+            {relayTargetForwardId > 0 && (
+              <RelayTargetHostField
+                id="ff-relay-target-host"
+                value={relayTargetHost}
+                onChange={onRelayTargetHostChange}
+                upstreamNode={upstreamNode}
+              />
+            )}
+          </>
         )}
       </div>
 

@@ -83,6 +83,7 @@ export const forwardSchema = z.object({
   name: z.string(),
   relay_inbound_id: z.number().int().nullish(),
   relay_forward_id: z.number().int().nullish(),
+  relay_target_host: z.string().optional().default(''),
   relay_inbound: relayInboundSummarySchema.nullish(),
   chain: z
     .union([forwardChainObjectSchema, z.array(forwardChainHopSchema)])
@@ -147,6 +148,7 @@ export const createForwardRequestSchema = z.object({
   network: forwardNetworkSchema.optional(),
   relay_inbound_id: z.number().int().positive().optional(),
   relay_forward_id: z.number().int().positive().optional(),
+  relay_target_host: z.string().optional(),
   targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
   health_check: z.boolean().optional(),
   conn_log: z.boolean().optional(),
@@ -165,6 +167,7 @@ export const updateForwardRequestSchema = z.object({
   network: forwardNetworkSchema.optional(),
   relay_inbound_id: z.number().int().positive().nullable().optional(),
   relay_forward_id: z.number().int().positive().nullable().optional(),
+  relay_target_host: z.string().optional(),
   targets: z.array(forwardTargetSchema).min(1).max(16).optional(),
   health_check: z.boolean().optional(),
   conn_log: z.boolean().optional(),
@@ -200,6 +203,10 @@ export const inboundRelaysResponseSchema = z.object({
     .array(forwardSchema)
     .nullish()
     .transform((v) => v ?? []),
+  warnings: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
 })
 export type InboundRelaysResponse = z.infer<typeof inboundRelaysResponseSchema>
 
@@ -211,6 +218,8 @@ export const createInboundRelaysRequestSchema = z.object({
         port: z.number().int().min(0).max(65535).optional(),
         public_port: z.number().int().min(0).max(65535).optional(),
         listen: z.string().optional(),
+        send_through: z.string().optional(),
+        relay_target_host: z.string().optional(),
         name: z.string().optional(),
         network: forwardNetworkSchema.optional(),
       }),

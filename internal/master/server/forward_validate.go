@@ -111,6 +111,67 @@ func checkForwardLocalAddrWarnings(node store.Node, listen, sendThrough string) 
 	return warnings
 }
 
+func normalizeHostOrIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(s); err == nil && addr.IsValid() && addr.Zone() == "" {
+		return addr.Unmap().String()
+	}
+	return s
+}
+
+// validateRelayTargetHost 校验多跳转发中指定的连接下一跳 IP（FWDHOP）：
+// - 允许为空；
+// - 非空时必须属于上游节点上报的 local_addrs，或等于上游节点的 address / relay_address，否则返回错误（400）；
+// - 若上游转发的 listen 为具体 IP（非空、非 :: / 0.0.0.0）且与所选值不一致，返回非阻断 warning。
+func validateRelayTargetHost(raw string, upNode store.Node, upFwd store.Forward) (string, []string, error) {
+	norm := normalizeHostOrIP(raw)
+	if norm == "" {
+		return "", nil, nil
+	}
+
+	allowed := false
+	for _, la := range store.ParseNodeLocalAddrs(upNode.LocalAddrsJSON) {
+		if normalizeHostOrIP(la.IP) == norm {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		if nodeAddr := normalizeHostOrIP(upNode.Address); nodeAddr != "" && strings.EqualFold(nodeAddr, norm) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		if relayAddr := normalizeHostOrIP(upNode.RelayAddress); relayAddr != "" && strings.EqualFold(relayAddr, norm) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return "", nil, fmt.Errorf("relay_target_host %q must be in upstream node's local_addrs or equal to upstream node's address/relay_address", strings.TrimSpace(raw))
+	}
+
+	var warnings []string
+	upListenRaw := strings.TrimSpace(upFwd.Listen)
+	if strings.HasPrefix(upListenRaw, "[") && strings.HasSuffix(upListenRaw, "]") {
+		upListenRaw = strings.TrimSpace(upListenRaw[1 : len(upListenRaw)-1])
+	}
+	if upListenRaw != "" {
+		if addr, err := netip.ParseAddr(upListenRaw); err == nil && addr.IsValid() && addr.Zone() == "" {
+			u := addr.Unmap()
+			if !u.IsUnspecified() && !strings.EqualFold(u.String(), norm) {
+				warnings = append(warnings, fmt.Sprintf("上游转发 %s 仅监听入口 IP %s，与连接下一跳 IP %s 不一致，可能无法连通", upFwd.Name, u.String(), norm))
+			}
+		}
+	}
+	return norm, warnings, nil
+}
+
 // validForwardRemote 参照 Forward-Go 的 validRemote 校验单个 host:port 目标地址。
 func validForwardRemote(v string) bool {
 	h, p, err := net.SplitHostPort(v)

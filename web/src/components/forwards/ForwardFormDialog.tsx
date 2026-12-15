@@ -73,6 +73,7 @@ export function ForwardFormDialog({
   const [relayTargetType, setRelayTargetType] = useState<'inbound' | 'forward'>('inbound')
   const [relayTargetInboundId, setRelayTargetInboundId] = useState<number>(0)
   const [relayTargetForwardId, setRelayTargetForwardId] = useState<number>(0)
+  const [relayTargetHost, setRelayTargetHost] = useState<string>('')
   const [name, setName] = useState('')
   const [listen, setListen] = useState('::')
   const [sendThrough, setSendThrough] = useState('')
@@ -92,6 +93,7 @@ export function ForwardFormDialog({
     relayTargetType,
     relayTargetInboundId,
     relayTargetForwardId,
+    relayTargetHost,
     name,
     listen,
     sendThrough,
@@ -114,11 +116,13 @@ export function ForwardFormDialog({
       if (existing.relay_forward_id) {
         setRelayTargetType('forward')
         setRelayTargetForwardId(existing.relay_forward_id)
+        setRelayTargetHost(existing.relay_target_host || '')
         setRelayTargetInboundId(0)
       } else {
         setRelayTargetType('inbound')
         setRelayTargetInboundId(existing.relay_inbound_id ?? existing.relay_inbound?.id ?? 0)
         setRelayTargetForwardId(0)
+        setRelayTargetHost('')
       }
       setName(existing.name)
       setListen(existing.listen || '::')
@@ -147,6 +151,7 @@ export function ForwardFormDialog({
     } else {
       const initialNode = defaultNodeId ?? nodes[0]?.id ?? 0
       setNodeId(initialNode ? String(initialNode) : '')
+      setRelayTargetHost('')
       setName('')
       setListen('::')
       setSendThrough('')
@@ -354,6 +359,9 @@ export function ForwardFormDialog({
                 ? { relay_forward_id: relayTargetForwardId, relay_inbound_id: null }
                 : { relay_inbound_id: relayTargetInboundId, relay_forward_id: null }
               : {}),
+            ...(relayTargetType === 'forward'
+              ? { relay_target_host: relayTargetHost.trim() }
+              : { relay_target_host: '' }),
             enabled,
             health_check: healthCheck,
             conn_log: connLog,
@@ -482,18 +490,29 @@ export function ForwardFormDialog({
             existing={existing}
             selectedNode={selectedNode}
             relayTargetType={relayTargetType}
-            onRelayTargetTypeChange={setRelayTargetType}
+            onRelayTargetTypeChange={(v) => {
+              setRelayTargetType(v)
+              if (v !== 'forward') setRelayTargetHost('')
+            }}
             relayTargetInboundId={relayTargetInboundId}
             onRelayTargetInboundIdChange={setRelayTargetInboundId}
             relayInboundOptions={relayInboundOptions.map((o) => ({ value: o.value, label: o.label }))}
             relayTargetForwardId={relayTargetForwardId}
-            onRelayTargetForwardIdChange={setRelayTargetForwardId}
+            onRelayTargetForwardIdChange={(id) => {
+              setRelayTargetForwardId(id)
+              setRelayTargetHost('')
+            }}
             relayUpstreamForwardOptions={relayUpstreamForwardOptions.map((o) => ({
               value: o.value,
               label: o.label,
               disabled: o.disabled,
               badge: o.badge,
             }))}
+            relayTargetHost={relayTargetHost}
+            onRelayTargetHostChange={setRelayTargetHost}
+            upstreamNode={
+              selectedRelayUpstream ? (nodeMap.get(selectedRelayUpstream.node_id) ?? null) : null
+            }
             name={name}
             onNameChange={setName}
             listen={listen}

@@ -18,9 +18,10 @@ type forwardDTO struct {
 	NodeID         int64                   `json:"node_id"`
 	NodeName       string                  `json:"node_name"`
 	Tag            string                  `json:"tag"`
-	RelayInbound   *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
-	RelayForwardID *int64                  `json:"relay_forward_id,omitempty"`
-	Chain          *forwardChainDTO        `json:"chain,omitempty"`
+	RelayInbound      *relayInboundSummaryDTO `json:"relay_inbound,omitempty"`
+	RelayForwardID    *int64                  `json:"relay_forward_id,omitempty"`
+	RelayTargetHost   string                  `json:"relay_target_host,omitempty"`
+	Chain             *forwardChainDTO        `json:"chain,omitempty"`
 	Name              string                  `json:"name"`
 	Listen            string                  `json:"listen"`
 	SendThrough       string                  `json:"send_through,omitempty"`
@@ -92,9 +93,10 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 		NodeID:         f.NodeID,
 		NodeName:       f.NodeName,
 		Tag:            fmt.Sprintf("fwd-%d", f.ID),
-		RelayInbound:   relayInb,
-		RelayForwardID: f.RelayForwardID,
-		Chain:          chainDTO,
+		RelayInbound:    relayInb,
+		RelayForwardID:  f.RelayForwardID,
+		RelayTargetHost: f.RelayTargetHost,
+		Chain:           chainDTO,
 		Name:           f.Name,
 		Listen:         f.Listen,
 		SendThrough:    f.SendThrough,
@@ -233,9 +235,10 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		NodeID         int64                `json:"node_id"`
-		RelayInboundID *int64               `json:"relay_inbound_id"`
-		RelayForwardID *int64               `json:"relay_forward_id"`
-		Name           string               `json:"name"`
+		RelayInboundID  *int64               `json:"relay_inbound_id"`
+		RelayForwardID  *int64               `json:"relay_forward_id"`
+		RelayTargetHost string               `json:"relay_target_host"`
+		Name            string               `json:"name"`
 		Listen         string               `json:"listen"`
 		SendThrough    string               `json:"send_through"`
 		Port           int                  `json:"port"`
@@ -280,14 +283,43 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", serr.Error())
 			return
 		}
+		var relayTargetHost string
+		var relayHostWarnings []string
+		if strings.TrimSpace(req.RelayTargetHost) != "" {
+			if req.RelayForwardID == nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "relay_target_host is only supported when relay_forward_id is set")
+				return
+			}
+			upFwd, uerr := s.store.GetForward(ctx, *req.RelayForwardID)
+			if uerr != nil {
+				if errors.Is(uerr, store.ErrNotFound) {
+					writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
+					return
+				}
+				s.serverError(w, r, "handleCreateForward", uerr)
+				return
+			}
+			upNode, nerr := s.store.GetNode(ctx, upFwd.NodeID)
+			if nerr != nil {
+				s.serverError(w, r, "handleCreateForward", nerr)
+				return
+			}
+			var rerr error
+			relayTargetHost, relayHostWarnings, rerr = validateRelayTargetHost(req.RelayTargetHost, upNode, upFwd)
+			if rerr != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", rerr.Error())
+				return
+			}
+		}
 		item := store.RelayCreateItem{
-			NodeID:      req.NodeID,
-			Port:        req.Port,
-			PublicPort:  req.PublicPort,
-			Listen:      listen,
-			SendThrough: sendThrough,
-			Name:        strings.TrimSpace(req.Name),
-			Network:     strings.TrimSpace(req.Network),
+			NodeID:          req.NodeID,
+			Port:            req.Port,
+			PublicPort:      req.PublicPort,
+			Listen:          listen,
+			SendThrough:     sendThrough,
+			RelayTargetHost: relayTargetHost,
+			Name:            strings.TrimSpace(req.Name),
+			Network:         strings.TrimSpace(req.Network),
 		}
 		var (
 			created       []store.Forward
@@ -315,7 +347,9 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if relayNode, nerr := s.store.GetNode(ctx, dtos[0].NodeID); nerr == nil {
-			dtos[0].Warnings = checkForwardLocalAddrWarnings(relayNode, dtos[0].Listen, dtos[0].SendThrough)
+			dtos[0].Warnings = append(checkForwardLocalAddrWarnings(relayNode, dtos[0].Listen, dtos[0].SendThrough), relayHostWarnings...)
+		} else if len(relayHostWarnings) > 0 {
+			dtos[0].Warnings = relayHostWarnings
 		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
 			"node_id":          dtos[0].NodeID,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"zproxy/internal/wire"
@@ -53,9 +54,10 @@ type RelayCreateItem struct {
 	NodeID      int64
 	Port        int    // 0 表示默认取入站端口，冲突时自动往上顺延
 	PublicPort  int    // 可选对外映射端口；0 表示与监听端口相同
-	Listen      string // 空表示 "::"
-	SendThrough string // 可选出口源 IP；空表示由系统默认路由决定
-	Name        string // 空表示自动生成
+	Listen          string // 空表示 "::"
+	SendThrough     string // 可选出口源 IP；空表示由系统默认路由决定
+	RelayTargetHost string // 多跳转发时可选指定连接上游转发节点的 IP；空表示自动推导
+	Name            string // 空表示自动生成
 	Network     string // 可选：tcp | tcp_udp | tcp+udp | udp；空表示默认（Hysteria2 为 udp，其余为 tcp）
 	HealthCheck *bool  // nil 表示默认 true
 	ConnLog     *bool  // nil 表示默认 false
@@ -110,6 +112,44 @@ func RelayTargetHostPort(n Node, listenPort, publicPort int) (string, int) {
 		port = publicPort
 	}
 	return host, port
+}
+
+// RelayForwardTargetHostPort 返回多跳转发中，下游转发连接上游转发 f 时应使用的主机与端口（FWDHOP）：
+// 1) 若下游转发显式指定了 relayTargetHost（非空），直接返回 (该主机/IP, f.Port)；
+// 2) 否则若 f.Listen 是具体的公网单播 IP（非空、非 :: / 0.0.0.0 / [::]、非私网/回环/链路本地/组播/广播），
+//    返回 (该 IP, f.Port)；
+// 3) 否则回落到 RelayTargetHostPort(n, f.Port, f.PublicPort)。
+func RelayForwardTargetHostPort(n Node, f Forward, relayTargetHost string) (string, int) {
+	if rh := strings.TrimSpace(relayTargetHost); rh != "" {
+		if strings.HasPrefix(rh, "[") && strings.HasSuffix(rh, "]") {
+			rh = strings.TrimSpace(rh[1 : len(rh)-1])
+		}
+		if rh != "" {
+			if addr, err := netip.ParseAddr(rh); err == nil && addr.IsValid() && addr.Zone() == "" {
+				return addr.Unmap().String(), f.Port
+			}
+			return rh, f.Port
+		}
+	}
+	raw := strings.TrimSpace(f.Listen)
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		raw = strings.TrimSpace(raw[1 : len(raw)-1])
+	}
+	if raw != "" {
+		if addr, err := netip.ParseAddr(raw); err == nil && addr.IsValid() && addr.Zone() == "" {
+			u := addr.Unmap()
+			if !u.IsUnspecified() &&
+				!u.IsLoopback() &&
+				!u.IsPrivate() &&
+				!u.IsLinkLocalUnicast() &&
+				!u.IsLinkLocalMulticast() &&
+				!u.IsMulticast() &&
+				u != netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+				return u.String(), f.Port
+			}
+		}
+	}
+	return RelayTargetHostPort(n, f.Port, f.PublicPort)
 }
 
 // RelayInboundPortRange 返回落地入站的端口区间 [start, end]、块长度 span 及是否为端口范围类入站。

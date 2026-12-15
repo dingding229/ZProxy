@@ -57,8 +57,9 @@ type ForwardSnapshot struct {
 	UDPIdleSec     int             `json:"udp_idle_sec"`
 	Enabled        bool            `json:"enabled"`
 	Remark         string          `json:"remark"`
-	RelayInboundID *int64          `json:"relay_inbound_id,omitempty"`
-	RelayForwardID *int64          `json:"relay_forward_id,omitempty"`
+	RelayInboundID  *int64          `json:"relay_inbound_id,omitempty"`
+	RelayForwardID  *int64          `json:"relay_forward_id,omitempty"`
+	RelayTargetHost string          `json:"relay_target_host,omitempty"`
 }
 
 func makeForwardSnapshot(f Forward) ForwardSnapshot {
@@ -90,8 +91,9 @@ func makeForwardSnapshot(f Forward) ForwardSnapshot {
 		UDPIdleSec:     f.UDPIdleSec,
 		Enabled:        f.Enabled,
 		Remark:         f.Remark,
-		RelayInboundID: f.RelayInboundID,
-		RelayForwardID: f.RelayForwardID,
+		RelayInboundID:  f.RelayInboundID,
+		RelayForwardID:  f.RelayForwardID,
+		RelayTargetHost: f.RelayTargetHost,
 	}
 }
 

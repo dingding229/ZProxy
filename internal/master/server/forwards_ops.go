@@ -43,9 +43,10 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		PublicPort     *int                  `json:"public_port"`
 		PortSpan       *int                  `json:"port_span"`
 		Network        *string               `json:"network"`
-		RelayInboundID *int64                `json:"relay_inbound_id"`
-		RelayForwardID *int64                `json:"relay_forward_id"`
-		Targets        *[]wire.ForwardTarget `json:"targets"`
+		RelayInboundID  *int64                `json:"relay_inbound_id"`
+		RelayForwardID  *int64                `json:"relay_forward_id"`
+		RelayTargetHost *string               `json:"relay_target_host"`
+		Targets         *[]wire.ForwardTarget `json:"targets"`
 		HealthCheck    *bool                 `json:"health_check"`
 		ConnLog        *bool                 `json:"conn_log"`
 		UDPIdleSec     *int                  `json:"udp_idle_sec"`
@@ -171,6 +172,50 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 
+	// 计算本次更新后生效的上游转发 ID 与 relay_target_host（FWDHOP）
+	effectiveRelayFwdID := existing.RelayForwardID
+	if targetOpt != nil {
+		if targetOpt.RelayInboundID != nil {
+			effectiveRelayFwdID = nil
+		} else if targetOpt.RelayForwardID != nil {
+			effectiveRelayFwdID = targetOpt.RelayForwardID
+		}
+	}
+	relayTargetHost := existing.RelayTargetHost
+	if targetOpt != nil && targetOpt.RelayInboundID != nil {
+		relayTargetHost = ""
+	}
+	if req.RelayTargetHost != nil {
+		relayTargetHost = strings.TrimSpace(*req.RelayTargetHost)
+	}
+	var relayHostWarnings []string
+	if relayTargetHost != "" {
+		if effectiveRelayFwdID == nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "relay_target_host is only supported when relay_forward_id is set")
+			return
+		}
+		upFwd, uerr := s.store.GetForward(ctx, *effectiveRelayFwdID)
+		if uerr != nil {
+			if errors.Is(uerr, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "upstream forward not found")
+				return
+			}
+			s.serverError(w, r, "handleUpdateForward", uerr)
+			return
+		}
+		upNode, nerr := s.store.GetNode(ctx, upFwd.NodeID)
+		if nerr != nil {
+			s.serverError(w, r, "handleUpdateForward", nerr)
+			return
+		}
+		var rerr error
+		relayTargetHost, relayHostWarnings, rerr = validateRelayTargetHost(relayTargetHost, upNode, upFwd)
+		if rerr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", rerr.Error())
+			return
+		}
+	}
+
 	v, errCode, errMsg := validateForward(in, node.Address)
 	if errCode != "" {
 		writeError(w, http.StatusBadRequest, errCode, errMsg)
@@ -178,12 +223,13 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, affectedDownstream, err := s.store.UpdateForwardWithCascade(ctx, store.Forward{
-		ID:          existing.ID,
-		NodeID:      existing.NodeID,
-		Name:        v.Name,
-		Listen:      v.Listen,
-		SendThrough: v.SendThrough,
-		Port:        v.Port,
+		ID:              existing.ID,
+		NodeID:          existing.NodeID,
+		Name:            v.Name,
+		Listen:          v.Listen,
+		SendThrough:     v.SendThrough,
+		RelayTargetHost: relayTargetHost,
+		Port:            v.Port,
 		PublicPort:  publicPort,
 		Network:     v.Network,
 		Targets:     v.Targets,
@@ -244,7 +290,7 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	todayMap, monthMap, _ := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
 	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{updated}, todayMap, monthMap)
 	if len(dtos) > 0 {
-		dtos[0].Warnings = checkForwardLocalAddrWarnings(node, updated.Listen, updated.SendThrough)
+		dtos[0].Warnings = append(checkForwardLocalAddrWarnings(node, updated.Listen, updated.SendThrough), relayHostWarnings...)
 	}
 	writeJSON(w, http.StatusOK, dtos[0])
 }

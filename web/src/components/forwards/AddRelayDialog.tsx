@@ -75,6 +75,7 @@ export function AddRelayDialog({
   const [targetType, setTargetType] = useState<RelayTargetType>('inbound')
   const [targetInboundId, setTargetInboundId] = useState<number>(0)
   const [targetForwardId, setTargetForwardId] = useState<number>(0)
+  const [relayTargetHost, setRelayTargetHost] = useState<string>('')
   const [singlePort, setSinglePort] = useState<string>('')
 
   // Fixed-inbound mode state (multi-node select)
@@ -196,6 +197,7 @@ export function AddRelayDialog({
       const firstIb = matchingInbounds[0] ?? null
       setTargetInboundId(firstIb?.id ?? 0)
       setTargetForwardId(0)
+      setRelayTargetHost('')
       setNetwork(firstIb?.protocol === 'hysteria2' ? 'udp' : 'tcp')
       setSinglePort('')
     } else if (fixedInbound) {
@@ -369,17 +371,21 @@ export function AddRelayDialog({
         }
         setErrorMsg('')
         try {
-          await createChainedRelaysMut.mutateAsync({
+          const created = await createChainedRelaysMut.mutateAsync({
             items: [
               {
                 node_id: relayNodeId,
                 port: pNum,
                 listen: listen.trim() || '::',
+                ...(relayTargetHost.trim() ? { relay_target_host: relayTargetHost.trim() } : {}),
                 network: effectiveNetwork,
               },
             ],
           })
           toast.success(`已创建多层转发至「${activeUpstreamForward.name}」`)
+          if (created.warnings.length > 0) {
+            toast.warning(created.warnings.join('；'))
+          }
           onOpenChange(false)
         } catch (err) {
           setErrorMsg(formatRelayApiError(err, '创建转发失败'))
@@ -520,6 +526,7 @@ export function AddRelayDialog({
             onTargetTypeChange={(t) => {
               rebaselineIfClean()
               setTargetType(t)
+              setRelayTargetHost('')
               setSinglePort('')
             }}
             availableInbounds={availableInbounds}
@@ -532,8 +539,14 @@ export function AddRelayDialog({
             targetForwardId={targetForwardId}
             onTargetForwardIdChange={(id) => {
               setTargetForwardId(id)
+              setRelayTargetHost('')
               setSinglePort('')
             }}
+            relayTargetHost={relayTargetHost}
+            onRelayTargetHostChange={setRelayTargetHost}
+            upstreamNode={
+              activeUpstreamForward ? (nodeMap.get(activeUpstreamForward.node_id) ?? null) : null
+            }
             singlePort={singlePort}
             onSinglePortChange={setSinglePort}
             activePortSpan={activePortSpan}

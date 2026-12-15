@@ -36,7 +36,8 @@ export function ForwardListenIPField({
   const localSet = useMemo(() => new Set(localAddrs.map((a) => a.ip.trim()).filter(Boolean)), [localAddrs])
 
   const trimmed = value.trim()
-  const isPreset = trimmed === '' || trimmed === '::' || trimmed === '0.0.0.0'
+  const isPreset = trimmed === '' || trimmed === '::' || trimmed === '0.0.0.0' || trimmed === '[::]'
+  const isSpecificIP = !isPreset
   const isCustomActive = forceCustom || (!isPreset && !localSet.has(trimmed))
   const selectValue = isCustomActive ? CUSTOM_IP_SENTINEL : trimmed || '::'
 
@@ -97,6 +98,9 @@ export function ForwardListenIPField({
         <p className="m-0 text-[11px] text-warning">{staleHint}</p>
       ) : (
         <p className="m-0 text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
+      )}
+      {isSpecificIP && !error && (
+        <p className="m-0 text-[11px] text-muted-foreground">多跳转发时，上一跳会连接这里选的入口 IP</p>
       )}
     </div>
   )
@@ -201,6 +205,60 @@ export function ForwardSendThroughField({
       ) : supported ? (
         <p className="m-0 text-[11px] text-muted-foreground">连接目标地址时绑定的本机源 IP，留空使用系统默认路由</p>
       ) : null}
+    </div>
+  )
+}
+
+export function RelayTargetHostField({
+  id = 'ff-relay-target-host',
+  value,
+  onChange,
+  upstreamNode,
+}: {
+  id?: string
+  value: string
+  onChange: (next: string) => void
+  upstreamNode: NodeItem | null
+}) {
+  const options: SelectOption[] = useMemo(() => {
+    const list: SelectOption[] = [{ value: '', label: '自动' }]
+    const seen = new Set<string>()
+    const addOpt = (ip: string, label: string) => {
+      const k = ip.trim()
+      if (!k || seen.has(k)) return
+      seen.add(k)
+      list.push({ value: k, label })
+    }
+    for (const a of upstreamNode?.local_addrs ?? []) {
+      if (a.scope && a.scope !== 'public') continue
+      addOpt(a.ip, formatLocalAddrLabel(a))
+    }
+    if (upstreamNode?.relay_address?.trim()) {
+      addOpt(upstreamNode.relay_address, `${upstreamNode.relay_address.trim()}（中转地址）`)
+    }
+    if (upstreamNode?.address?.trim()) {
+      addOpt(upstreamNode.address, `${upstreamNode.address.trim()}（节点地址）`)
+    }
+    const cur = value.trim()
+    if (cur && !seen.has(cur)) {
+      list.push({ value: cur, label: cur })
+    }
+    return list
+  }, [upstreamNode, value])
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={id}>连接下一跳的 IP</Label>
+      <Select
+        id={id}
+        value={value.trim()}
+        onChange={onChange}
+        options={options}
+        placeholder="自动"
+        ariaLabel="连接下一跳的 IP"
+        className="w-full"
+      />
+      <p className="m-0 text-[11px] text-muted-foreground">选择本节点连接下一跳节点的哪个 IP</p>
     </div>
   )
 }

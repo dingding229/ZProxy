@@ -363,6 +363,14 @@ func run(cfgPath string) error {
 			"bumped_nodes", len(recRes.AffectedNodes),
 		)
 	}
+	if updatedFwds, affectedNodes, rerr := st.ReconcileChainedForwardTargets(ctx); rerr != nil {
+		log.Warn("reconcile chained forward targets on startup failed", "err", rerr)
+	} else if updatedFwds > 0 {
+		log.Info("reconciled chained forward targets on startup",
+			"updated_forwards", updatedFwds,
+			"bumped_nodes", len(affectedNodes),
+		)
+	}
 
 	errCol := errlog.New(st)
 	errCol.Start(ctx)

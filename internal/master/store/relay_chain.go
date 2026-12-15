@@ -396,16 +396,6 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		return nil, nil, fmt.Errorf("%w: chain would have %d hops (max %d)", ErrForwardChainTooLong, upDepth+1, MaxForwardChainHops)
 	}
 
-	host, targetPort := RelayTargetHostPort(upNode, upFwd.Port, upFwd.PublicPort)
-	if host == "" {
-		return nil, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
-	}
-	targets := []wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}}
-	targetsBytes, err := json.Marshal(targets)
-	if err != nil {
-		return nil, nil, fmt.Errorf("store: marshal chained relay targets: %w", err)
-	}
-	targetsJSON := string(targetsBytes)
 	span := upFwd.PortSpan
 	if span < 1 {
 		span = 1
@@ -503,11 +493,22 @@ func (s *Store) CreateChainedRelayForwards(ctx context.Context, upstreamForwardI
 		if it.Enabled != nil {
 			enabled = *it.Enabled
 		}
+		relayTargetHost := strings.TrimSpace(it.RelayTargetHost)
+		host, targetPort := RelayForwardTargetHostPort(upNode, upFwd, relayTargetHost)
+		if host == "" {
+			return nil, nil, fmt.Errorf("store: upstream relay node %d has empty address", upNode.ID)
+		}
+		targetsBytes, err := json.Marshal([]wire.ForwardTarget{{Addr: net.JoinHostPort(host, strconv.Itoa(targetPort)), Weight: 1}})
+		if err != nil {
+			return nil, nil, fmt.Errorf("store: marshal chained relay targets: %w", err)
+		}
+		targetsJSON := string(targetsBytes)
+
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO forwards (node_id, name, listen, send_through, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, relay_forward_id, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO forwards (node_id, name, listen, send_through, port, public_port, port_span, network, targets, health_check, conn_log, udp_idle_sec, enabled, remark, relay_inbound_id, relay_forward_id, relay_target_host, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.NodeID, name, listen, strings.TrimSpace(it.SendThrough), port, it.PublicPort, span, network, targetsJSON,
-			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, landingInb.ID, upstreamForwardID, now, now,
+			boolToInt(hc), boolToInt(connLog), it.UDPIdleSec, boolToInt(enabled), it.Remark, landingInb.ID, upstreamForwardID, relayTargetHost, now, now,
 		)
 		if err != nil {
 			return nil, nil, fmt.Errorf("store: insert chained relay forward: %w", err)

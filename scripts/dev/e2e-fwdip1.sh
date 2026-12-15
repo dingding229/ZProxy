@@ -75,7 +75,7 @@ const net = require(\"node:net\");
 const sock = net.createConnection({ host: \"$host\", port: $port, timeout: 3000 });
 let out = \"\";
 sock.on(\"data\", d => { out += d.toString(); });
-sock.on(\"end\", () => { process.stdout.write(out.trim()); process.exit(0); });
+sock.on(\"end\", () => { const s = out.trim(); if (!s) { process.stderr.write(\"EMPTY_EOF\"); process.exit(3); } process.stdout.write(s); process.exit(0); });
 sock.on(\"error\", e => { process.stderr.write(e.code || e.message); process.exit(1); });
 sock.on(\"timeout\", () => { sock.destroy(); process.stderr.write(\"TIMEOUT\"); process.exit(2); });
 '"
@@ -116,12 +116,16 @@ remote "docker run -d --name $TARGET_CTR --network $DEV_NET $NODE_IMAGE node -e 
 const net = require(\"node:net\");
 const dgram = require(\"node:dgram\");
 const norm = ip => (ip || \"\").replace(/^::ffff:/, \"\");
-net.createServer(sock => {
+const srv = net.createServer(sock => {
+  sock.on(\"error\", () => {});
   sock.end(norm(sock.remoteAddress));
-}).listen($TARGET_PORT, \"0.0.0.0\");
+});
+srv.on(\"error\", () => {});
+srv.listen($TARGET_PORT, \"0.0.0.0\");
 const u = dgram.createSocket(\"udp4\");
+u.on(\"error\", () => {});
 u.on(\"message\", (msg, rinfo) => {
-  u.send(Buffer.from(norm(rinfo.address)), rinfo.port, rinfo.address);
+  u.send(Buffer.from(norm(rinfo.address)), rinfo.port, rinfo.address, () => {});
 });
 u.bind($TARGET_PORT, \"0.0.0.0\");
 setInterval(() => {}, 60000);

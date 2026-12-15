@@ -256,7 +256,7 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 		var targetHost string
 		var targetPortBase int
 		if ch.UpstreamForward != nil && ch.UpstreamNode != nil {
-			targetHost, targetPortBase = store.RelayTargetHostPort(*ch.UpstreamNode, ch.UpstreamForward.Port, ch.UpstreamForward.PublicPort)
+			targetHost, targetPortBase = store.RelayForwardTargetHostPort(*ch.UpstreamNode, *ch.UpstreamForward, f.RelayTargetHost)
 		} else {
 			rangeStart := inb.Port
 			if s, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok {

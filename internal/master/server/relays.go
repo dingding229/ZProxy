@@ -352,15 +352,22 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	upNode, err := s.store.GetNode(ctx, upFwd.NodeID)
+	if err != nil {
+		s.serverError(w, r, "handleCreateChainedRelays", err)
+		return
+	}
+
 	var req struct {
 		Items []struct {
-			NodeID      int64  `json:"node_id"`
-			Port        int    `json:"port"`
-			PublicPort  int    `json:"public_port"`
-			Listen      string `json:"listen"`
-			SendThrough string `json:"send_through"`
-			Name        string `json:"name"`
-			Network     string `json:"network"`
+			NodeID          int64  `json:"node_id"`
+			Port            int    `json:"port"`
+			PublicPort      int    `json:"public_port"`
+			Listen          string `json:"listen"`
+			SendThrough     string `json:"send_through"`
+			RelayTargetHost string `json:"relay_target_host"`
+			Name            string `json:"name"`
+			Network         string `json:"network"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -373,6 +380,7 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 	}
 
 	items := make([]store.RelayCreateItem, 0, len(req.Items))
+	itemRelayWarnings := make([][]string, len(req.Items))
 	for i, it := range req.Items {
 		if it.NodeID <= 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].node_id is required", i))
@@ -396,14 +404,21 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, serr.Error()))
 			return
 		}
+		relayTargetHost, rhWarnings, rhErr := validateRelayTargetHost(it.RelayTargetHost, upNode, upFwd)
+		if rhErr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, rhErr.Error()))
+			return
+		}
+		itemRelayWarnings[i] = rhWarnings
 		items = append(items, store.RelayCreateItem{
-			NodeID:      it.NodeID,
-			Port:        it.Port,
-			PublicPort:  it.PublicPort,
-			Listen:      listen,
-			SendThrough: sendThrough,
-			Name:        strings.TrimSpace(it.Name),
-			Network:     strings.TrimSpace(it.Network),
+			NodeID:          it.NodeID,
+			Port:            it.Port,
+			PublicPort:      it.PublicPort,
+			Listen:          listen,
+			SendThrough:     sendThrough,
+			RelayTargetHost: relayTargetHost,
+			Name:            strings.TrimSpace(it.Name),
+			Network:         strings.TrimSpace(it.Network),
 		})
 	}
 
@@ -422,6 +437,12 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 	}
 	out := s.toForwardDTOsWithChains(ctx, created, nil, nil)
 	allWarnings := s.attachForwardDTOWarnings(ctx, out)
+	for i := range out {
+		if i < len(itemRelayWarnings) && len(itemRelayWarnings[i]) > 0 {
+			out[i].Warnings = append(out[i].Warnings, itemRelayWarnings[i]...)
+			allWarnings = append(allWarnings, itemRelayWarnings[i]...)
+		}
+	}
 	s.audit(ctx, admin.Username, "relay.create", upFwd.Name, map[string]any{
 		"relay_forward_id": upFwd.ID,
 		"forward_ids":      createdIDs,
