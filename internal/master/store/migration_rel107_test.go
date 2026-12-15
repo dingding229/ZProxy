@@ -165,9 +165,9 @@ func TestMigrationUpgradeFrom106ToExtSub00009(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("query max version: %v", err)
 	}
-	if maxVer != 10 {
+	if maxVer < 10 {
 		_ = st.Close()
-		t.Fatalf("expected MAX(version_id)=10, got %d", maxVer)
+		t.Fatalf("expected MAX(version_id)>=10, got %d", maxVer)
 	}
 
 	u, err := st.GetUserBySubToken(ctx, "tok-legacy")

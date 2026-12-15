@@ -941,6 +941,20 @@ func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store
 		if jerr := json.Unmarshal([]byte(plain), &b); jerr != nil {
 			continue
 		}
+		dupCount := make(map[string]int, len(b.Nodes))
+		for i := range b.Nodes {
+			b.Nodes[i].Source = subscription.SourceExternal
+			b.Nodes[i].ExtSourceID = src.ID
+			b.Nodes[i].ExtSourceName = src.Name
+			baseKey := fmt.Sprintf("ext:%d:%s", src.ID, NodeFingerprint(b.Nodes[i]))
+			cnt := dupCount[baseKey]
+			dupCount[baseKey] = cnt + 1
+			if cnt == 0 {
+				b.Nodes[i].OrderKey = baseKey
+			} else {
+				b.Nodes[i].OrderKey = fmt.Sprintf("%s:%d", baseKey, cnt+1)
+			}
+		}
 		allExt = append(allExt, b.Nodes...)
 		if lim.MaxNodes > 0 && len(allExt) >= lim.MaxNodes {
 			allExt = allExt[:lim.MaxNodes]

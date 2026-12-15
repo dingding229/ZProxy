@@ -204,6 +204,7 @@ export function useUpdatePortalExtSettings() {
     onSuccess: (updated) => {
       qc.setQueryData(extSourceKeys.portalSettings, updated)
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }
@@ -267,6 +268,7 @@ export function useCreatePortalExtSource() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }
@@ -285,6 +287,7 @@ export function useUpdatePortalExtSource() {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalDetail(vars.id) })
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalNodes(vars.id) })
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }
@@ -303,6 +306,7 @@ export function useDeletePortalExtSource() {
       qc.removeQueries({ queryKey: extSourceKeys.portalDetail(id) })
       qc.removeQueries({ queryKey: extSourceKeys.portalNodes(id) })
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }
@@ -319,6 +323,7 @@ export function useReorderPortalExtSources() {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }
@@ -336,6 +341,7 @@ export function useRefreshPortalExtSource() {
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalList })
       void qc.invalidateQueries({ queryKey: extSourceKeys.portalNodes(id) })
       void qc.invalidateQueries({ queryKey: ['portal', 'subscription'] })
+      void qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] })
     },
   })
 }

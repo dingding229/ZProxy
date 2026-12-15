@@ -32,6 +32,9 @@ func (s *Server) registerExtSourceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/portal/ext-sources/{id}", s.withPortalAuth(s.handlePortalDeleteExtSource))
 	mux.HandleFunc("POST /api/portal/ext-sources/{id}/refresh", s.withPortalAuth(s.handlePortalRefreshExtSource))
 	mux.HandleFunc("GET /api/portal/ext-sources/{id}/nodes", s.withPortalAuth(s.handlePortalListExtSourceNodes))
+
+	// 门户订阅节点统一排序接口（SUBORDER）
+	s.registerSubOrderRoutes(mux)
 }
 
 type extSourceSummaryDTO struct {
@@ -130,6 +133,15 @@ func (s *Server) buildUserNodesWithExternal(ctx context.Context, user store.User
 		extNodes, pos, maxNodes := s.extSub.LoadMergedExternalNodesForUser(ctx, user)
 		if len(extNodes) > 0 {
 			nodes = extsub.MergeExternalNodes(nodes, extNodes, pos, maxNodes)
+		}
+	}
+	if s.store != nil {
+		orderMap, err := s.store.GetUserSubOrder(ctx, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(orderMap) > 0 {
+			nodes = subscription.ApplyUserSubOrder(nodes, orderMap)
 		}
 	}
 	return nodes, nil

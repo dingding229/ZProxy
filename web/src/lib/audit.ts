@@ -27,6 +27,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'portal.ext_source_update': '门户更新外部订阅',
   'portal.ext_source_delete': '门户删除外部订阅',
   'portal.ext_source_reorder': '门户调整外部订阅排序',
+  'portal.sub_order_update': '门户调整节点排序',
+  'portal.sub_order_reset': '门户恢复默认节点排序',
   // 节点与 Agent
   'agent.connect': 'Agent 上线',
   'agent.disconnect': 'Agent 离线',

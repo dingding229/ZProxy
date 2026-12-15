@@ -182,3 +182,9 @@ user_plans (1) ──< user_plan_usage (N)          [ON DELETE CASCADE]
   - `ext_sources_allowed TEXT NOT NULL DEFAULT 'inherit'`（`inherit` / `allow` / `deny`）
   - `ext_merge_enabled INTEGER NOT NULL DEFAULT 0`
   - `ext_merge_position TEXT NOT NULL DEFAULT 'after'`（`before` / `after`）
+
+### `user_sub_order`（迁移 `00011_user_sub_order.sql`）
+- `user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE`
+- `item_key TEXT NOT NULL`（稳定节点键：ZProxy 直连 `zp:d:<inbound_id>`、中转 `zp:r:<inbound_id>:<forward_id>`；外部节点 `ext:<source_id>:<fingerprint>`）
+- `position INTEGER NOT NULL`
+- 主键 `(user_id, item_key)`，索引 `idx_user_sub_order_user_pos(user_id, position ASC)`。

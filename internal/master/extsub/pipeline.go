@@ -110,6 +110,15 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 	return out, nil
 }
 
+// NodeFingerprint 返回基于规范化完整连接配置的 32 位十六进制稳定指纹（供 SUBORDER 跨刷新节点键使用）。
+func NodeFingerprint(n subscription.Node) string {
+	h := dedupeKey(n)
+	if len(h) > 32 {
+		return h[:32]
+	}
+	return h
+}
+
 // dedupeKey 对规范化后的完整连接配置计算 SHA-256 指纹，排除展示名称等非连接字段（C21）。
 func dedupeKey(n subscription.Node) string {
 	alpn := append([]string(nil), n.ALPN...)

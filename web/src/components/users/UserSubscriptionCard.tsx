@@ -106,7 +106,10 @@ export function UserSubscriptionCard({
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>订阅分发与预览</CardTitle>
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <span>订阅分发与预览</span>
+              {user.sub_order_customized && <Badge variant="teal">已自定义节点顺序</Badge>}
+            </CardTitle>
             <CardDescription>
               支持自动识别客户端 UA 或按目标格式拉取，可预览各客户端节点能力过滤结果与最近拉取记录
             </CardDescription>

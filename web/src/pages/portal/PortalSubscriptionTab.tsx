@@ -1,7 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Check, Copy, Download, QrCode, RefreshCw } from 'lucide-react'
+import { Check, Copy, Download, ListOrdered, QrCode, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { usePortalResetSubToken, usePortalSubscription } from '@/api/portal'
+import { usePortalSubOrder } from '@/api/subOrder'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
@@ -22,9 +23,11 @@ import {
   resolveSubUrlForClient,
   type ClientPlatformId,
 } from './portalUtils'
+import { SubOrderDialog } from './SubOrderDialog'
 
 export function PortalSubscriptionTab() {
   const subQ = usePortalSubscription(true)
+  const subOrderQ = usePortalSubOrder(true)
   const resetSubMut = usePortalResetSubToken()
 
   const initialPlatform = useMemo(() => detectClientPlatform(), [])
@@ -35,6 +38,7 @@ export function PortalSubscriptionTab() {
   })
   const [copied, setCopied] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
+  const [orderOpen, setOrderOpen] = useState(false)
   const [resetOpen, setResetOpen] = useState(false)
   const [resetPwd, setResetPwd] = useState('')
   const [resetErr, setResetErr] = useState('')
@@ -251,6 +255,25 @@ export function PortalSubscriptionTab() {
             </CardContent>
           </Card>
 
+          {/* Node order customization card */}
+          <Card>
+            <CardContent className="flex flex-wrap items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-foreground">
+                  <span>订阅节点排序</span>
+                  {subOrderQ.data?.customized && <Badge variant="teal">已自定义顺序</Badge>}
+                </div>
+                <p className="mb-0 mt-0.5 text-[12px] text-muted-foreground">
+                  自由拖拽混排你的 ZProxy 节点与外部订阅节点（共 {subOrderQ.data?.items.length ?? 0} 个），订阅输出将严格按此顺序生效。
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => setOrderOpen(true)}>
+                <ListOrdered className="size-4" />
+                节点排序
+              </Button>
+            </CardContent>
+          </Card>
+
           {/* Quiet danger section at the bottom */}
           <Card>
             <CardContent className="flex flex-wrap items-center justify-between gap-4">
@@ -347,6 +370,7 @@ export function PortalSubscriptionTab() {
           )}
         </form>
       </Dialog>
+      <SubOrderDialog open={orderOpen} onOpenChange={setOrderOpen} />
     </div>
   )
 }

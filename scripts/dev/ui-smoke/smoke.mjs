@@ -5786,6 +5786,56 @@ async function runInteractionExtSub(browser, authCtx) {
     }
     await portalPage.setViewportSize({ width: 1440, height: 900 })
 
+    // 4.5 SUBORDER：在门户「订阅」页打开节点排序弹窗 -> 调整顺序 -> 1440/390 亮色截图 -> 保存 -> 重开校验 -> 恢复默认
+    await portalPage.getByRole('button', { name: '订阅', exact: true }).first().click()
+    await portalPage.getByRole('button', { name: '节点排序' }).first().waitFor({ state: 'visible', timeout: 10000 })
+    await portalPage.getByRole('button', { name: '节点排序' }).first().click()
+    const orderDlg = portalPage.locator('[role="dialog"]').last()
+    await orderDlg.getByText('调整订阅节点顺序').first().waitFor({ state: 'visible', timeout: 10000 })
+    await orderDlg.getByTestId('sub-order-list').waitFor({ state: 'visible', timeout: 10000 })
+    // 通过搜索定位外部节点 [EXT] JP-Trojan-02（同时验证搜索过滤与大列表虚拟滚动），置顶后清空搜索查看混排效果
+    const searchInput = orderDlg.getByLabel('搜索订阅节点')
+    await searchInput.fill('JP-Trojan-02')
+    const topBtn = orderDlg.getByRole('button', { name: '置顶 [EXT] JP-Trojan-02' }).first()
+    await topBtn.waitFor({ state: 'visible', timeout: 8000 })
+    await topBtn.click()
+    await orderDlg.getByRole('button', { name: '清除搜索' }).click()
+    await portalPage.waitForTimeout(250)
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'suborder-dialog-light.png'), fullPage: false })
+
+    // 390px 移动端截图与无横向溢出校验
+    await portalPage.setViewportSize({ width: 390, height: 844 })
+    await portalPage.waitForTimeout(250)
+    const ordMobOverflow = await portalPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (ordMobOverflow > 2) {
+      issues.push(`suborder 排序弹窗 390px 存在横向溢出: +${ordMobOverflow}px`)
+    }
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'suborder-dialog-390-light.png'), fullPage: false })
+    await portalPage.setViewportSize({ width: 1440, height: 900 })
+    await portalPage.waitForTimeout(150)
+
+    // 保存并重开验证顺序保持
+    await orderDlg.getByRole('button', { name: '保存顺序' }).click()
+    await orderDlg.waitFor({ state: 'hidden', timeout: 10000 })
+    await portalPage.getByText('已自定义顺序').first().waitFor({ state: 'visible', timeout: 8000 })
+    await portalPage.getByRole('button', { name: '节点排序' }).first().click()
+    const orderDlg2 = portalPage.locator('[role="dialog"]').last()
+    await orderDlg2.getByTestId('sub-order-list').waitFor({ state: 'visible', timeout: 10000 })
+    const firstRowText = await orderDlg2.getByTestId('sub-order-list').locator('span.truncate.font-medium').first().textContent()
+    if (!firstRowText || !firstRowText.includes('[EXT] JP-Trojan-02')) {
+      issues.push(`suborder 重开后首位节点不正确: ${firstRowText}`)
+    }
+    // 恢复默认顺序
+    await orderDlg2.getByRole('button', { name: '恢复默认' }).click()
+    const resetConfirm = portalPage.getByRole('dialog', { name: '恢复默认节点顺序' })
+    await resetConfirm.waitFor({ state: 'visible', timeout: 5000 })
+    await resetConfirm.getByRole('button', { name: '确认恢复默认' }).click()
+    await resetConfirm.waitFor({ state: 'hidden', timeout: 8000 })
+    await orderDlg2.getByRole('button', { name: '取消' }).click()
+    await orderDlg2.waitFor({ state: 'hidden', timeout: 8000 })
+    await portalPage.getByRole('button', { name: '外部订阅' }).first().click()
+    await portalPage.getByText('我的备用节点').first().waitFor({ state: 'visible', timeout: 10000 })
+
     // 5. 管理端用户详情「订阅与凭据」页查看「外部订阅（只读）」卡片并测试权限切换
     await adminPage.goto(`${BASE_URL}/users/${uid}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(adminPage)

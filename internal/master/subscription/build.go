@@ -244,6 +244,7 @@ func ExpandNodes(in ExpandInput) []Node {
 			if okDirect {
 				direct := base
 				direct.Entry = EntryDirect
+				direct.OrderKey = fmt.Sprintf("zp:d:%d", inb.ID)
 				direct.Name = renderSubNodeName(sn.Name, directTmpl, direct)
 				ranked = append(ranked, rankedNode{node: direct, subNodeSort: sn.Sort, subNodeID: sn.ID})
 			}
@@ -278,6 +279,7 @@ func ExpandNodes(in ExpandInput) []Node {
 				}
 				relay := base
 				relay.Entry = EntryRelay
+				relay.OrderKey = fmt.Sprintf("zp:r:%d:%d", inb.ID, re.ForwardID)
 				relay.RelayNode = re.RelayNodeName
 				relay.EntryNode = resolveRelayEntryNodeName(re, in.Nodes)
 				relay.Server = re.RelayNodeAddress
@@ -353,6 +355,54 @@ func ExpandNodes(in ExpandInput) []Node {
 		out = append(out, n)
 	}
 	return out
+}
+
+// ApplyUserSubOrder 在名称去重与外部节点合并之后，按用户自定义的 (item_key -> position) 映射重排节点：
+// - 未保存自定义排序（orderMap 为空）时直接返回原切片；
+// - 信息节点（InfoOnly）不参与排序，保持在原有末尾位置；
+// - 有记录的节点按 position 升序稳定排列，未记录的新节点按既有默认顺序（沿用 ext_merge_position）追加到末尾；
+// - 已不存在的历史键自动忽略。
+func ApplyUserSubOrder(nodes []Node, orderMap map[string]int) []Node {
+	if len(orderMap) == 0 || len(nodes) == 0 {
+		return nodes
+	}
+	type indexedNode struct {
+		node Node
+		pos  int
+		idx  int
+	}
+	ordered := make([]indexedNode, 0, len(nodes))
+	unordered := make([]Node, 0, len(nodes))
+	infoNodes := make([]Node, 0)
+
+	for i, n := range nodes {
+		if n.InfoOnly {
+			infoNodes = append(infoNodes, n)
+			continue
+		}
+		if n.OrderKey != "" {
+			if pos, ok := orderMap[n.OrderKey]; ok {
+				ordered = append(ordered, indexedNode{node: n, pos: pos, idx: i})
+				continue
+			}
+		}
+		unordered = append(unordered, n)
+	}
+
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].pos != ordered[j].pos {
+			return ordered[i].pos < ordered[j].pos
+		}
+		return ordered[i].idx < ordered[j].idx
+	})
+
+	res := make([]Node, 0, len(nodes))
+	for _, it := range ordered {
+		res = append(res, it.node)
+	}
+	res = append(res, unordered...)
+	res = append(res, infoNodes...)
+	return res
 }
 
 func resolveRelayEntryNodeName(re store.RelayEntry, nodes map[int64]store.Node) string {

@@ -310,6 +310,9 @@ export function PortalExtSourcesTab() {
                   { value: 'before', label: 'ZProxy 节点之前' },
                 ]}
               />
+              <div className="text-[11px] leading-relaxed text-muted-subtle">
+                自定义节点排序后以排序为准，新节点按此位置追加。
+              </div>
             </div>
 
             <div className="flex flex-col justify-between gap-2 rounded-[8px] border border-border bg-muted/25 p-3">

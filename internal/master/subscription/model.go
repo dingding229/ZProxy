@@ -90,9 +90,12 @@ const (
 
 // Node 是与输出格式无关的订阅中间节点模型，由「用户 × 启用入站 × 入口（直连/中转）」展开得到。
 type Node struct {
-	Name        string
-	Source      string // ""=zproxy | "external"=用户外部来源
-	Entry       string // direct | relay | info
+	Name          string
+	Source        string // ""=zproxy | "external"=用户外部来源
+	OrderKey      string `json:"-"` // 稳定的跨刷新排序身份键（ZProxy: zp:d:<inbID>/zp:r:<inbID>:<fwdID>；外部: ext:<srcID>:<fp>）
+	ExtSourceID   int64  `json:"-"` // 外部节点所属来源 ID
+	ExtSourceName string `json:"-"` // 外部节点所属来源名称
+	Entry         string // direct | relay | info
 	InfoOnly    bool   // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
 	RelayNode   string // 中转节点名称（直连为空；多跳时为完整链路）
 	EntryNode   string // 入口节点名称（客户端实际连接的那一跳；直连时为落地节点名）

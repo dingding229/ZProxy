@@ -275,3 +275,4 @@ ZProxy/
   1. 门户用户提交外部订阅 URL 或手动节点，敏感内容经 `secret.key` 派生子密钥 AES-256-GCM 加密后落库（`user_ext_sources` / `user_ext_cache`）。
   2. 拉取与解析在后台受控执行（全局 4-worker 并发池、同一用户串行、watchdog 任务 `extsub_refresh` 定时巡检）；订阅请求 `/sub/<token>` 只读缓存，绝不触发实时拉取。
   3. 解析器自动识别 Base64/纯文本 URI、Clash/Mihomo YAML、sing-box JSON 与 Surge/Loon `[Proxy]`，映射为 `subscription.Node`（标记 `Source = external`）并执行固定流水线（正则过滤 → 重命名 → 前后缀 → UDP 覆盖 → 去重），复用全部 11 种客户端渲染器与能力矩阵。
+  4. **订阅节点统一排序（SUBORDER）**：在名称去重与外部节点合并之后，按 `user_sub_order` 表（稳定键：ZProxy `zp:d:<inbID>` / `zp:r:<inbID>:<fwdID>`，外部 `ext:<srcID>:<connFingerprint>`）执行 `subscription.ApplyUserSubOrder` 混排；新节点按原默认顺序（沿用 `ext_merge_position`）追加至末尾，信息节点保持在末尾不参与排序，保证重名后缀跨拖拽稳定且各客户端能力过滤后相对顺序不变。

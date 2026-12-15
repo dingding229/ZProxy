@@ -78,6 +78,7 @@ export const userDetailSchema = z.object({
   ext_sources_allowed: z.enum(['inherit', 'allow', 'deny']).optional().default('inherit'),
   ext_merge_enabled: z.boolean().optional().default(false),
   ext_merge_position: z.enum(['before', 'after']).optional().default('after'),
+  sub_order_customized: z.boolean().optional().default(false),
   created_at: z.number().int(),
   updated_at: z.number().int(),
   last_active_at: z.number().int().default(0),

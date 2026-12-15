@@ -843,3 +843,10 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
   - `POST /api/portal/ext-sources/{id}/refresh`：手动立即刷新（单来源每 5 分钟最多 1 次，超限返回 `429`）。
   - `GET /api/portal/ext-sources/{id}/nodes`：返回已缓存的解析节点预览 `[{name, type, server, port, supported_targets[], skipped_reason?}]`。
   - `POST /api/portal/ext-sources/preview`：不落库直接预览拉取/解析与流水线结果（每用户每分钟最多 6 次，超限返回 `429`）。
+
+### 19.3 门户订阅节点统一排序（SUBORDER）
+
+- `GET /api/portal/sub-order`（`withPortalAuth`，即使外部订阅功能未开启仍可用）：返回 `{items: [{key, source: "zproxy"|"external", source_name, name, type, server_host?}], customized: bool}`，已按当前生效顺序排好且不返回任何凭据。
+- `PUT /api/portal/sub-order`（`withPortalAuth`）：请求体 `{keys: [...]}`（最多 2000 条），校验每个键均属于当前用户且无重复（未知键返回 `400 invalid_key`），保存后订阅输出（URI、Clash/Mihomo/Stash 各代理组、sing-box、Surge/Loon/QX/Egern）均按此顺序输出，新节点按原默认顺序（沿用 `ext_merge_position`）追加至末尾，信息节点不参与排序。
+- `DELETE /api/portal/sub-order`（`withPortalAuth`）：清除自定义排序，恢复默认顺序。
+- 管理端 `GET /api/users/{id}` 新增只读字段 `sub_order_customized: bool`。

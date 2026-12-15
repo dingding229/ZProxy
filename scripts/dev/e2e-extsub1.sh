@@ -283,6 +283,92 @@ BOB_DENY_CODE="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/exts
 SUB_OVERRIDE="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
 printf '%s' "$SUB_OVERRIDE" | python3 -c 'import sys; assert "[新前缀] Mock-VLESS" in sys.stdin.read()' || fail "CS05 allow override missing in subscription"
 
+# SUBORDER: 混排 ZProxy 节点与外部节点 -> 校验 uri/clash/singbox 输出顺序 -> 外部来源刷新后保持 -> 恢复默认
+NODE_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"SubOrder-JP\",\"address\":\"198.51.100.55\"}' $BASE_URL/api/nodes")"
+NODE_ID="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"node_id\":'$NODE_ID',\"tag\":\"s5-ord\",\"name\":\"ZP-Ord\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":19555,\"settings_json\":\"{\\\"udp\\\":true}\",\"enabled\":true}' \
+  $BASE_URL/api/inbounds")"
+INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+SN_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes'" | python3 -c "
+import json, sys
+arr = json.load(sys.stdin)
+items = arr.get('sub_nodes', arr) if isinstance(arr, dict) else arr
+for sn in items:
+    if sn.get('inbound_id') == $INB_ID:
+        print(sn['id']); break
+")"
+PLAN_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"suborder-plan\",\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1,\"sub_node_ids\":['$SN_ID']}' \
+  $BASE_URL/api/plans")"
+PLAN_ID="$(printf '%s' "$PLAN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"plan_id\":'$PLAN_ID'}' $BASE_URL/api/users/$ALICE_ID/plans >/dev/null"
+
+ORDER_BEFORE="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/sub-order")"
+INTERLEAVED_BODY="$(printf '%s' "$ORDER_BEFORE" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+items = d["items"]
+zp = [x["key"] for x in items if x["source"] == "zproxy"]
+ext_snell = [x["key"] for x in items if x["source"] == "external" and x["type"] == "snell"]
+ext_vless = [x["key"] for x in items if x["source"] == "external" and x["type"] == "vless"]
+assert zp and ext_snell and ext_vless, f"missing expected items: {items}"
+ordered = [ext_snell[0], zp[0], ext_vless[0]] + [x["key"] for x in items if x["key"] not in (ext_snell[0], zp[0], ext_vless[0])]
+print(json.dumps({"keys": ordered}))
+')" || fail "SUBORDER build interleaved keys failed"
+
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
+  -d '$INTERLEAVED_BODY' $BASE_URL/api/portal/sub-order >/dev/null"
+
+# 校验 clash / singbox（ext_snell 198.51.100.81 -> zp 198.51.100.55 -> ext_vless 198.51.100.80）与 uri（过滤 snell 后 zp -> ext_vless）
+SUB_ORD_CLASH="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_ORD_CLASH" | python3 -c '
+import sys
+txt = sys.stdin.read()
+a, b, c = txt.find("198.51.100.81"), txt.find("198.51.100.55"), txt.find("198.51.100.80")
+assert 0 <= a < b < c, f"SUBORDER clash order wrong: a={a} b={b} c={c}\n{txt}"
+' || fail "SUBORDER clash order check failed"
+
+SUB_ORD_SB="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=singbox'")"
+printf '%s' "$SUB_ORD_SB" | python3 -c '
+import sys
+txt = sys.stdin.read()
+a, b, c = txt.find("198.51.100.81"), txt.find("198.51.100.55"), txt.find("198.51.100.80")
+assert 0 <= a < b < c, f"SUBORDER singbox order wrong: a={a} b={b} c={c}\n{txt}"
+' || fail "SUBORDER singbox order check failed"
+
+SUB_ORD_URI="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=uri'")"
+printf '%s' "$SUB_ORD_URI" | python3 -c '
+import base64, sys
+raw = base64.b64decode(sys.stdin.read().strip()).decode()
+b, c = raw.find("198.51.100.55"), raw.find("198.51.100.80")
+assert 0 <= b < c, f"SUBORDER uri order wrong: b={b} c={c}\n{raw}"
+' || fail "SUBORDER uri order check failed"
+
+# 外部来源前缀变更重处理后顺序保持不变
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
+  -d '{\"options\":{\"prefix\":\"[稳态] \"}}' $BASE_URL/api/portal/ext-sources/$SRC_ID >/dev/null"
+SUB_ORD_KEEP="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_ORD_KEEP" | python3 -c '
+import sys
+txt = sys.stdin.read()
+a, b, c = txt.find("198.51.100.81"), txt.find("198.51.100.55"), txt.find("198.51.100.80")
+assert 0 <= a < b < c, f"SUBORDER order not preserved after source update: a={a} b={b} c={c}\n{txt}"
+' || fail "SUBORDER preserve after update failed"
+
+# 恢复默认顺序（ZProxy 198.51.100.55 回到外部节点 198.51.100.80/81 之前）
+remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X DELETE -H 'Content-Type: application/json' \
+  -d '{}' $BASE_URL/api/portal/sub-order >/dev/null"
+SUB_ORD_DEF="$(remote "curl -fsS '$BASE_URL/sub/$ALICE_SUB_TOKEN?target=clash'")"
+printf '%s' "$SUB_ORD_DEF" | python3 -c '
+import sys
+txt = sys.stdin.read()
+b, c = txt.find("198.51.100.55"), txt.find("198.51.100.80")
+assert 0 <= b < c, f"SUBORDER default order not restored: b={b} c={c}\n{txt}"
+' || fail "SUBORDER reset default failed"
+
 echo "[7/7] Disabling merge switch and verifying external nodes are no longer output..."
 remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies -X PUT -H 'Content-Type: application/json' \
   -d '{\"merge_enabled\":false}' $BASE_URL/api/portal/ext-settings >/dev/null"
