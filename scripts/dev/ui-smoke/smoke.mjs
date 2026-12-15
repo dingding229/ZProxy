@@ -2304,6 +2304,7 @@ async function main() {
       await runInteractionTlsDomainWildcard(authCtx),
       await runInteractionAgentLogsTab(authCtx),
       await runInteractionSelectPopInDialog(authCtx),
+      await runInteractionProtoSel(authCtx),
       await runInteractionFwdTargetMultiHop(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
       await runInteractionCFIPsSettings(authCtx),
@@ -5741,6 +5742,30 @@ async function runInteractionExtSub(browser, authCtx) {
 
     const dlg = portalPage.locator('[role="dialog"]').first()
     await dlg.waitFor({ state: 'visible', timeout: 8000 })
+    // 校验「来源名称」输入框与右侧「状态」行内开关顶底严格对齐（亮色 + 暗色）
+    const alignCreate = await portalPage.evaluate(() => {
+      const inp = document.querySelector('#ext-src-name')
+      const box = document.querySelector('[data-ext-toggle-box="enabled"]')
+      if (!inp || !box) return { ok: false, reason: 'missing input or toggle box' }
+      const ir = inp.getBoundingClientRect()
+      const br = box.getBoundingClientRect()
+      return {
+        ok: Math.abs(ir.top - br.top) <= 1.5 && Math.abs(ir.bottom - br.bottom) <= 1.5,
+        topDiff: Math.abs(ir.top - br.top),
+        bottomDiff: Math.abs(ir.bottom - br.bottom),
+        ir: { top: ir.top, bottom: ir.bottom, height: ir.height },
+        br: { top: br.top, bottom: br.bottom, height: br.height },
+      }
+    })
+    if (!alignCreate.ok) {
+      issues.push(`添加外部来源弹窗「来源名称」与「状态」开关未对齐: ${JSON.stringify(alignCreate)}`)
+    }
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-form-align-light.png'), fullPage: false })
+    await portalPage.evaluate(() => document.documentElement.classList.add('dark'))
+    await portalPage.waitForTimeout(100)
+    await portalPage.screenshot({ path: path.join(SCREENSHOT_DIR, 'extsub-form-align-dark.png'), fullPage: false })
+    await portalPage.evaluate(() => document.documentElement.classList.remove('dark'))
+
     await dlg.getByRole('button', { name: '手动粘贴节点' }).click()
     await dlg.locator('#ext-src-name').fill('我的备用节点')
     const sampleNodes = [
@@ -5785,6 +5810,36 @@ async function runInteractionExtSub(browser, authCtx) {
       issues.push(`extsub 门户 390px 存在横向溢出: +${mobOverflow}px`)
     }
     await portalPage.setViewportSize({ width: 1440, height: 900 })
+
+    // 4b. 编辑模式校验「来源名称」与「状态」开关对齐 + 390px 移动端弹窗无溢出
+    await portalPage.getByRole('button', { name: '编辑' }).first().click()
+    const editExtDlg = portalPage.locator('[role="dialog"]').first()
+    await editExtDlg.waitFor({ state: 'visible', timeout: 8000 })
+    await editExtDlg.locator('#ext-src-name').waitFor({ state: 'visible', timeout: 8000 })
+    const alignEdit = await portalPage.evaluate(() => {
+      const inp = document.querySelector('#ext-src-name')
+      const box = document.querySelector('[data-ext-toggle-box="enabled"]')
+      if (!inp || !box) return { ok: false, reason: 'missing input or toggle box in edit mode' }
+      const ir = inp.getBoundingClientRect()
+      const br = box.getBoundingClientRect()
+      return {
+        ok: Math.abs(ir.top - br.top) <= 1.5 && Math.abs(ir.bottom - br.bottom) <= 1.5,
+        topDiff: Math.abs(ir.top - br.top),
+        bottomDiff: Math.abs(ir.bottom - br.bottom),
+      }
+    })
+    if (!alignEdit.ok) {
+      issues.push(`编辑外部来源弹窗「来源名称」与「状态」开关未对齐: ${JSON.stringify(alignEdit)}`)
+    }
+    await portalPage.setViewportSize({ width: 390, height: 844 })
+    await portalPage.waitForTimeout(200)
+    const editMobOverflow = await portalPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (editMobOverflow > 2) {
+      issues.push(`编辑外部来源弹窗 390px 存在横向溢出: +${editMobOverflow}px`)
+    }
+    await portalPage.setViewportSize({ width: 1440, height: 900 })
+    await editExtDlg.getByRole('button', { name: '取消' }).click()
+    await editExtDlg.waitFor({ state: 'hidden', timeout: 5000 })
 
     // 4.5 SUBORDER：在门户「订阅」页打开节点排序弹窗 -> 调整顺序 -> 1440/390 亮色截图 -> 保存 -> 重开校验 -> 恢复默认
     await portalPage.getByRole('button', { name: '订阅', exact: true }).first().click()
@@ -5859,6 +5914,104 @@ async function runInteractionExtSub(browser, authCtx) {
     await setGlobalExtSub(false).catch(() => {})
     await portalCtx.close().catch(() => {})
     await adminPage.close().catch(() => {})
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionProtoSel(authCtx) {
+  const name = 'interaction:protosel-protocol-dropdown'
+  const page = await authCtx.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  const ruleName = 'protosel-quic-test'
+
+  try {
+    await page.goto(`${BASE_URL}/access-rules`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+
+    // 1. 新建规则 -> 选协议嗅探 -> 默认选中 BitTorrent -> 展开 Portal 下拉选 QUIC
+    await page.getByRole('button', { name: '新建规则' }).first().click()
+    const dlg = page.locator('[role="dialog"]').first()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+
+    await dlg.locator('#ar-name').fill(ruleName)
+    await dlg.locator('button[aria-haspopup="listbox"]').first().click()
+    const typeListbox = page.locator('body > [role="listbox"]').first()
+    await typeListbox.waitFor({ state: 'visible', timeout: 5000 })
+    await typeListbox.getByRole('option', { name: /协议嗅探/ }).click()
+
+    const protoTrigger = dlg.locator('#ar-match-val')
+    await protoTrigger.waitFor({ state: 'visible', timeout: 5000 })
+    const defaultLabel = ((await protoTrigger.innerText()) || '').trim()
+    if (!defaultLabel.includes('BitTorrent')) {
+      issues.push(`切换到协议嗅探后期望默认选中 BitTorrent，实际为 ${JSON.stringify(defaultLabel)}`)
+    }
+
+    // 展开协议下拉，校验 4 个选项与说明文字且 Portal 面板不被裁切
+    await protoTrigger.click()
+    const protoListbox = page.locator('body > [role="listbox"]').first()
+    await protoListbox.waitFor({ state: 'visible', timeout: 5000 })
+    await page.waitForTimeout(120)
+
+    const listboxText = (await protoListbox.innerText()) || ''
+    for (const expected of ['BitTorrent', 'TLS', 'HTTP', 'QUIC', 'HTTP/3']) {
+      if (!listboxText.includes(expected)) {
+        issues.push(`协议下拉缺少选项或说明「${expected}」`)
+      }
+    }
+    const lbInVp = await page.evaluate(() => {
+      const lb = document.querySelector('body > [role="listbox"]')
+      if (!lb) return false
+      const r = lb.getBoundingClientRect()
+      return r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth
+    })
+    if (!lbInVp) {
+      issues.push('协议下拉 Portal 面板超出视口边界')
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'protosel-dropdown-light.png'), fullPage: false })
+
+    // 选中 QUIC 并保存
+    await protoListbox.getByRole('option', { name: /QUIC/ }).click()
+    await protoListbox.waitFor({ state: 'hidden', timeout: 5000 })
+    await dlg.getByRole('button', { name: '保存' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 2. 验证列表显示中文名「QUIC」且悬停 title 为原始值 quic
+    const row = page.locator('table tbody tr', { hasText: ruleName }).first()
+    await row.waitFor({ state: 'visible', timeout: 10000 })
+    const patternCell = row.locator('td').nth(4)
+    const cellText = ((await patternCell.innerText()) || '').trim()
+    const cellTitle = (await patternCell.getAttribute('title')) || ''
+    if (cellText !== 'QUIC' || cellTitle !== 'quic') {
+      issues.push(`规则列表协议列展示不符：text=${JSON.stringify(cellText)} title=${JSON.stringify(cellTitle)}`)
+    }
+
+    // 3. 点击编辑，断言回显 QUIC
+    await row.getByRole('button', { name: '编辑' }).click()
+    const editDlg = page.locator('[role="dialog"]').first()
+    await editDlg.waitFor({ state: 'visible', timeout: 8000 })
+    const editVal = ((await editDlg.locator('#ar-match-val').innerText()) || '').trim()
+    if (!editVal.includes('QUIC')) {
+      issues.push(`编辑协议规则时回显错误：got=${JSON.stringify(editVal)} want=QUIC`)
+    }
+    await editDlg.getByRole('button', { name: '取消' }).click()
+    await editDlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 4. 清理测试规则
+    await row.getByRole('button', { name: '删除' }).click()
+    const confirmDlg = page.locator('[role="dialog"]').last()
+    await confirmDlg.waitFor({ state: 'visible', timeout: 5000 })
+    await confirmDlg.getByRole('button', { name: '删除规则' }).click()
+    await confirmDlg.waitFor({ state: 'hidden', timeout: 8000 })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
   }
   return { name, ok: issues.length === 0, issues }
 }

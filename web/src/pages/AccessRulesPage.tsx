@@ -35,6 +35,11 @@ import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { isIPLiteral } from '@/lib/net'
+import {
+  formatSniffProtocolRuleValue,
+  normalizeSniffProtocol,
+  resolvePatternOnMatchTypeChange,
+} from '@/lib/sniffProtocols'
 import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SegmentedControl, Tabs } from '@/components/ui/tabs'
@@ -170,11 +175,20 @@ export function AccessRulesPage() {
     setDialogOpen(true)
   }
 
+  const handleMatchTypeChange = (nextType: AccessRuleMatchType) => {
+    setPattern((prev) => resolvePatternOnMatchTypeChange(matchType, nextType, prev))
+    setMatchType(nextType)
+  }
+
   const openEdit = (r: AccessRule) => {
     setEditingRule(r)
     setName(r.name)
     setMatchType(r.match_type)
-    setPattern(r.pattern)
+    if (r.match_type === 'protocol') {
+      setPattern(normalizeSniffProtocol(r.pattern) ?? r.pattern.trim())
+    } else {
+      setPattern(r.pattern)
+    }
     setAction(r.action)
     setScopeType(r.scope_type)
     setScopeID(r.scope_id)
@@ -184,10 +198,18 @@ export function AccessRulesPage() {
   }
 
   const handleSave = async () => {
-    const p = pattern.trim()
+    let p = pattern.trim()
     if (!p) {
       toast.error('请填写匹配模式')
       return
+    }
+    if (matchType === 'protocol') {
+      const normalized = normalizeSniffProtocol(p)
+      if (!normalized) {
+        toast.error('请重新选择受支持的嗅探协议（BitTorrent / TLS / HTTP / QUIC）')
+        return
+      }
+      p = normalized
     }
     if (matchType === 'domain_regex') {
       if (p.length > 2048) {
@@ -511,7 +533,7 @@ export function AccessRulesPage() {
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-xs">{MATCH_LABEL[r.match_type] ?? r.match_type}</TableCell>
                           <TableCell className="max-w-[320px] truncate font-mono text-xs" title={r.pattern}>
-                            {r.pattern}
+                            {r.match_type === 'protocol' ? formatSniffProtocolRuleValue(r.pattern) : r.pattern}
                           </TableCell>
                           <TableCell>
                             <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>
@@ -570,8 +592,11 @@ export function AccessRulesPage() {
                           <div className="truncate text-[13px] font-semibold text-foreground">
                             {r.name || r.pattern}
                           </div>
-                          <div className="tabular-mono mt-0.5 break-all text-[12px] text-muted-foreground">
-                            {r.pattern}
+                          <div
+                            className="tabular-mono mt-0.5 break-all text-[12px] text-muted-foreground"
+                            title={r.pattern}
+                          >
+                            {r.match_type === 'protocol' ? formatSniffProtocolRuleValue(r.pattern) : r.pattern}
                           </div>
                         </div>
                         <Switch
@@ -655,7 +680,7 @@ export function AccessRulesPage() {
             priority={priority}
             onPriorityChange={setPriority}
             matchType={matchType}
-            onMatchTypeChange={setMatchType}
+            onMatchTypeChange={handleMatchTypeChange}
             action={action}
             onActionChange={setAction}
             pattern={pattern}
