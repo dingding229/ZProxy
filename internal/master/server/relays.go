@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -213,6 +214,10 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			SendThrough string `json:"send_through"`
 			Name        string `json:"name"`
 			Network     string `json:"network"`
+			HealthCheck *bool  `json:"health_check"`
+			ConnLog     *bool  `json:"conn_log"`
+			Enabled     *bool  `json:"enabled"`
+			Remark      string `json:"remark"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -248,15 +253,35 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, serr.Error()))
 			return
 		}
+		name := strings.TrimSpace(it.Name)
+		if utf8.RuneCountInString(name) > 100 {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].name must be at most 100 characters", i))
+			return
+		}
 		items = append(items, store.RelayCreateItem{
 			NodeID:      it.NodeID,
 			Port:        it.Port,
 			PublicPort:  it.PublicPort,
 			Listen:      listen,
 			SendThrough: sendThrough,
-			Name:        strings.TrimSpace(it.Name),
+			Name:        name,
 			Network:     strings.TrimSpace(it.Network),
+			HealthCheck: it.HealthCheck,
+			ConnLog:     it.ConnLog,
+			Enabled:     it.Enabled,
+			Remark:      strings.TrimSpace(it.Remark),
 		})
+	}
+
+	inbSpec := inboundLivePortSpec(inb.Protocol, inb.Listen, inb.Port, inb.SettingsJSON)
+	inbSpan := 1
+	if len(inbSpec.Ranges) > 0 {
+		inbSpan = inbSpec.Ranges[0].End - inbSpec.Ranges[0].Start + 1
+	}
+	conflictMsg, portCheckWarnings := s.checkRelayItemsLiveBeforeCreate(ctx, items, inbSpec.Network, inbSpan)
+	if conflictMsg != "" {
+		writeError(w, http.StatusConflict, "port_in_use", conflictMsg)
+		return
 	}
 
 	created, affectedNodes, err := s.store.CreateRelayForwards(ctx, inbID, items)
@@ -275,6 +300,9 @@ func (s *Server) handleCreateInboundRelays(w http.ResponseWriter, r *http.Reques
 	}
 	out := s.toForwardDTOsWithChains(ctx, created, nil, nil)
 	allWarnings := s.attachForwardDTOWarnings(ctx, out)
+	if len(portCheckWarnings) > 0 {
+		allWarnings = append(allWarnings, portCheckWarnings...)
+	}
 	s.audit(ctx, admin.Username, "relay.create", inb.Tag, map[string]any{
 		"inbound_id":  inb.ID,
 		"forward_ids": createdIDs,
@@ -326,11 +354,13 @@ func (s *Server) handleSuggestRelayPorts(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	suggestions, err := s.store.SuggestRelayPorts(ctx, inbID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
+	netParam := strings.TrimSpace(r.URL.Query().Get("network"))
+	suggestions, err := s.store.SuggestRelayPorts(ctx, inbID, nodeIDs, netParam)
 	if err != nil {
 		s.writeRelayError(w, r, err, "suggest relay ports failed", inbID)
 		return
 	}
+	s.refineRelaySuggestionsLive(ctx, suggestions, netParam)
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
 }
 
@@ -368,6 +398,10 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			RelayTargetHost string `json:"relay_target_host"`
 			Name            string `json:"name"`
 			Network         string `json:"network"`
+			HealthCheck     *bool  `json:"health_check"`
+			ConnLog         *bool  `json:"conn_log"`
+			Enabled         *bool  `json:"enabled"`
+			Remark          string `json:"remark"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -409,6 +443,11 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].%s", i, rhErr.Error()))
 			return
 		}
+		name := strings.TrimSpace(it.Name)
+		if utf8.RuneCountInString(name) > 100 {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("items[%d].name must be at most 100 characters", i))
+			return
+		}
 		itemRelayWarnings[i] = rhWarnings
 		items = append(items, store.RelayCreateItem{
 			NodeID:          it.NodeID,
@@ -417,9 +456,23 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 			Listen:          listen,
 			SendThrough:     sendThrough,
 			RelayTargetHost: relayTargetHost,
-			Name:            strings.TrimSpace(it.Name),
+			Name:            name,
 			Network:         strings.TrimSpace(it.Network),
+			HealthCheck:     it.HealthCheck,
+			ConnLog:         it.ConnLog,
+			Enabled:         it.Enabled,
+			Remark:          strings.TrimSpace(it.Remark),
 		})
+	}
+
+	upSpan := 1
+	if upFwd.PortEnd() > upFwd.Port {
+		upSpan = upFwd.PortEnd() - upFwd.Port + 1
+	}
+	conflictMsg, portCheckWarnings := s.checkRelayItemsLiveBeforeCreate(ctx, items, upFwd.Network, upSpan)
+	if conflictMsg != "" {
+		writeError(w, http.StatusConflict, "port_in_use", conflictMsg)
+		return
 	}
 
 	created, affectedNodes, err := s.store.CreateChainedRelayForwards(ctx, upFwdID, items)
@@ -437,6 +490,9 @@ func (s *Server) handleCreateChainedRelays(w http.ResponseWriter, r *http.Reques
 	}
 	out := s.toForwardDTOsWithChains(ctx, created, nil, nil)
 	allWarnings := s.attachForwardDTOWarnings(ctx, out)
+	if len(portCheckWarnings) > 0 {
+		allWarnings = append(allWarnings, portCheckWarnings...)
+	}
 	for i := range out {
 		if i < len(itemRelayWarnings) && len(itemRelayWarnings[i]) > 0 {
 			out[i].Warnings = append(out[i].Warnings, itemRelayWarnings[i]...)
@@ -493,11 +549,13 @@ func (s *Server) handleSuggestChainedRelayPorts(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "bad_request", "node_ids must contain at least one valid node id")
 		return
 	}
-	suggestions, err := s.store.SuggestChainedRelayPorts(ctx, upFwdID, nodeIDs, strings.TrimSpace(r.URL.Query().Get("network")))
+	netParam := strings.TrimSpace(r.URL.Query().Get("network"))
+	suggestions, err := s.store.SuggestChainedRelayPorts(ctx, upFwdID, nodeIDs, netParam)
 	if err != nil {
 		s.writeRelayError(w, r, err, "suggest chained relay ports failed", upFwdID)
 		return
 	}
+	s.refineRelaySuggestionsLive(ctx, suggestions, netParam)
 	writeJSON(w, http.StatusOK, map[string]any{"suggestions": suggestions})
 }
 

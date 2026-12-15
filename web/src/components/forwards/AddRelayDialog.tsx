@@ -9,7 +9,14 @@ import {
   useRelayPortSuggest,
 } from '@/api/forwards'
 import type { Forward, Inbound } from '@/api/types'
+import { isValidIPLiteral } from '@/lib/forwardIp'
 import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
+import {
+  buildMultiNodeRelayItems,
+  buildStandaloneRelayItem,
+  reconcileAddRelayIPsOnNodeSwitch,
+  type NodeRelayOverride,
+} from '@/lib/relayForm'
 import {
   formatRelayApiError,
   formatUpstreamForwardOptionLabel,
@@ -21,8 +28,6 @@ import {
 import { Dialog } from '@/components/ui/dialog'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
 import {
   FixedInboundRelayFields,
@@ -40,6 +45,39 @@ interface AddRelayDialogProps {
   landingNodeName?: string
   landingNodeAddress?: string
   presetRelayNodeId?: number
+}
+
+const DEFAULT_NODE_OVERRIDE: NodeRelayOverride = {
+  listen: '::',
+  sendThrough: '',
+  publicPort: '',
+}
+
+function validateListenAndSendThrough(
+  listen: string,
+  sendThrough: string,
+  prefix = '',
+): { listen?: string; send_through?: string } {
+  const errs: { listen?: string; send_through?: string } = {}
+  const trimmedListen = listen.trim()
+  if (
+    trimmedListen &&
+    trimmedListen !== '::' &&
+    trimmedListen !== '[::]' &&
+    trimmedListen !== '0.0.0.0' &&
+    !isValidIPLiteral(trimmedListen)
+  ) {
+    errs.listen = `${prefix}请输入合法的 IPv4 或 IPv6 地址，或选择全部地址 ::`
+  }
+  const trimmedST = sendThrough.trim()
+  if (trimmedST) {
+    if (trimmedST === '0.0.0.0' || trimmedST === '::' || trimmedST === '[::]') {
+      errs.send_through = `${prefix}出口 IP 不能为 0.0.0.0 或 ::，留空即可使用系统默认`
+    } else if (!isValidIPLiteral(trimmedST)) {
+      errs.send_through = `${prefix}请输入合法的 IPv4 或 IPv6 单播地址`
+    }
+  }
+  return errs
 }
 
 export function AddRelayDialog({
@@ -70,22 +108,36 @@ export function AddRelayDialog({
     return m
   }, [nodes])
 
-  // Standalone mode state: 转发节点 -> 目标类型(入站/已有转发) -> 目标对象 -> 监听端口 -> 协议
+  // Standalone mode state
   const [relayNodeId, setRelayNodeId] = useState<number>(0)
   const [targetType, setTargetType] = useState<RelayTargetType>('inbound')
   const [targetInboundId, setTargetInboundId] = useState<number>(0)
   const [targetForwardId, setTargetForwardId] = useState<number>(0)
   const [relayTargetHost, setRelayTargetHost] = useState<string>('')
+  const [name, setName] = useState<string>('')
+  const [listen, setListen] = useState<string>('::')
+  const [sendThrough, setSendThrough] = useState<string>('')
   const [singlePort, setSinglePort] = useState<string>('')
+  const [publicPort, setPublicPort] = useState<string>('')
 
   // Fixed-inbound mode state (multi-node select)
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [ports, setPorts] = useState<Record<number, string>>({})
+  const [nodeOverrides, setNodeOverrides] = useState<Record<number, NodeRelayOverride>>({})
 
   // Shared state
   const [network, setNetwork] = useState<RelayNetworkOption>('tcp')
-  const [listen, setListen] = useState('::')
+  const [enabled, setEnabled] = useState<boolean>(true)
+  const [healthCheck, setHealthCheck] = useState<boolean>(true)
+  const [connLog, setConnLog] = useState<boolean>(false)
+  const [remark, setRemark] = useState<string>('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+
+  const selectedRelayNode = useMemo(
+    () => (relayNodeId > 0 ? (nodeMap.get(relayNodeId) ?? null) : null),
+    [nodeMap, relayNodeId],
+  )
 
   const availableInbounds = useMemo(() => {
     if (!isStandalone) return []
@@ -172,18 +224,36 @@ export function AddRelayDialog({
     targetType,
     targetInboundId,
     targetForwardId,
+    relayTargetHost,
+    name,
+    listen,
+    sendThrough,
     singlePort,
+    publicPort,
     selectedIds,
     ports,
-    listen,
+    nodeOverrides,
     network,
+    enabled,
+    healthCheck,
+    connLog,
+    remark,
   })
 
   // Reset on open
   useEffect(() => {
     if (!open) return
     setErrorMsg('')
+    setFieldErrors({})
+    setName('')
     setListen('::')
+    setSendThrough('')
+    setPublicPort('')
+    setEnabled(true)
+    setHealthCheck(true)
+    setConnLog(false)
+    setRemark('')
+    setNodeOverrides({})
     setTargetType('inbound')
     setNetwork(fixedInbound?.protocol === 'hysteria2' ? 'udp' : 'tcp')
 
@@ -324,12 +394,36 @@ export function AddRelayDialog({
     rebaselineIfClean,
   ])
 
+  const handleRelayNodeChange = (nextNodeId: number) => {
+    setRelayNodeId(nextNodeId)
+    setSinglePort('')
+    const nextNode = nodeMap.get(nextNodeId) ?? null
+    const reconciled = reconcileAddRelayIPsOnNodeSwitch(listen, sendThrough, nextNode)
+    setListen(reconciled.listen)
+    setSendThrough(reconciled.sendThrough)
+    setFieldErrors((prev) => {
+      if (!prev.listen && !prev.send_through && !prev.port) return prev
+      const next = { ...prev }
+      delete next.listen
+      delete next.send_through
+      delete next.port
+      return next
+    })
+  }
+
   const toggleNode = (id: number) => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
+    })
+  }
+
+  const handleNodeOverrideChange = (id: number, patch: Partial<NodeRelayOverride>) => {
+    setNodeOverrides((prev) => {
+      const cur = prev[id] ?? DEFAULT_NODE_OVERRIDE
+      return { ...prev, [id]: { ...cur, ...patch } }
     })
   }
 
@@ -352,17 +446,52 @@ export function AddRelayDialog({
         setErrorMsg('请选择转发节点')
         return
       }
+      const nextErrors: Record<string, string> = {}
+      if (Array.from(name.trim()).length > 100) {
+        nextErrors.name = '名称不能超过 100 个字符'
+      }
+      const ipErrs = validateListenAndSendThrough(listen, sendThrough)
+      if (ipErrs.listen) nextErrors.listen = ipErrs.listen
+      if (ipErrs.send_through) nextErrors.send_through = ipErrs.send_through
+
       const rawPort = singlePort.trim()
       const pNum = rawPort === '' ? 0 : Number(rawPort)
       if (!Number.isInteger(pNum) || pNum < 0 || pNum > 65535) {
-        setErrorMsg('监听端口须为留空/0（自动）或 1–65535 的整数')
-        return
-      }
-      if (activePortSpan > 0 && pNum > 0 && pNum + activePortSpan - 1 > 65535) {
+        nextErrors.port = '监听端口须为留空/0（自动）或 1–65535 的整数'
+      } else if (activePortSpan > 0 && pNum > 0 && pNum + activePortSpan - 1 > 65535) {
         const maxStart = 65535 - activePortSpan + 1
-        setErrorMsg(`起始端口 ${pNum} 加上跨度 ${activePortSpan} 超出 65535（最大起点 ${maxStart}）`)
+        nextErrors.port = `起始端口 ${pNum} 加上跨度 ${activePortSpan} 超出 65535（最大起点 ${maxStart}）`
+      }
+
+      const rawPublicPort = publicPort.trim()
+      const ppNum = rawPublicPort === '' ? 0 : Number(rawPublicPort)
+      if (!Number.isInteger(ppNum) || ppNum < 0 || ppNum > 65535) {
+        nextErrors.public_port = '对外端口须为留空/0 或 1–65535 的整数'
+      } else if (activePortSpan > 0 && ppNum > 0 && ppNum + activePortSpan - 1 > 65535) {
+        const maxStart = 65535 - activePortSpan + 1
+        nextErrors.public_port = `对外起始端口 ${ppNum} 加上跨度 ${activePortSpan} 超出 65535（最大起点 ${maxStart}）`
+      }
+
+      setFieldErrors(nextErrors)
+      if (Object.keys(nextErrors).length > 0) {
+        setErrorMsg('')
         return
       }
+
+      const item = buildStandaloneRelayItem({
+        nodeId: relayNodeId,
+        port: pNum,
+        publicPort: ppNum,
+        name,
+        listen,
+        sendThrough,
+        network: effectiveNetwork,
+        enabled,
+        healthCheck,
+        connLog,
+        remark,
+        relayTargetHost: targetType === 'forward' ? relayTargetHost : '',
+      })
 
       if (targetType === 'forward') {
         if (!activeUpstreamForward) {
@@ -371,17 +500,7 @@ export function AddRelayDialog({
         }
         setErrorMsg('')
         try {
-          const created = await createChainedRelaysMut.mutateAsync({
-            items: [
-              {
-                node_id: relayNodeId,
-                port: pNum,
-                listen: listen.trim() || '::',
-                ...(relayTargetHost.trim() ? { relay_target_host: relayTargetHost.trim() } : {}),
-                network: effectiveNetwork,
-              },
-            ],
-          })
+          const created = await createChainedRelaysMut.mutateAsync({ items: [item] })
           toast.success(`已创建多层转发至「${activeUpstreamForward.name}」`)
           if (created.warnings.length > 0) {
             toast.warning(created.warnings.join('；'))
@@ -399,17 +518,11 @@ export function AddRelayDialog({
       }
       setErrorMsg('')
       try {
-        await createInboundRelaysMut.mutateAsync({
-          items: [
-            {
-              node_id: relayNodeId,
-              port: pNum,
-              listen: listen.trim() || '::',
-              network: effectiveNetwork,
-            },
-          ],
-        })
+        const created = await createInboundRelaysMut.mutateAsync({ items: [item] })
         toast.success(`已创建转发至「${getInboundDisplayName(activeInbound)}」`)
+        if (created.warnings.length > 0) {
+          toast.warning(created.warnings.join('；'))
+        }
         onOpenChange(false)
       } catch (err) {
         setErrorMsg(formatRelayApiError(err, '创建转发失败'))
@@ -427,11 +540,12 @@ export function AddRelayDialog({
       setErrorMsg('请至少选择一个转发节点')
       return
     }
-    const items: Array<{
-      node_id: number
-      port?: number
-      listen?: string
-      network?: RelayNetworkOption
+    const nodeInputs: Array<{
+      nodeId: number
+      port: number
+      publicPort: number
+      listen: string
+      sendThrough: string
     }> = []
     for (const cn of picked) {
       const rawPort = (ports[cn.id] ?? '').trim()
@@ -447,17 +561,51 @@ export function AddRelayDialog({
         )
         return
       }
-      items.push({
-        node_id: cn.id,
+      const ov = nodeOverrides[cn.id] ?? DEFAULT_NODE_OVERRIDE
+      const ipErrs = validateListenAndSendThrough(ov.listen, ov.sendThrough, `节点「${cn.name}」：`)
+      if (ipErrs.listen) {
+        setErrorMsg(ipErrs.listen)
+        return
+      }
+      if (ipErrs.send_through) {
+        setErrorMsg(ipErrs.send_through)
+        return
+      }
+      const rawPP = ov.publicPort.trim()
+      const ppNum = rawPP === '' ? 0 : Number(rawPP)
+      if (!Number.isInteger(ppNum) || ppNum < 0 || ppNum > 65535) {
+        setErrorMsg(`节点「${cn.name}」的对外端口须为留空/0 或 1–65535 的整数`)
+        return
+      }
+      if (inboundPortRange && ppNum > 0 && ppNum + inboundPortRange.span - 1 > 65535) {
+        const maxStart = 65535 - inboundPortRange.span + 1
+        setErrorMsg(
+          `节点「${cn.name}」的对外起始端口 ${ppNum} 加上跨度 ${inboundPortRange.span} 超出 65535（最大起点 ${maxStart}）`,
+        )
+        return
+      }
+      nodeInputs.push({
+        nodeId: cn.id,
         port: pNum,
-        listen: listen.trim() || '::',
-        network: effectiveNetwork,
+        publicPort: ppNum,
+        listen: ov.listen,
+        sendThrough: ov.sendThrough,
       })
     }
+    const items = buildMultiNodeRelayItems(nodeInputs, {
+      network: effectiveNetwork,
+      enabled,
+      healthCheck,
+      connLog,
+      remark,
+    })
     setErrorMsg('')
     try {
-      await createInboundRelaysMut.mutateAsync({ items })
+      const created = await createInboundRelaysMut.mutateAsync({ items })
       toast.success(`已为「${getInboundDisplayName(activeInbound)}」创建 ${items.length} 条转发`)
+      if (created.warnings.length > 0) {
+        toast.warning(created.warnings.join('；'))
+      }
       onOpenChange(false)
     } catch (err) {
       setErrorMsg(formatRelayApiError(err, '创建转发失败'))
@@ -512,16 +660,31 @@ export function AddRelayDialog({
         </>
       )}
     >
-      <form id="add-relay-form" onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+      <form
+        id="add-relay-form"
+        onSubmit={handleSubmit}
+        className={isStandalone ? 'grid grid-cols-1 gap-4 sm:grid-cols-2' : 'flex flex-col gap-4'}
+        noValidate
+      >
+        {errorMsg && (
+          <div
+            className={
+              isStandalone
+                ? 'sm:col-span-2 rounded-[8px] border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] text-destructive'
+                : 'rounded-[8px] border border-destructive/30 bg-destructive-soft px-3 py-2 text-[12px] text-destructive'
+            }
+          >
+            {errorMsg}
+          </div>
+        )}
+
         {isStandalone ? (
           <StandaloneRelayFields
             nodes={nodes}
             nodeMap={nodeMap}
             relayNodeId={relayNodeId}
-            onRelayNodeIdChange={(id) => {
-              setRelayNodeId(id)
-              setSinglePort('')
-            }}
+            onRelayNodeIdChange={handleRelayNodeChange}
+            selectedNode={selectedRelayNode}
             targetType={targetType}
             onTargetTypeChange={(t) => {
               rebaselineIfClean()
@@ -547,8 +710,16 @@ export function AddRelayDialog({
             upstreamNode={
               activeUpstreamForward ? (nodeMap.get(activeUpstreamForward.node_id) ?? null) : null
             }
+            name={name}
+            onNameChange={setName}
+            listen={listen}
+            onListenChange={setListen}
+            sendThrough={sendThrough}
+            onSendThroughChange={setSendThrough}
             singlePort={singlePort}
             onSinglePortChange={setSinglePort}
+            publicPort={publicPort}
+            onPublicPortChange={setPublicPort}
             activePortSpan={activePortSpan}
             defaultStartPort={defaultStartPort}
             hasValidTarget={hasValidTarget}
@@ -557,6 +728,15 @@ export function AddRelayDialog({
             upstreamNetwork={upstreamNetwork}
             effectiveNetwork={effectiveNetwork}
             onNetworkChange={setNetwork}
+            enabled={enabled}
+            onEnabledChange={setEnabled}
+            healthCheck={healthCheck}
+            onHealthCheckChange={setHealthCheck}
+            connLog={connLog}
+            onConnLogChange={setConnLog}
+            remark={remark}
+            onRemarkChange={setRemark}
+            errors={fieldErrors}
           />
         ) : (
           <FixedInboundRelayFields
@@ -568,40 +748,25 @@ export function AddRelayDialog({
             candidates={candidates}
             selectedIds={selectedIds}
             ports={ports}
+            nodeOverrides={nodeOverrides}
             defaultStartPort={defaultStartPort}
             suggestionMap={suggestionMap}
             isHysteria2={isHysteria2}
             effectiveNetwork={effectiveNetwork}
+            enabled={enabled}
+            onEnabledChange={setEnabled}
+            healthCheck={healthCheck}
+            onHealthCheckChange={setHealthCheck}
+            connLog={connLog}
+            onConnLogChange={setConnLog}
+            remark={remark}
+            onRemarkChange={setRemark}
             onToggleNode={toggleNode}
             onPortChange={(id, val) => setPorts((prev) => ({ ...prev, [id]: val }))}
+            onNodeOverrideChange={handleNodeOverrideChange}
             onNetworkChange={setNetwork}
           />
         )}
-
-        {errorMsg && <p className="text-[12px] text-destructive">{errorMsg}</p>}
-
-        <details
-          open={listen !== '::'}
-          className="rounded-[8px] border border-border bg-muted px-3 py-2.5"
-        >
-          <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
-            <span>高级选项（监听 IP）</span>
-            <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
-              当前 {listen || '::'} ▾
-            </span>
-          </summary>
-          <div className="mt-2.5 flex flex-col gap-1.5 border-t border-border pt-2.5">
-            <Label htmlFor="rp-listen">监听 IP</Label>
-            <Input
-              id="rp-listen"
-              className="tabular-mono"
-              value={listen}
-              onChange={(e) => setListen(e.target.value)}
-              placeholder="::"
-            />
-            <p className="text-[11px] text-muted-foreground">默认 :: 监听全部 IPv4/IPv6 地址</p>
-          </div>
-        </details>
       </form>
     </Dialog>
   )

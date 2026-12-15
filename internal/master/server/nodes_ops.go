@@ -24,58 +24,61 @@ type nodeWarpStatusDTO struct {
 }
 
 type nodeDTO struct {
-	ID                         int64                   `json:"id"`
-	Name                       string                  `json:"name"`
-	Address                    string                  `json:"address"`
-	RelayAddress               string                  `json:"relay_address"`
-	EgressIPs                  string                  `json:"egress_ips"`
-	CountryCode                string                  `json:"country_code"`
-	EffectiveCountryCode       string                  `json:"effective_country_code"`
-	ReportedIPv4               string                  `json:"reported_ipv4"`
-	ReportedIPv6               string                  `json:"reported_ipv6"`
-	ReportedIPAt               int64                   `json:"reported_ip_at"`
-	AgentRemoteIP              string                  `json:"agent_remote_ip"`
-	Enabled                    bool                    `json:"enabled"`
-	Online                     bool                    `json:"online"`
-	AgentVersion               string                  `json:"agent_version"`
-	UpgradeAvailable           bool                    `json:"upgrade_available"`
-	UpgradeState               string                  `json:"upgrade_state,omitempty"`
-	SysInfo                    json.RawMessage         `json:"sysinfo"`
-	LastSeenAt                 int64                   `json:"last_seen_at"`
-	Revision                   int64                   `json:"revision"`
-	AppliedRev                 int64                   `json:"applied_rev"`
-	Sort                       int                     `json:"sort"`
-	RouteSetID                 *int64                  `json:"route_set_id"`
-	Capabilities               []string                `json:"capabilities"`
-	LocalAddrs                 []wire.LocalAddr        `json:"local_addrs"`
-	LocalAddrsStale            bool                    `json:"local_addrs_stale,omitempty"`
-	CreatedAt                  int64                   `json:"created_at"`
-	UpdatedAt                  int64                   `json:"updated_at"`
-	ForwardCount               int                     `json:"forward_count"`
-	Status                     *wire.Heartbeat         `json:"status"`
-	RelaysHosted               []forwardDTO            `json:"relays_hosted,omitempty"`
-	RelaysInbound              []forwardDTO            `json:"relays_inbound,omitempty"`
-	WarpStatuses               []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
-	Token                      string                  `json:"token,omitempty"`
-	InstallCommand             string                  `json:"install_command,omitempty"`
-	InstallCommandInsecure     string                  `json:"install_command_insecure,omitempty"`
-	UninstallCommand           string                  `json:"uninstall_command,omitempty"`
-	MasterURLConfigured        *bool                   `json:"master_url_configured,omitempty"`
-	QuotaBytes                 int64                   `json:"quota_bytes"`
-	QuotaResetDay              int                     `json:"quota_reset_day"`
-	QuotaMode                  string                  `json:"quota_mode"`
-	QuotaCalibBytes            int64                   `json:"quota_calib_bytes"`
-	QuotaAction                string                  `json:"quota_action"`
-	QuotaExceeded              bool                    `json:"quota_exceeded"`
-	QuotaExceededReason        string                  `json:"quota_exceeded_reason,omitempty"`
-	RenewPrice                 string                  `json:"renew_price"`
-	RenewAt                    int64                   `json:"renew_at"`
-	Quota                      *store.NodeQuotaSummary `json:"quota,omitempty"`
-	PortGuardState             string                  `json:"port_guard_state,omitempty"`
-	AccessControlDesiredMode   string                  `json:"access_control_desired_mode"`
-	AccessControlAppliedMode   string                  `json:"access_control_applied_mode"`
-	AccessControlAppliedRev    int64                   `json:"access_control_applied_rev,omitempty"`
-	AccessControlEffectiveMode string                  `json:"access_control_effective_mode"`
+	ID                            int64                   `json:"id"`
+	Name                          string                  `json:"name"`
+	Address                       string                  `json:"address"`
+	RelayAddress                  string                  `json:"relay_address"`
+	EgressIPs                     string                  `json:"egress_ips"`
+	CountryCode                   string                  `json:"country_code"`
+	EffectiveCountryCode          string                  `json:"effective_country_code"`
+	ReportedIPv4                  string                  `json:"reported_ipv4"`
+	ReportedIPv6                  string                  `json:"reported_ipv6"`
+	ReportedIPAt                  int64                   `json:"reported_ip_at"`
+	AgentRemoteIP                 string                  `json:"agent_remote_ip"`
+	Enabled                       bool                    `json:"enabled"`
+	Online                        bool                    `json:"online"`
+	AgentVersion                  string                  `json:"agent_version"`
+	UpgradeAvailable              bool                    `json:"upgrade_available"`
+	UpgradeState                  string                  `json:"upgrade_state,omitempty"`
+	SysInfo                       json.RawMessage         `json:"sysinfo"`
+	LastSeenAt                    int64                   `json:"last_seen_at"`
+	Revision                      int64                   `json:"revision"`
+	AppliedRev                    int64                   `json:"applied_rev"`
+	Sort                          int                     `json:"sort"`
+	RouteSetID                    *int64                  `json:"route_set_id"`
+	Capabilities                  []string                `json:"capabilities"`
+	LocalAddrs                    []wire.LocalAddr        `json:"local_addrs"`
+	LocalAddrsStale               bool                    `json:"local_addrs_stale,omitempty"`
+	CreatedAt                     int64                   `json:"created_at"`
+	UpdatedAt                     int64                   `json:"updated_at"`
+	ForwardCount                  int                     `json:"forward_count"`
+	Status                        *wire.Heartbeat         `json:"status"`
+	RelaysHosted                  []forwardDTO            `json:"relays_hosted,omitempty"`
+	RelaysInbound                 []forwardDTO            `json:"relays_inbound,omitempty"`
+	WarpStatuses                  []nodeWarpStatusDTO     `json:"warp_statuses,omitempty"`
+	Token                         string                  `json:"token,omitempty"`
+	InstallCommand                string                  `json:"install_command,omitempty"`
+	InstallCommandInsecure        string                  `json:"install_command_insecure,omitempty"`
+	UninstallCommand              string                  `json:"uninstall_command,omitempty"`
+	InstallCommandOpenWrt         string                  `json:"install_command_openwrt,omitempty"`
+	InstallCommandOpenWrtInsecure string                  `json:"install_command_openwrt_insecure,omitempty"`
+	UninstallCommandOpenWrt       string                  `json:"uninstall_command_openwrt,omitempty"`
+	MasterURLConfigured           *bool                   `json:"master_url_configured,omitempty"`
+	QuotaBytes                    int64                   `json:"quota_bytes"`
+	QuotaResetDay                 int                     `json:"quota_reset_day"`
+	QuotaMode                     string                  `json:"quota_mode"`
+	QuotaCalibBytes               int64                   `json:"quota_calib_bytes"`
+	QuotaAction                   string                  `json:"quota_action"`
+	QuotaExceeded                 bool                    `json:"quota_exceeded"`
+	QuotaExceededReason           string                  `json:"quota_exceeded_reason,omitempty"`
+	RenewPrice                    string                  `json:"renew_price"`
+	RenewAt                       int64                   `json:"renew_at"`
+	Quota                         *store.NodeQuotaSummary `json:"quota,omitempty"`
+	PortGuardState                string                  `json:"port_guard_state,omitempty"`
+	AccessControlDesiredMode      string                  `json:"access_control_desired_mode"`
+	AccessControlAppliedMode      string                  `json:"access_control_applied_mode"`
+	AccessControlAppliedRev       int64                   `json:"access_control_applied_rev,omitempty"`
+	AccessControlEffectiveMode    string                  `json:"access_control_effective_mode"`
 }
 
 // confirmedAppliedRevision 从实时会话状态提取节点已确认生效的配置版本号（R4-M05）。
@@ -284,6 +287,21 @@ func (s *Server) uninstallCommand(r *http.Request) string {
 	return fmt.Sprintf("curl -fsSL %s | sh -s -- uninstall --purge", shellSingleQuote(base+"/dl/install-agent.sh"))
 }
 
+func (s *Server) installCommandOpenWrt(r *http.Request, token string) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("wget -O - %s | sh -s -- --token %s", shellSingleQuote(base+"/dl/install-agent.sh"), shellSingleQuote(token))
+}
+
+func (s *Server) installCommandOpenWrtInsecure(r *http.Request, token string) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("wget -O - --no-check-certificate %s | sh -s -- --token %s --insecure", shellSingleQuote(base+"/dl/install-agent.sh"), shellSingleQuote(token))
+}
+
+func (s *Server) uninstallCommandOpenWrt(r *http.Request) string {
+	base := s.publicBaseURL(r)
+	return fmt.Sprintf("wget -O - %s | sh -s -- uninstall --purge", shellSingleQuote(base+"/dl/install-agent.sh"))
+}
+
 func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	id, err := parseIDParam(r, "id")
@@ -321,11 +339,14 @@ func (s *Server) handleResetNodeToken(w http.ResponseWriter, r *http.Request) {
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":                    token,
-		"install_command":          s.installCommand(r, token),
-		"install_command_insecure": s.installCommandInsecure(r, token),
-		"uninstall_command":        s.uninstallCommand(r),
-		"master_url_configured":    s.masterURLConfigured(r),
+		"token":                            token,
+		"install_command":                  s.installCommand(r, token),
+		"install_command_insecure":         s.installCommandInsecure(r, token),
+		"uninstall_command":                s.uninstallCommand(r),
+		"install_command_openwrt":          s.installCommandOpenWrt(r, token),
+		"install_command_openwrt_insecure": s.installCommandOpenWrtInsecure(r, token),
+		"uninstall_command_openwrt":        s.uninstallCommandOpenWrt(r),
+		"master_url_configured":            s.masterURLConfigured(r),
 	})
 }
 
@@ -450,6 +471,59 @@ func (s *Server) handleBatchNodeMetrics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"minutes": minutes,
 		"metrics": metricsByID,
+	})
+}
+
+// handleReorderNodes 批量调整全部服务器节点的展示顺序（NODESORT）。
+// 路由：PUT /api/nodes/reorder，请求体 {"ids": [3, 1, 2]}。
+// 不改 revision / applied_rev，不下发配置给 Agent，不写逐节点变更历史；顺序有变化时写一条 node.reorder 审计日志。
+func (s *Server) handleReorderNodes(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "ids is required")
+		return
+	}
+	seen := make(map[int64]struct{}, len(req.IDs))
+	for _, id := range req.IDs {
+		if id <= 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "ids must contain positive integers")
+			return
+		}
+		if _, dup := seen[id]; dup {
+			writeError(w, http.StatusBadRequest, "bad_request", "ids must not contain duplicates")
+			return
+		}
+		seen[id] = struct{}{}
+	}
+
+	updated, err := s.store.ReorderNodes(r.Context(), req.IDs)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidNodeOrder) {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid node ids")
+			return
+		}
+		if errors.Is(err, store.ErrNodeListChanged) {
+			writeError(w, http.StatusConflict, "conflict", "节点列表已变化，请刷新后重新排序")
+			return
+		}
+		s.serverError(w, r, "handleReorderNodes", err)
+		return
+	}
+	if updated > 0 {
+		s.audit(r.Context(), admin.Username, "node.reorder", "batch", map[string]any{
+			"count": len(req.IDs),
+		}, clientIPString(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"updated": updated,
 	})
 }
 

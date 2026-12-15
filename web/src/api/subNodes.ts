@@ -2,9 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import { okResponseSchema, type OkResponse } from '@/api/types'
 import {
+  regenerateSubNodeNamesResponseSchema,
   subNodeSchema,
   subNodesListResponseSchema,
   type ListSubNodesParams,
+  type RegenerateSubNodeNamesInput,
+  type RegenerateSubNodeNamesResponse,
   type SubNode,
   type SubNodeSortItem,
   type UpdateSubNodeInput,
@@ -50,6 +53,15 @@ export function listUserSubNodes(userId: number): Promise<SubNode[]> {
   return requestJSON(`api/users/${userId}/sub-nodes`, subNodesListResponseSchema).then(
     (r) => r.sub_nodes,
   )
+}
+
+export function regenerateSubNodeNames(
+  req: RegenerateSubNodeNamesInput,
+): Promise<RegenerateSubNodeNamesResponse> {
+  return requestJSON('api/sub-nodes/regenerate-names', regenerateSubNodeNamesResponseSchema, {
+    method: 'POST',
+    body: req,
+  })
 }
 
 export function useSubNodes(
@@ -99,6 +111,20 @@ export function useBatchSubNodesVisible() {
       batchSetSubNodesVisible(ids, visible),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: subNodeKeys.all })
+    },
+  })
+}
+
+export function useRegenerateSubNodeNames() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: RegenerateSubNodeNamesInput) => regenerateSubNodeNames(req),
+    onSuccess: (_data, vars) => {
+      if (!vars.dry_run) {
+        void qc.invalidateQueries({ queryKey: subNodeKeys.all })
+        void qc.invalidateQueries({ queryKey: ['inbounds'] })
+        void qc.invalidateQueries({ queryKey: ['plans'] })
+      }
     },
   })
 }

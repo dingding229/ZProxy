@@ -12,6 +12,11 @@ export const connInfoSchema = z.object({
   start: z.number().int(),
   up: z.number().int(),
   down: z.number().int(),
+  is_forward: z.boolean().optional(),
+  forward_id: z.number().int().optional(),
+  forward_name: z.string().optional(),
+  forward_deleted: z.boolean().optional(),
+  resolved_user_id: z.number().int().optional(),
 })
 export type ConnInfo = z.infer<typeof connInfoSchema>
 

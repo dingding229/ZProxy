@@ -18,6 +18,7 @@ import (
 	"zproxy/internal/master/subscription"
 	"zproxy/internal/safego"
 	"zproxy/internal/watchdog"
+	"zproxy/internal/wire"
 )
 
 const (
@@ -649,6 +650,7 @@ func (s *Service) reprocessRawEncIfMatch(
 		_, _ = s.store.SaveExtSourceFetchErrorIfMatch(ctx, dbInstID, userID, sourceID, expectedGen, fetchedAt, "解析原始节点缓存失败")
 		return err
 	}
+	normalizeCachedSnellNodes(rawBundle.Nodes)
 	processed, err := ApplyPipeline(rawBundle.Nodes, opts)
 	if err != nil {
 		s.recordSourceFailure(sourceID)
@@ -824,6 +826,16 @@ func (s *Service) ReprocessSourceFromRawCache(ctx context.Context, src store.Use
 	return true, nil
 }
 
+// normalizeCachedSnellNodes 升级兼容：旧版缓存中未写 udp 的 Snell 节点落库为 UDP=false 且无 SnellUDPOff 标记，
+// 从缓存读取或 304 重处理时统一恢复为 UDP=true；仅当新解析器或 udp_override 明确置 SnellUDPOff=true 时保持关闭。
+func normalizeCachedSnellNodes(nodes []subscription.Node) {
+	for i := range nodes {
+		if nodes[i].Protocol == wire.ProtoSnell && !nodes[i].UDP && !nodes[i].SnellUDPOff {
+			nodes[i].UDP = true
+		}
+	}
+}
+
 // LoadSourceBundle 读取并解密单个来源的处理后缓存节点包（D05/D07：不加载 raw_json_enc，跳过无效代次）。
 func (s *Service) LoadSourceBundle(ctx context.Context, sourceID int64) (ParsedBundle, error) {
 	cache, err := s.store.GetUserExtProcessedCache(ctx, sourceID)
@@ -844,6 +856,7 @@ func (s *Service) LoadSourceBundle(ctx context.Context, sourceID int64) (ParsedB
 	if err := json.Unmarshal([]byte(plain), &b); err != nil {
 		return ParsedBundle{}, fmt.Errorf("extsub: decode cache %d: %w", sourceID, err)
 	}
+	normalizeCachedSnellNodes(b.Nodes)
 	if b.Nodes == nil {
 		b.Nodes = []subscription.Node{}
 	}
@@ -941,6 +954,7 @@ func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store
 		if jerr := json.Unmarshal([]byte(plain), &b); jerr != nil {
 			continue
 		}
+		normalizeCachedSnellNodes(b.Nodes)
 		dupCount := make(map[string]int, len(b.Nodes))
 		for i := range b.Nodes {
 			b.Nodes[i].Source = subscription.SourceExternal
@@ -953,6 +967,17 @@ func (s *Service) LoadMergedExternalNodesForUser(ctx context.Context, user store
 				b.Nodes[i].OrderKey = baseKey
 			} else {
 				b.Nodes[i].OrderKey = fmt.Sprintf("%s:%d", baseKey, cnt+1)
+			}
+			// 兼容旧版 Snell 默认 UDP=false 时写入的用户排序指纹，确保升级后不丢失排序
+			if b.Nodes[i].Protocol == wire.ProtoSnell && b.Nodes[i].UDP {
+				legacyNode := b.Nodes[i]
+				legacyNode.UDP = false
+				legacyKey := fmt.Sprintf("ext:%d:%s", src.ID, NodeFingerprint(legacyNode))
+				if cnt == 0 {
+					b.Nodes[i].LegacyOrderKeys = append(b.Nodes[i].LegacyOrderKeys, legacyKey)
+				} else {
+					b.Nodes[i].LegacyOrderKeys = append(b.Nodes[i].LegacyOrderKeys, fmt.Sprintf("%s:%d", legacyKey, cnt+1))
+				}
 			}
 		}
 		allExt = append(allExt, b.Nodes...)

@@ -58,7 +58,7 @@ func TestDiagfixA1_LateRPCResponseLoggedDebugNotWarn(t *testing.T) {
 		onlineUsers:   make(map[int64]nodeOnlineEntry),
 		nodeAuthGen:   make(map[int64]uint64),
 	}
-	sess := newSession(h, 2, "Tencent GZ", "1.2.3.4", "", "", nil, now)
+	sess := newSession(h, 2, "Demo GZ", "1.2.3.4", "", "", nil, now)
 	h.sessions[2] = sess
 
 	// 1. 发起短超时 Request，超时后 reqID 应进入 expiredPending

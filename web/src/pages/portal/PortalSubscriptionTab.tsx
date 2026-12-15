@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Check, Copy, Download, ListOrdered, QrCode, RefreshCw } from 'lucide-react'
+import { Check, Copy, Download, Eye, EyeOff, ListOrdered, QrCode, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { usePortalResetSubToken, usePortalSubscription } from '@/api/portal'
 import { usePortalSubOrder } from '@/api/subOrder'
-import { copyText } from '@/lib/clipboard'
+import { copyText, useCopyFeedback } from '@/lib/clipboard'
+import { maskSecret } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -42,6 +43,9 @@ export function PortalSubscriptionTab() {
   const [resetOpen, setResetOpen] = useState(false)
   const [resetPwd, setResetPwd] = useState('')
   const [resetErr, setResetErr] = useState('')
+  const [showSocksPass, setShowSocksPass] = useState(false)
+  const socksUserCopy = useCopyFeedback(1800)
+  const socksPassCopy = useCopyFeedback(1800)
 
   const activePlatform = useMemo(
     () => PORTAL_PLATFORMS.find((p) => p.id === platformId) ?? PORTAL_PLATFORMS[0],
@@ -254,6 +258,85 @@ export function PortalSubscriptionTab() {
               </div>
             </CardContent>
           </Card>
+
+          {/* Read-only Socks5 account card */}
+          {sub.socks_user && (
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Socks5 账号</CardTitle>
+                  <CardDescription>
+                    用于你有权使用的所有 Socks5 节点，如需修改请联系管理员
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex min-h-[54px] items-center justify-between gap-3 rounded-[6px] border border-border bg-muted px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] leading-4 text-muted-foreground">用户名</div>
+                    <div className="tabular-mono mt-0.5 truncate text-[12px] leading-5 text-foreground" title={sub.socks_user}>
+                      {sub.socks_user}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 shrink-0"
+                    onClick={() => void socksUserCopy.copy(sub.socks_user, 'Socks5 用户名')}
+                    aria-label="复制 Socks5 用户名"
+                    title="复制"
+                  >
+                    {socksUserCopy.copied ? (
+                      <Check className="size-3.5 text-success" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+
+                <div className="flex min-h-[54px] items-center justify-between gap-3 rounded-[6px] border border-border bg-muted px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] leading-4 text-muted-foreground">密码</div>
+                    <div
+                      className="tabular-mono mt-0.5 truncate text-[12px] leading-5 text-foreground"
+                      title={showSocksPass ? sub.socks_pass : '点击右侧按钮查看全文'}
+                    >
+                      {showSocksPass ? sub.socks_pass : maskSecret(sub.socks_pass)}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7"
+                      onClick={() => setShowSocksPass((v) => !v)}
+                      aria-label={showSocksPass ? '隐藏 Socks5 密码' : '显示 Socks5 密码'}
+                      title={showSocksPass ? '隐藏' : '显示'}
+                    >
+                      {showSocksPass ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7"
+                      onClick={() => void socksPassCopy.copy(sub.socks_pass, 'Socks5 密码')}
+                      aria-label="复制 Socks5 密码"
+                      title="复制"
+                    >
+                      {socksPassCopy.copied ? (
+                        <Check className="size-3.5 text-success" />
+                      ) : (
+                        <Copy className="size-3.5" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Node order customization card */}
           <Card>

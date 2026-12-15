@@ -37,7 +37,7 @@ func renderSocks5URI(target Target, n Node) (string, bool) {
 }
 
 func renderSocks5Clash(_ Target, n Node) (map[string]any, bool) {
-	return map[string]any{
+	m := map[string]any{
 		"name":     n.Name,
 		"type":     "socks5",
 		"server":   n.Server,
@@ -45,7 +45,14 @@ func renderSocks5Clash(_ Target, n Node) (map[string]any, bool) {
 		"username": n.Username,
 		"password": n.Password,
 		"udp":      n.UDP,
-	}, true
+	}
+	if n.Security == "tls" {
+		m["tls"] = true
+		if n.Insecure {
+			m["skip-cert-verify"] = true
+		}
+	}
+	return m, true
 }
 
 func renderSocks5SingBox(_ Target, n Node) (map[string]any, bool) {
@@ -61,8 +68,12 @@ func renderSocks5SingBox(_ Target, n Node) (map[string]any, bool) {
 }
 
 func renderSocks5Surge(n Node) (string, bool) {
+	typ := "socks5"
+	if n.Security == "tls" {
+		typ = "socks5-tls"
+	}
 	parts := []string{
-		"socks5",
+		typ,
 		n.Server,
 		fmt.Sprintf("%d", n.Port),
 		"username=" + n.Username,
@@ -70,6 +81,14 @@ func renderSocks5Surge(n Node) (string, bool) {
 	}
 	if n.UDP {
 		parts = append(parts, "udp-relay=true")
+	}
+	if n.Security == "tls" {
+		if n.SNI != "" {
+			parts = append(parts, "sni="+n.SNI)
+		}
+		if n.Insecure {
+			parts = append(parts, "skip-cert-verify=true")
+		}
 	}
 	return strings.Join(parts, ", "), true
 }

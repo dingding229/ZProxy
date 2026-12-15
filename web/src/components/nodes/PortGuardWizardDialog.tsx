@@ -730,7 +730,7 @@ export function PortGuardWizardDialog({
                             { value: 'tcp', label: 'TCP' },
                             { value: 'udp', label: 'UDP' },
                           ]}
-                          className="w-full [&>button]:min-w-0"
+                          className="w-full min-w-0"
                           ariaLabel="协议"
                         />
                         <Input

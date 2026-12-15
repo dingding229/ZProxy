@@ -164,7 +164,7 @@ func BuildForNodeDetailed(ctx context.Context, st *store.Store, nodeID int64, re
 		}
 	}
 	logSpec := &wire.LogSpec{Level: "info", AccessLogKeepDays: accessLogKeepDays}
-	probes, err := buildProbesForNode(ctx, st, nodeID)
+	probes, err := buildProbesForNode(ctx, st, node)
 	if err != nil {
 		return BuildResult{}, err
 	}
@@ -277,7 +277,7 @@ func loadRelayLandingsForForwards(ctx context.Context, st *store.Store, forwards
 	return out, nil
 }
 
-func buildProbesForNode(ctx context.Context, st *store.Store, nodeID int64) (*wire.ProbeSpec, error) {
+func buildProbesForNode(ctx context.Context, st *store.Store, node store.Node) (*wire.ProbeSpec, error) {
 	targets, err := st.ListEnabledProbeTargets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("configbuild: list probe targets: %w", err)
@@ -307,16 +307,14 @@ func buildProbesForNode(ctx context.Context, st *store.Store, nodeID int64) (*wi
 
 	wireTargets := make([]wire.ProbeTarget, 0, len(targets))
 	for _, t := range targets {
+		if store.IsProbeTargetSelf(node, t) {
+			continue // 节点探测自身（node 目标或匹配自身地址/上报 IP 的自定义目标）时跳过
+		}
 		addr := t.Addr
-		if t.Kind == store.ProbeKindNode {
-			if t.NodeID != nil && *t.NodeID == nodeID {
-				continue // 节点探测自己时跳过
-			}
-			if t.NodeID != nil {
-				if curAddr := nodeAddrByID[*t.NodeID]; curAddr != "" {
-					if _, port, err := net.SplitHostPort(t.Addr); err == nil && port != "" {
-						addr = net.JoinHostPort(curAddr, port)
-					}
+		if t.Kind == store.ProbeKindNode && t.NodeID != nil {
+			if curAddr := nodeAddrByID[*t.NodeID]; curAddr != "" {
+				if _, port, err := net.SplitHostPort(t.Addr); err == nil && port != "" {
+					addr = net.JoinHostPort(curAddr, port)
 				}
 			}
 		}
@@ -358,7 +356,17 @@ func Build(in Input) wire.ConfigApply {
 
 	patchedSettings := patchXHTTPProxyProtocolSettings(in.Inbounds, in.XHTTPSplits)
 
-	for _, inb := range in.Inbounds {
+	// 按稳定的 (ID, Tag) 顺序构建下发入站列表，使面板调整 inbounds.sort 不影响 Agent 配置内容与哈希，
+	// 避免纯 UI 排序引起监听重启或配置判定变化（INBSORT）。
+	orderedInbounds := append([]store.Inbound(nil), in.Inbounds...)
+	sort.Slice(orderedInbounds, func(i, j int) bool {
+		if orderedInbounds[i].ID != orderedInbounds[j].ID {
+			return orderedInbounds[i].ID < orderedInbounds[j].ID
+		}
+		return orderedInbounds[i].Tag < orderedInbounds[j].Tag
+	})
+
+	for _, inb := range orderedInbounds {
 		if !inb.Enabled {
 			continue
 		}

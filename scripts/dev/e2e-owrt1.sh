@@ -9,15 +9,17 @@ source "$(dirname "$0")/env.sh"
 ADMIN_PASS="zproxy-e2e-pass-2026"
 BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 OWRT_IMAGE="${OWRT_IMAGE:-openwrt/rootfs:x86-64-23.05.5}"
+OWRT_APK_IMAGE="${OWRT_APK_IMAGE:-openwrt/rootfs:x86-64-25.12.6}"
 MIHOMO_IMAGE="metacubex/mihomo:v1.19.34"
 SOCKS_PORT=18601
 
 C_OWRT="zproxy-owrt1-agent${SLOT_SUFFIX}"
+C_OWRT_APK="zproxy-owrt1-agent-apk${SLOT_SUFFIX}"
 C_TESTER="zproxy-owrt1-tester${SLOT_SUFFIX}"
 C_MIHOMO="zproxy-owrt1-mihomo${SLOT_SUFFIX}"
 
 cleanup_owrt1() {
-  remote "docker rm -f $C_OWRT $C_TESTER $C_MIHOMO >/dev/null 2>&1 || true"
+  remote "docker rm -f $C_OWRT $C_OWRT_APK $C_TESTER $C_MIHOMO >/dev/null 2>&1 || true"
 }
 trap cleanup_owrt1 EXIT
 
@@ -56,13 +58,19 @@ get_owrt_agent_pid() {
   remote "docker exec $C_OWRT sh -c 'pidof zproxy-agent 2>/dev/null || ps w | awk \"/\\/usr\\/local\\/bin\\/zproxy-agent/ && !/awk/ {print \\\$1; exit}\"'" 2>/dev/null | awk '{print $1}'
 }
 
-echo "[1/8] Building binaries and starting master..."
+echo "[1/9] Generating ephemeral Ed25519 release key, building binaries, and starting master..."
 cleanup_owrt1
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/cookies.txt $DEVDATA/owrt1 && mkdir -p $DEVDATA/master $DEVDATA/owrt1"
-"$(dirname "$0")/build.sh" dev >/dev/null
+"$(dirname "$0")/sync.sh" >/dev/null
 
-# 将本次构建的 zproxy-agent 发布到主控数据目录 /var/lib/zproxy/dl/agent/v1.0.0/
+TEST_PUB_KEY="$(remote "docker run --rm -v $REMOTE_DIR:/src -w /src -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build -e GOFLAGS=-buildvcs=false $GO_IMAGE \
+  go run ./cmd/zproxy-release keygen -out-pub $DEVDATA/owrt1/test.pub -out-priv $DEVDATA/owrt1/test.priv && tr -d ' \t\r\n' < $DEVDATA/owrt1/test.pub")"
+[ -n "$TEST_PUB_KEY" ] || fail "failed to generate ephemeral Ed25519 test keypair"
+
+RELEASE_PUBLIC_KEYS="$TEST_PUB_KEY" "$(dirname "$0")/build.sh" 1.0.0-e2e >/dev/null
+
+# 将本次构建的 zproxy-agent 发布到主控数据目录 /var/lib/zproxy/dl/agent/v1.0.0/ 并用临时私钥签名
 remote "python3 - <<'PY'
 import hashlib, json, os, shutil, time
 arch = 'amd64'
@@ -87,7 +95,10 @@ manifest = {
 }
 with open(os.path.join(dst_dir, 'manifest.json'), 'w') as f:
     json.dump(manifest, f, indent=2)
-PY"
+PY
+docker run --rm -v $REMOTE_DIR:/src -w /src -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build -e GOFLAGS=-buildvcs=false $GO_IMAGE \
+  go run ./cmd/zproxy-release sign -manifest $DEVDATA/master/dl/agent/v1.0.0/manifest.json -key-file $DEVDATA/owrt1/test.priv" \
+  || fail "failed to sign manifest.json"
 
 "$(dirname "$0")/up.sh" "$DEV_MASTER"
 for i in $(seq 1 30); do
@@ -108,6 +119,10 @@ CREATE_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: appli
   -d '{\"name\":\"e2e-owrt1-node\",\"address\":\"$C_OWRT\"}' $BASE_URL/api/nodes")"
 NODE_ID="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 NODE_TOKEN="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+INSTALL_CMD_OWRT="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["install_command_openwrt"])')"
+UNINSTALL_CMD_OWRT="$(printf '%s' "$CREATE_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uninstall_command_openwrt"])')"
+[ -n "$INSTALL_CMD_OWRT" ] || fail "POST /api/nodes missing install_command_openwrt"
+[ -n "$UNINSTALL_CMD_OWRT" ] || fail "POST /api/nodes missing uninstall_command_openwrt"
 
 USER_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"owrt1-user\"}' $BASE_URL/api/users")"
@@ -155,9 +170,40 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-echo "[4/8] Installing Agent inside OpenWrt via real one-click install-agent.sh..."
-remote "docker exec $C_OWRT sh -c 'wget -q -O - http://$DEV_MASTER:8080/dl/install-agent.sh | sh -s -- --token $NODE_TOKEN'" \
-  || fail "install-agent.sh failed on OpenWrt"
+echo "[4/9] Verifying minimal OpenWrt env (no base64/curl/openssl), tampered-sig rejection, and one-line install_command_openwrt..."
+remote "docker exec $C_OWRT sh -c '! command -v base64 >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1'" \
+  || fail "expected OpenWrt 23.05.5 container to have none of base64, curl, openssl"
+
+# 失败用例：篡改 manifest.json.sig 时必须拒绝安装（且绝不自动跳过验签）
+remote "cp $DEVDATA/master/dl/agent/v1.0.0/manifest.json.sig $DEVDATA/owrt1/manifest.json.sig.bak && python3 -c '
+p = \"$DEVDATA/master/dl/agent/v1.0.0/manifest.json.sig\"
+import base64
+raw = bytearray(base64.b64decode(open(p).read().strip()))
+raw[0] ^= 0xff
+open(p, \"w\").write(base64.b64encode(bytes(raw)).decode() + \"\\n\")
+'"
+if remote "docker exec $C_OWRT sh -c $(printf %q "$INSTALL_CMD_OWRT")" >/dev/null 2>&1; then
+  remote "cp $DEVDATA/owrt1/manifest.json.sig.bak $DEVDATA/master/dl/agent/v1.0.0/manifest.json.sig"
+  fail "tampered manifest.json.sig was unexpectedly accepted on OpenWrt"
+fi
+remote "cp $DEVDATA/owrt1/manifest.json.sig.bak $DEVDATA/master/dl/agent/v1.0.0/manifest.json.sig"
+echo "  tampered signature correctly rejected on OpenWrt"
+
+# 重建全新容器以确认在无 base64/curl/openssl 状态下，仅凭接口返回的一条命令即可自动安装 openssl-util 并验签上线
+remote "docker rm -f $C_OWRT >/dev/null 2>&1 || true"
+remote "docker run -d --name $C_OWRT --network $DEV_NET $OWRT_IMAGE /sbin/init >/dev/null"
+for i in $(seq 1 30); do
+  if remote "docker exec $C_OWRT sh -c 'ubus list 2>/dev/null | grep -qx service'" >/dev/null 2>&1; then
+    break
+  fi
+  [ "$i" -eq 30 ] && fail "procd/ubusd service interface did not become ready in fresh OpenWrt container"
+  sleep 1
+done
+remote "docker exec $C_OWRT sh -c '! command -v base64 >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1'" \
+  || fail "fresh OpenWrt container unexpectedly has base64/curl/openssl"
+
+remote "docker exec $C_OWRT sh -c $(printf %q "$INSTALL_CMD_OWRT")" \
+  || fail "install_command_openwrt failed on OpenWrt 23.05.5"
 
 # 验证 procd init 脚本、开机自启链接与 ubus service 状态
 remote "docker exec $C_OWRT sh -c 'test -x /etc/init.d/zproxy-agent && test -L /etc/rc.d/S95zproxy-agent'" \
@@ -270,9 +316,9 @@ done
 wait_node_online_applied "$NODE_ID" 1 || fail "node did not reconnect online after service restart"
 echo "  procd service restart verified: pid $PID2 -> $PID3"
 
-echo "[8/8] Testing uninstall --purge cleanliness..."
-remote "docker exec $C_OWRT sh -c 'wget -q -O - http://$DEV_MASTER:8080/dl/install-agent.sh | sh -s -- uninstall --purge'" \
-  || fail "uninstall --purge failed on OpenWrt"
+echo "[8/9] Testing uninstall_command_openwrt cleanliness..."
+remote "docker exec $C_OWRT sh -c $(printf %q "$UNINSTALL_CMD_OWRT")" \
+  || fail "uninstall_command_openwrt failed on OpenWrt"
 sleep 1
 remote "docker exec $C_OWRT sh -c '
   ! test -e /etc/init.d/zproxy-agent &&
@@ -286,4 +332,32 @@ remote "docker exec $C_OWRT sh -c '
 PID_AFTER="$(get_owrt_agent_pid)"
 [ -z "$PID_AFTER" ] || fail "zproxy-agent process still running after uninstall (pid=$PID_AFTER)"
 
-echo "PASS: e2e-owrt1 OpenWrt procd native install, SOCKS5 proxy, crash respawn, restart, and purge uninstall all verified!"
+echo "[9/9] Testing OpenWrt 25.12 (apk) one-line install_command_openwrt + online + uninstall..."
+CREATE_APK_NODE="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"name\":\"e2e-owrt1-apk-node\",\"address\":\"$C_OWRT_APK\"}' $BASE_URL/api/nodes")"
+APK_NODE_ID="$(printf '%s' "$CREATE_APK_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
+APK_INSTALL_CMD="$(printf '%s' "$CREATE_APK_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["install_command_openwrt"])')"
+APK_UNINSTALL_CMD="$(printf '%s' "$CREATE_APK_NODE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["uninstall_command_openwrt"])')"
+
+remote "docker run -d --name $C_OWRT_APK --network $DEV_NET $OWRT_APK_IMAGE /sbin/init >/dev/null"
+for i in $(seq 1 30); do
+  if remote "docker exec $C_OWRT_APK sh -c 'ubus list 2>/dev/null | grep -qx service'" >/dev/null 2>&1; then
+    break
+  fi
+  [ "$i" -eq 30 ] && fail "procd/ubusd did not become ready in OpenWrt 25.12 container"
+  sleep 1
+done
+remote "docker exec $C_OWRT_APK sh -c '! command -v base64 >/dev/null 2>&1 && ! command -v curl >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1 && ! command -v opkg >/dev/null 2>&1 && command -v apk >/dev/null 2>&1'" \
+  || fail "OpenWrt 25.12 container env mismatch (expected apk only, no base64/curl/openssl/opkg)"
+
+remote "docker exec $C_OWRT_APK sh -c $(printf %q "$APK_INSTALL_CMD")" \
+  || fail "install_command_openwrt failed on OpenWrt 25.12 (apk)"
+wait_node_online_applied "$APK_NODE_ID" 0 || fail "OpenWrt 25.12 (apk) node did not come online"
+echo "  OpenWrt 25.12 (apk) node installed and online (node_id=$APK_NODE_ID)"
+
+remote "docker exec $C_OWRT_APK sh -c $(printf %q "$APK_UNINSTALL_CMD")" \
+  || fail "uninstall_command_openwrt failed on OpenWrt 25.12 (apk)"
+remote "docker exec $C_OWRT_APK sh -c '! test -e /etc/init.d/zproxy-agent && ! test -e /usr/local/bin/zproxy-agent && ! test -e /etc/zproxy-agent'" \
+  || fail "leftover files remained on OpenWrt 25.12 after uninstall"
+
+echo "PASS: e2e-owrt1 OpenWrt 23.05 (opkg) & 25.12 (apk) signed install, tampered-sig rejection, SOCKS5/Snell, respawn, restart, and purge uninstall all verified!"

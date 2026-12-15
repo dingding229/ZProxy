@@ -20,8 +20,8 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 	}
 	wildcardCert := store.Certificate{
 		ID:      10,
-		Name:    "194211.xyz",
-		Domains: []string{"*.194211.xyz", "194211.xyz"},
+		Name:    "example.net",
+		Domains: []string{"*.example.net", "example.net"},
 	}
 
 	// 1) 显式填写 server_name（且落地地址与 server_name 相同，验证中转不会把 SNI/Host 抹掉）
@@ -37,10 +37,10 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 			"decryption":"none",
 			"udp":true,
 			"transport":{"type":"ws","path":"/ws"},
-			"security":{"type":"tls","cert_id":10,"server_name":"hk.194211.xyz"}
+			"security":{"type":"tls","cert_id":10,"server_name":"hk.example.net"}
 		}`,
 	}
-	// 2) 留空 server_name，且节点地址本身是被通配符证书覆盖的域名 jp.194211.xyz -> SNI 优先取节点地址
+	// 2) 留空 server_name，且节点地址本身是被通配符证书覆盖的域名 jp.example.net -> SNI 优先取节点地址
 	inbAutoNodeDomain := store.Inbound{
 		ID:       101,
 		NodeID:   2,
@@ -59,8 +59,8 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 	nodes := ExpandNodes(ExpandInput{
 		User: user,
 		Nodes: map[int64]store.Node{
-			1: {ID: 1, Name: "HK", Address: "hk.194211.xyz", Enabled: true, Sort: 1},
-			2: {ID: 2, Name: "JP", Address: "jp.194211.xyz", Enabled: true, Sort: 2},
+			1: {ID: 1, Name: "HK", Address: "hk.example.net", Enabled: true, Sort: 1},
+			2: {ID: 2, Name: "JP", Address: "jp.example.net", Enabled: true, Sort: 2},
 			3: {ID: 3, Name: "RelaySH", Address: "198.51.100.20", Enabled: true, Sort: 3},
 		},
 		Inbounds: []store.Inbound{inbExplicit, inbAutoNodeDomain},
@@ -85,17 +85,17 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 	}
 	direct100, relay100, direct101 := nodes[0], nodes[1], nodes[2]
 
-	// 直连：Server / SNI / WSHost 均为 hk.194211.xyz
-	if direct100.Entry != EntryDirect || direct100.Server != "hk.194211.xyz" || direct100.SNI != "hk.194211.xyz" || direct100.WSHost != "hk.194211.xyz" {
+	// 直连：Server / SNI / WSHost 均为 hk.example.net
+	if direct100.Entry != EntryDirect || direct100.Server != "hk.example.net" || direct100.SNI != "hk.example.net" || direct100.WSHost != "hk.example.net" {
 		t.Fatalf("unexpected direct node: server=%q sni=%q wshost=%q", direct100.Server, direct100.SNI, direct100.WSHost)
 	}
-	// 中转：Server 为中转入口 IP，SNI 与 WSHost 保持 hk.194211.xyz（未被 matchesLanding 抹掉）
-	if relay100.Entry != EntryRelay || relay100.Server != "198.51.100.20" || relay100.SNI != "hk.194211.xyz" || relay100.WSHost != "hk.194211.xyz" {
+	// 中转：Server 为中转入口 IP，SNI 与 WSHost 保持 hk.example.net（未被 matchesLanding 抹掉）
+	if relay100.Entry != EntryRelay || relay100.Server != "198.51.100.20" || relay100.SNI != "hk.example.net" || relay100.WSHost != "hk.example.net" {
 		t.Fatalf("unexpected relay node: server=%q sni=%q wshost=%q", relay100.Server, relay100.SNI, relay100.WSHost)
 	}
-	// 留空自动逻辑：节点地址 jp.194211.xyz 被 *.194211.xyz 覆盖 -> SNI 优先使用 jp.194211.xyz
-	if direct101.SNI != "jp.194211.xyz" {
-		t.Fatalf("expected auto SNI to prefer node domain jp.194211.xyz, got %q", direct101.SNI)
+	// 留空自动逻辑：节点地址 jp.example.net 被 *.example.net 覆盖 -> SNI 优先使用 jp.example.net
+	if direct101.SNI != "jp.example.net" {
+		t.Fatalf("expected auto SNI to prefer node domain jp.example.net, got %q", direct101.SNI)
 	}
 
 	// 验证 Clash 输出
@@ -115,10 +115,10 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 	if len(clashDoc.Proxies) != 2 {
 		t.Fatalf("expected 2 clash proxies, got %d", len(clashDoc.Proxies))
 	}
-	if clashDoc.Proxies[0].Server != "hk.194211.xyz" || clashDoc.Proxies[0].Servername != "hk.194211.xyz" || clashDoc.Proxies[0].WSOpts.Headers["Host"] != "hk.194211.xyz" {
+	if clashDoc.Proxies[0].Server != "hk.example.net" || clashDoc.Proxies[0].Servername != "hk.example.net" || clashDoc.Proxies[0].WSOpts.Headers["Host"] != "hk.example.net" {
 		t.Fatalf("unexpected clash direct proxy: %+v", clashDoc.Proxies[0])
 	}
-	if clashDoc.Proxies[1].Server != "198.51.100.20" || clashDoc.Proxies[1].Servername != "hk.194211.xyz" || clashDoc.Proxies[1].WSOpts.Headers["Host"] != "hk.194211.xyz" {
+	if clashDoc.Proxies[1].Server != "198.51.100.20" || clashDoc.Proxies[1].Servername != "hk.example.net" || clashDoc.Proxies[1].WSOpts.Headers["Host"] != "hk.example.net" {
 		t.Fatalf("unexpected clash relay proxy: %+v", clashDoc.Proxies[1])
 	}
 
@@ -155,8 +155,8 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 		}
 	}
 	if len(vlessObs) != 2 ||
-		vlessObs[0].server != "hk.194211.xyz" || vlessObs[0].sni != "hk.194211.xyz" || vlessObs[0].host != "hk.194211.xyz" ||
-		vlessObs[1].server != "198.51.100.20" || vlessObs[1].sni != "hk.194211.xyz" || vlessObs[1].host != "hk.194211.xyz" {
+		vlessObs[0].server != "hk.example.net" || vlessObs[0].sni != "hk.example.net" || vlessObs[0].host != "hk.example.net" ||
+		vlessObs[1].server != "198.51.100.20" || vlessObs[1].sni != "hk.example.net" || vlessObs[1].host != "hk.example.net" {
 		t.Fatalf("unexpected sing-box vless outbounds: %+v", vlessObs)
 	}
 
@@ -178,10 +178,10 @@ func TestTLSServerNameDirectRelayAndAutoFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse uri[1]: %v", err)
 	}
-	if u0.Hostname() != "hk.194211.xyz" || u0.Query().Get("sni") != "hk.194211.xyz" || u0.Query().Get("host") != "hk.194211.xyz" {
+	if u0.Hostname() != "hk.example.net" || u0.Query().Get("sni") != "hk.example.net" || u0.Query().Get("host") != "hk.example.net" {
 		t.Fatalf("unexpected direct uri: %s", lines[0])
 	}
-	if u1.Hostname() != "198.51.100.20" || u1.Query().Get("sni") != "hk.194211.xyz" || u1.Query().Get("host") != "hk.194211.xyz" {
+	if u1.Hostname() != "198.51.100.20" || u1.Query().Get("sni") != "hk.example.net" || u1.Query().Get("host") != "hk.example.net" {
 		t.Fatalf("unexpected relay uri: %s", lines[1])
 	}
 }

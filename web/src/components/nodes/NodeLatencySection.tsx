@@ -24,16 +24,13 @@ export function NodeLatencySection({
 
   const allTargets = useMemo(() => targetsQ.data?.targets ?? [], [targetsQ.data?.targets])
   const eligibleTargets = useMemo(
-    () =>
-      allTargets.filter(
-        (t) => t.enabled && !(t.kind === 'node' && t.node_id === nodeId),
-      ),
+    () => allTargets.filter((t) => t.enabled && !t.self_node_ids.includes(nodeId)),
     [allTargets, nodeId],
   )
   const onlySelfTargets = useMemo(
     () =>
       eligibleTargets.length === 0 &&
-      allTargets.some((t) => t.enabled && t.kind === 'node' && t.node_id === nodeId),
+      allTargets.some((t) => t.enabled && t.self_node_ids.includes(nodeId)),
     [allTargets, eligibleTargets.length, nodeId],
   )
 
@@ -105,7 +102,7 @@ export function NodeLatencySection({
         <CardContent className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-[13px] text-muted-foreground">
           <span>
             延迟与丢包：
-            {onlySelfTargets ? '节点目标指向本节点会被跳过' : '未配置探测目标'}
+            {onlySelfTargets ? '已启用的探测目标均指向本节点，已自动跳过' : '未配置探测目标'}
           </span>
           <Link to="/probes" className="text-[12px] font-medium text-primary-ink hover:underline">
             去线路质量页配置 →

@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -266,6 +267,7 @@ export function ForwardsPage() {
                 {[0, 1, 2, 3].map((i) => (
                   <Skeleton key={i} className="h-12 w-full" />
                 ))}
+                <SlowLoadHint loading={forwardsQ.isLoading} onRetry={() => void forwardsQ.refetch()} />
               </CardContent>
             ) : filtered.length === 0 ? (
               <CardContent className="p-0">

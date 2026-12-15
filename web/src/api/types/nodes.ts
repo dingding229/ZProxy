@@ -340,6 +340,9 @@ export interface NodeItem {
   install_command?: string
   install_command_insecure?: string
   uninstall_command?: string
+  install_command_openwrt?: string
+  install_command_openwrt_insecure?: string
+  uninstall_command_openwrt?: string
   master_url_configured?: boolean
   quota_bytes?: number
   quota_reset_day?: number
@@ -365,6 +368,9 @@ export interface CreateNodeResponse {
   install_command: string
   install_command_insecure?: string
   uninstall_command?: string
+  install_command_openwrt?: string
+  install_command_openwrt_insecure?: string
+  uninstall_command_openwrt?: string
   master_url_configured?: boolean
 }
 
@@ -373,6 +379,9 @@ export interface ResetTokenResponse {
   install_command: string
   install_command_insecure?: string
   uninstall_command?: string
+  install_command_openwrt?: string
+  install_command_openwrt_insecure?: string
+  uninstall_command_openwrt?: string
   master_url_configured?: boolean
 }
 
@@ -412,4 +421,57 @@ export interface NodeDiagResult {
 export interface NodeDiagCacheResponse {
   cached: boolean
   result: NodeDiagResult | null
+}
+
+export interface RelayAddressDetectReq {
+  from_node_ids?: number[]
+  extra_addresses?: string[]
+}
+
+export interface RelayDetectSourceInfo {
+  node_id: number
+  node_name: string
+  status: 'ok' | 'offline' | 'unsupported' | 'timeout' | 'error' | string
+  error?: string
+}
+
+export interface RelayDetectSourceResult {
+  node_id: number
+  node_name: string
+  status: 'verified' | 'reachable' | 'unreachable' | 'mismatch' | 'offline' | 'unsupported' | string
+  latency_ms?: number
+  error?: string
+}
+
+export interface RelayDetectCandidate {
+  address: string
+  label: string
+  source_kind: 'address' | 'relay_address' | 'reported_ipv4' | 'reported_ipv6' | 'local_addr' | 'extra' | string
+  scope: 'public' | 'private' | string
+  is_public_default?: boolean
+  status: 'verified' | 'partial' | 'reachable' | 'mismatch' | 'unreachable' | string
+  verified_via_business_port?: boolean
+  min_latency_ms?: number
+  max_latency_ms?: number
+  verified_count: number
+  total_sources: number
+  unreachable_nodes?: string[]
+  recommended?: boolean
+  results: RelayDetectSourceResult[]
+}
+
+export interface RelayDetectRecommendation {
+  address: string
+  leave_empty: boolean
+  reason: string
+}
+
+export interface RelayAddressDetectResponse {
+  node_id: number
+  node_name: string
+  default_public_addr?: string
+  source_mode: 'relays' | 'online_nodes' | 'custom' | string
+  sources: RelayDetectSourceInfo[]
+  candidates: RelayDetectCandidate[]
+  recommended: RelayDetectRecommendation | null
 }

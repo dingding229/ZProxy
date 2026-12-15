@@ -25,8 +25,13 @@ type rawSocket struct {
 }
 
 func enumerateProcNet(ports map[int]struct{}) []rawSocket {
+	out, _ := enumerateProcNetWithErr(ports)
+	return out
+}
+
+func enumerateProcNetWithErr(ports map[int]struct{}) ([]rawSocket, error) {
 	if len(ports) == 0 {
-		return nil
+		return nil, nil
 	}
 	type source struct {
 		path    string
@@ -40,15 +45,24 @@ func enumerateProcNet(ports map[int]struct{}) []rawSocket {
 		{"/proc/net/udp6", "udp", true},
 	}
 	var out []rawSocket
+	var firstErr error
+	opened := 0
 	for _, src := range sources {
 		f, err := os.Open(src.path)
 		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
+		opened++
 		out = append(out, parseProcNet(f, src.network, src.isV6, ports)...)
 		_ = f.Close()
 	}
-	return out
+	if opened == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
 
 // parseProcNet 解析 /proc/net/{tcp,tcp6,udp,udp6} 内容，筛选本地端口属于 ports 的连接。

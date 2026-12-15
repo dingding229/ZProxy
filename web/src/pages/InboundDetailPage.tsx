@@ -31,6 +31,7 @@ import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { Badge, ProtocolBadge, StatusDot } from '@/components/ui/badge'
 import { Card, CardContent, KpiCard } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -98,6 +99,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
           ))}
         </div>
         <Skeleton className="h-56 w-full" />
+        <SlowLoadHint loading={inboundQ.isLoading} onRetry={() => void inboundQ.refetch()} />
       </div>
     )
   }
@@ -201,11 +203,12 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         title={getInboundDisplayName(ib)}
         badges={
           <>
-            {ib.name && ib.name.trim() !== ib.tag && (
-              <span className="tabular-mono rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                {ib.tag}
-              </span>
-            )}
+            <span
+              className="tabular-mono rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              title="创建时生成，用于关联统计与日志，不随端口变化"
+            >
+              内部标识：{ib.tag}
+            </span>
             <ProtocolBadge protocol={ib.protocol} />
             {layerTags.map((t) => (
               <Badge key={t} className="text-[11px]">

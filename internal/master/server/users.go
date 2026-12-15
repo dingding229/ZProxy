@@ -193,6 +193,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		Note           string `json:"note"`
 		MaxOnlineIPs   *int   `json:"max_online_ips"`
 		OnlineIPAction string `json:"online_ip_action"`
+		SocksUser      string `json:"socks_user"`
+		SocksPass      string `json:"socks_pass"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -228,12 +230,30 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleCreateUser", err)
 		return
 	}
+	if req.SocksUser != "" {
+		if err := validateSocksUsername(req.SocksUser); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		u.SocksUser = req.SocksUser
+	}
+	if req.SocksPass != "" {
+		if err := validateSocksPassword(req.SocksPass, u.SocksUser); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		u.SocksPass = req.SocksPass
+	}
 	u.MaxOnlineIPs = req.MaxOnlineIPs
 	u.OnlineIPAction = normAction
 	created, err := s.store.CreateUser(r.Context(), u)
 	if err != nil {
 		if errors.Is(err, store.ErrPortRangeExhausted) {
 			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
+			return
+		}
+		if errors.Is(err, store.ErrSocksUserConflict) {
+			writeError(w, http.StatusConflict, "socks_user_conflict", "Socks5 用户名已被其他用户使用")
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {

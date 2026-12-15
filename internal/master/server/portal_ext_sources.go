@@ -125,7 +125,7 @@ func (s *Server) requireExtSourcesAllowed(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) buildUserNodesWithExternal(ctx context.Context, user store.User) ([]subscription.Node, error) {
-	nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
+	nodes, err := subscription.BuildNodesForUserWithResolver(ctx, s.store, user, s.log, s.nodeCountryResolver())
 	if err != nil {
 		return nil, err
 	}

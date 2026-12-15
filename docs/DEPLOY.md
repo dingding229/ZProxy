@@ -205,12 +205,11 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
 
 - **支持版本与架构**：要求 **OpenWrt 22.03 及以上**（内置 `fw4` / `nftables`），仅支持 **`x86_64`（`amd64`）与 `aarch64`（`arm64`）** 架构（软路由 / ARM64 路由器，如 NanoPi / 树莓派 / x86 软路由）；其他架构（如 MIPS / ARMv7）安装脚本会直接报错退出。
 - **安装命令与依赖**：
-  - OpenWrt 默认未安装 `curl` 与 `openssl-util`，可直接使用内置 `wget` 执行一键安装；开启发布清单 Ed25519 验签需安装 `openssl-util`（缺少 CA 证书时脚本会自动通过 `opkg install ca-bundle` 补齐）：
+  - OpenWrt 默认未安装 `curl` 与 `openssl-util`，可直接在面板选择 **OpenWrt** 模式复制 `wget` 一键安装命令；脚本在 `procd` 环境下会自动检测包管理器（OpenWrt 22.03–24.10 使用 `opkg`，OpenWrt 25.12+ 使用 `apk`），按需自动安装 `ca-bundle` 与 `openssl-util` 并完成 Ed25519 签名校验（使用 `openssl base64 -d -A` 解码，不依赖 BusyBox `base64` applet）：
     ```sh
-    opkg update && opkg install openssl-util
-    wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- --token <NODE_TOKEN>
+    wget -O - 'https://panel.example.com/dl/install-agent.sh' | sh -s -- --token '<NODE_TOKEN>'
     ```
-  - 彻底卸载：`wget -q -O - https://panel.example.com/dl/install-agent.sh | sh -s -- uninstall --purge`。
+  - 彻底卸载：`wget -O - 'https://panel.example.com/dl/install-agent.sh' | sh -s -- uninstall --purge`。
 - **防火墙与 `fw4` 兼容**：Agent 仅操作独立的 `inet zproxy` / `inet zproxy_ipblock` / `inet zproxy_iplist` / `inet zproxy_portguard` 表，绝不修改或清空 OpenWrt 的 `inet fw4` 表；若精简固件未安装 `nft`，相关内核规则功能不会生效，并记入日志。
 - **Snell 支持与运行原理**：官方 `snell-server` v5/v6 依赖 glibc，Agent 已随 `snell_bundled` 构建嵌入一套最小 Debian 12 glibc 运行时（压缩约 2 MiB，仅在 OpenWrt 节点上按需释放约 5.2 MiB 至 `/usr/local/lib/zproxy-agent/glibc/`），并通过 `ld-linux-*.so.* --library-path` 隔离启动 `snell-server`（不修改系统 `/lib`，不依赖 `opkg` 安装 glibc），所有协议（含 Snell v5/v6、VLESS、Trojan、VMess、SS2022、Hysteria2、AnyTLS、SOCKS5）与端口转发均开箱可用；运行库来源、版本与 LGPL 源码获取方式见 [docs/THIRD_PARTY.md](THIRD_PARTY.md)。
 - **Snell 流量协议识别（BitTorrent 等，需 Agent 1.0.2+）内核要求**：

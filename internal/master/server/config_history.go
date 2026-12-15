@@ -351,7 +351,7 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 		"recreated":   res.Recreated,
 	}, clientIPString(r))
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":          true,
 		"history_id":  entry.ID,
 		"target":      target,
@@ -359,7 +359,11 @@ func (s *Server) handleRollbackConfigHistory(w http.ResponseWriter, r *http.Requ
 		"object_id":   res.ObjectID,
 		"recreated":   res.Recreated,
 		"message":     res.Message,
-	})
+	}
+	if warns := s.checkRestoredObjectPortWarnings(ctx, entry.ObjectType, res.ObjectID); len(warns) > 0 {
+		resp["warnings"] = warns
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ComputeJSONDiff 计算两段 JSON 之间的字段级差异列表（按路径字典序排列）。

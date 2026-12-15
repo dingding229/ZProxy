@@ -8,23 +8,23 @@ import {
 } from '../src/components/inbounds/security/tlsDomain.ts'
 
 test('TLSDOMAIN: RFC 6125 wildcard matching and domain validation', () => {
-  assert.equal(isValidTlsDomain('hk.194211.xyz'), true)
-  assert.equal(isValidTlsDomain('HK.194211.XYZ.'), true)
+  assert.equal(isValidTlsDomain('hk.example.net'), true)
+  assert.equal(isValidTlsDomain('HK.EXAMPLE.NET.'), true)
   assert.equal(isValidTlsDomain('1.2.3.4'), false)
-  assert.equal(isValidTlsDomain('*.194211.xyz'), false)
+  assert.equal(isValidTlsDomain('*.example.net'), false)
   assert.equal(isValidTlsDomain('localhost'), false)
 
-  assert.equal(certCoversDomain(['*.194211.xyz'], 'hk.194211.xyz'), true)
-  assert.equal(certCoversDomain(['*.194211.xyz'], 'HK.194211.XYZ.'), true)
-  assert.equal(certCoversDomain(['*.194211.xyz'], 'a.b.194211.xyz'), false)
-  assert.equal(certCoversDomain(['*.194211.xyz'], '194211.xyz'), false)
-  assert.equal(certCoversDomain(['*.194211.xyz', '194211.xyz'], '194211.xyz'), true)
+  assert.equal(certCoversDomain(['*.example.net'], 'hk.example.net'), true)
+  assert.equal(certCoversDomain(['*.example.net'], 'HK.EXAMPLE.NET.'), true)
+  assert.equal(certCoversDomain(['*.example.net'], 'a.b.example.net'), false)
+  assert.equal(certCoversDomain(['*.example.net'], 'example.net'), false)
+  assert.equal(certCoversDomain(['*.example.net', 'example.net'], 'example.net'), true)
   assert.equal(certCoversDomain(['*.com'], 'example.com'), false)
 
-  assert.deepEqual(splitCertDomains(['*.194211.xyz', '194211.xyz']), {
-    exact: ['194211.xyz'],
-    wildcards: ['*.194211.xyz'],
+  assert.deepEqual(splitCertDomains(['*.example.net', 'example.net']), {
+    exact: ['example.net'],
+    wildcards: ['*.example.net'],
   })
-  assert.equal(hasOnlyWildcardDomains(['*.194211.xyz']), true)
-  assert.equal(hasOnlyWildcardDomains(['*.194211.xyz', '194211.xyz']), false)
+  assert.equal(hasOnlyWildcardDomains(['*.example.net']), true)
+  assert.equal(hasOnlyWildcardDomains(['*.example.net', 'example.net']), false)
 })

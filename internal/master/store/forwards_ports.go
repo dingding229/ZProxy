@@ -43,6 +43,11 @@ func (e *PortConflictError) Unwrap() error {
 	return ErrPortConflict
 }
 
+// BelongsTo 判断该占用是否属于指定对象（kind 为 "inbound" 或 "forward"），供编辑时排除自身占用。
+func (a PortAllocation) BelongsTo(kind string, id int64) bool {
+	return a.matchesExclude(kind, id)
+}
+
 func (a PortAllocation) matchesExclude(excludeKind string, excludeID int64) bool {
 	if excludeID <= 0 || a.ItemID != excludeID {
 		return false

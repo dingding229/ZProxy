@@ -42,7 +42,7 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		return rr
 	}
 
-	landing, err := st.CreateNode(ctx, "V.PS JP", "203.0.113.10", "hash-nf1-l")
+	landing, err := st.CreateNode(ctx, "Demo JP", "203.0.113.10", "hash-nf1-l")
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
 
-	// 1. 创建 Snell 入站不传 name -> 自动生成 "V.PS JP | Snell"（无 ipgeo 时省略国旗、无前导空格）
+	// 1. 创建 Snell 入站不传 name -> 自动生成 "Demo JP | Snell"（无 ipgeo 时省略国旗、无前导空格）
 	rr := doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", landing.ID), map[string]any{
 		"protocol": wire.ProtoSnell,
 		"port":     0,
@@ -71,8 +71,8 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		Tag  string `json:"tag"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &inb1)
-	if inb1.Name != "V.PS JP | Snell" {
-		t.Fatalf("expected auto name 'V.PS JP | Snell', got %q", inb1.Name)
+	if inb1.Name != "Demo JP | Snell" {
+		t.Fatalf("expected auto name 'Demo JP | Snell', got %q", inb1.Name)
 	}
 
 	// 2. 同节点再建 Snell 不传 name -> 自动追加 " 2"
@@ -94,8 +94,8 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		Name string `json:"name"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &inb2)
-	if inb2.Name != "V.PS JP | Snell 2" {
-		t.Fatalf("expected auto name 'V.PS JP | Snell 2', got %q", inb2.Name)
+	if inb2.Name != "Demo JP | Snell 2" {
+		t.Fatalf("expected auto name 'Demo JP | Snell 2', got %q", inb2.Name)
 	}
 
 	// 3. 名称超长（>64 runes）应返回 400；手动重名允许成功
@@ -237,7 +237,7 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 	for _, p := range clashDoc.Proxies {
 		names[p.Name] = true
 	}
-	if !names["V.PS JP | Snell"] || !names["HK Relay -> V.PS JP | Socks5"] {
+	if !names["Demo JP | Snell"] || !names["HK Relay -> Demo JP | Socks5"] {
 		t.Fatalf("subscription missing expected default entries, got=%v\n%s", names, subRR.Body.String())
 	}
 }
@@ -251,7 +251,7 @@ func TestNF1DeferredBackfillConditions(t *testing.T) {
 	defer st.Close()
 
 	// 节点使用域名且尚未上报公网 IP
-	node, err := st.CreateNode(ctx, "V.PS JP", "jp.example.com", "hash-nf1-def")
+	node, err := st.CreateNode(ctx, "Demo JP", "jp.example.com", "hash-nf1-def")
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -288,20 +288,20 @@ func TestNF1DeferredBackfillConditions(t *testing.T) {
 		t.Fatalf("expected empty name when node has no public IP, got %q", got.Name)
 	}
 
-	// 3. 节点上报公网 IP 后触发补全 -> 写入带国旗名称 "🇯🇵 V.PS JP | Socks5"
+	// 3. 节点上报公网 IP 后触发补全 -> 写入带国旗名称 "🇯🇵 Demo JP | Socks5"
 	if err := st.UpdateNodeReportedIP(ctx, node.ID, "45.76.100.10", "", store.Now()); err != nil {
 		t.Fatalf("UpdateNodeReportedIP: %v", err)
 	}
 	srvWithGeo.BackfillInboundNamesForNode(ctx, node.ID)
 	got, _ = st.GetInbound(ctx, inb.ID)
-	if got.Name != "🇯🇵 V.PS JP | Socks5" {
-		t.Fatalf("expected '🇯🇵 V.PS JP | Socks5' after public IP reported, got %q", got.Name)
+	if got.Name != "🇯🇵 Demo JP | Socks5" {
+		t.Fatalf("expected '🇯🇵 Demo JP | Socks5' after public IP reported, got %q", got.Name)
 	}
 
 	// 4. 再次补全幂等不覆盖
 	srvWithGeo.BackfillAllInboundNames(ctx)
 	got, _ = st.GetInbound(ctx, inb.ID)
-	if got.Name != "🇯🇵 V.PS JP | Socks5" {
+	if got.Name != "🇯🇵 Demo JP | Socks5" {
 		t.Fatalf("expected idempotent name, got %q", got.Name)
 	}
 }

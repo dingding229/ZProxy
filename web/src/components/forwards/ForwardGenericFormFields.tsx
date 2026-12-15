@@ -99,7 +99,6 @@ export function ForwardGenericFormFields({
           options={nodeOptions}
           disabled={isEdit}
           className="w-full"
-          menuClassName="w-full"
           ariaLabel="所属节点"
         />
         {errors.node_id && <p className="text-[12px] text-destructive">{errors.node_id}</p>}

@@ -37,21 +37,26 @@ type diagSocketEntry struct {
 }
 
 func enumerateSnellSockets(ports map[int]struct{}, log *slog.Logger) []rawSocket {
+	out, _ := enumerateSnellSocketsWithErr(ports, log)
+	return out
+}
+
+func enumerateSnellSocketsWithErr(ports map[int]struct{}, log *slog.Logger) ([]rawSocket, error) {
 	if len(ports) == 0 {
-		return nil
+		return nil, nil
 	}
 	entries, err := dumpInetDiagSockets(ports)
 	if err != nil {
 		if log != nil {
 			log.Debug("inet_diag unavailable, falling back to /proc/net", "err", err)
 		}
-		return enumerateProcNet(ports)
+		return enumerateProcNetWithErr(ports)
 	}
 	out := make([]rawSocket, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, e.raw)
 	}
-	return out
+	return out, nil
 }
 
 func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {

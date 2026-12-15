@@ -71,6 +71,7 @@ type portGuardManager struct {
 
 	mu                sync.RWMutex
 	live              map[int64]*portGuardLiveStatus
+	lastScan          map[int64]*wire.PortGuardScanResp
 	needReconnectSync map[int64]bool
 	waiters           map[int64][]*portGuardConfirmWaiter
 	applyWaiters      map[int64][]*portGuardApplyWaiter
@@ -93,6 +94,7 @@ func newPortGuardManager(st *store.Store, h *hub.Hub, log *slog.Logger, nowFn fu
 		now:               nowFn,
 		nodeLocks:         make(map[int64]*sync.Mutex),
 		live:              make(map[int64]*portGuardLiveStatus),
+		lastScan:          make(map[int64]*wire.PortGuardScanResp),
 		needReconnectSync: make(map[int64]bool),
 		waiters:           make(map[int64][]*portGuardConfirmWaiter),
 		applyWaiters:      make(map[int64][]*portGuardApplyWaiter),
@@ -167,6 +169,62 @@ func (m *portGuardManager) getLiveCopy(nodeID int64) *portGuardLiveStatus {
 	cp.Allowed = append([]wire.PortGuardAllowed(nil), st.Allowed...)
 	m.mu.RUnlock()
 	return &cp
+}
+
+func (m *portGuardManager) CacheScanResult(nodeID int64, resp wire.PortGuardScanResp) {
+	if nodeID <= 0 {
+		return
+	}
+	cp := resp
+	cp.SSHPorts = append([]int(nil), resp.SSHPorts...)
+	cp.Listeners = append([]wire.PortGuardListener(nil), resp.Listeners...)
+	m.mu.Lock()
+	m.lastScan[nodeID] = &cp
+	m.mu.Unlock()
+}
+
+// KnownHostListeningPorts 返回主控已知的该节点非 ZProxy 本机监听端口（来自已缓存的端口防护扫描结果与已保存端口防护配置）；
+// 纯只读，绝不触发实时扫描。
+func (m *portGuardManager) KnownHostListeningPorts(ctx context.Context, nodeID int64) []store.HostPortOccupancy {
+	var out []store.HostPortOccupancy
+	m.mu.RLock()
+	if scan, ok := m.lastScan[nodeID]; ok && scan != nil {
+		for _, p := range scan.SSHPorts {
+			if p > 0 {
+				out = append(out, store.HostPortOccupancy{Proto: "tcp", Port: p})
+			}
+		}
+		for _, l := range scan.Listeners {
+			if l.Port <= 0 || strings.EqualFold(l.Kind, "zproxy") {
+				continue
+			}
+			out = append(out, store.HostPortOccupancy{Proto: l.Proto, Port: l.Port})
+		}
+	}
+	if live, ok := m.live[nodeID]; ok && live != nil {
+		for _, p := range live.SSHPorts {
+			if p > 0 {
+				out = append(out, store.HostPortOccupancy{Proto: "tcp", Port: p})
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	if m.store != nil {
+		if rec, exists, err := m.store.GetNodePortGuard(ctx, nodeID); err == nil && exists {
+			for _, p := range rec.Config.SSHPorts {
+				if p > 0 {
+					out = append(out, store.HostPortOccupancy{Proto: "tcp", Port: p})
+				}
+			}
+			for _, p := range rec.Config.Ports {
+				if p.Port > 0 {
+					out = append(out, store.HostPortOccupancy{Proto: p.Proto, Port: p.Port})
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (m *portGuardManager) nextRevisionLocked(rec store.NodePortGuard, nodeID int64) int64 {

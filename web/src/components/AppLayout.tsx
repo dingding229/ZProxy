@@ -40,6 +40,7 @@ import { useTheme, type Theme } from '@/lib/theme'
 import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
 import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { cn } from '@/lib/utils'
+import { summarizeNodeStates } from '@/lib/nodeStatus'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { hasOpenModal } from '@/components/ui/modal-shared'
@@ -87,7 +88,9 @@ export function AppLayout({
   const { theme, setTheme } = useTheme()
   const logout = useLogout()
 
-  const { data: nodes = [] } = useNodes()
+  const nodesQ = useNodes()
+  const nodesReady = nodesQ.data !== undefined
+  const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const { data: usersRes } = useUsers()
   const { data: forwardsRes } = useForwards()
   const { data: inboundsRes } = useAllInbounds()
@@ -102,8 +105,9 @@ export function AppLayout({
   const inbounds = useMemo(() => inboundsRes?.inbounds ?? [], [inboundsRes?.inbounds])
   const hasForwardError = forwards.some((f) => f.enabled && f.status === 'error')
 
-  const onlineNodes = nodes.filter((n) => n.online).length
-  const hasOfflineNode = nodes.some((n) => !n.online)
+  const nodeCounts = useMemo(() => summarizeNodeStates(nodes), [nodes])
+  const onlineNodes = nodeCounts.online
+  const hasOfflineNode = nodeCounts.offline > 0
   const totalConns = nodes.reduce((sum, n) => sum + (n.online ? n.status?.proxy_conns ?? 0 : 0), 0)
 
   const toggleCollapsed = () => {
@@ -160,7 +164,7 @@ export function AppLayout({
             label: '节点',
             to: '/nodes',
             icon: Server,
-            count: nodes.length,
+            count: nodesReady ? nodes.length : undefined,
             warn: hasOfflineNode,
           },
           {
@@ -202,7 +206,7 @@ export function AppLayout({
         ],
       },
     ],
-    [nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError, unresolvedErrors],
+    [nodesReady, nodes.length, hasOfflineNode, totalConns, users.length, forwards.length, hasForwardError, unresolvedErrors],
   )
 
   const isActive = (to: string, exact?: boolean) => {
@@ -322,17 +326,31 @@ export function AppLayout({
 
           <Link
             to="/nodes"
-            title={`${onlineNodes}/${nodes.length} 节点在线`}
+            title={
+              nodesReady
+                ? `${onlineNodes}/${nodes.length} 节点在线${nodeCounts.pending > 0 ? `（${nodeCounts.pending} 等待接入）` : ''}`
+                : '正在加载节点状态'
+            }
             className={cn(
               'flex items-center gap-2 overflow-hidden whitespace-nowrap rounded-[8px] border border-border bg-muted text-[12px] text-foreground-secondary no-underline transition-colors hover:bg-accent hover:no-underline',
               collapsed ? 'size-10 justify-center p-0' : 'px-2.5 py-1.5',
             )}
           >
-            <StatusDot variant={nodes.length === 0 ? 'muted' : hasOfflineNode ? 'warning' : 'success'} />
+            <StatusDot
+              variant={
+                !nodesReady || nodes.length === 0
+                  ? 'muted'
+                  : hasOfflineNode
+                    ? 'warning'
+                    : onlineNodes > 0
+                      ? 'success'
+                      : 'muted'
+              }
+            />
             {!collapsed && (
               <span>
                 <strong className="tabular-mono font-semibold text-foreground">
-                  {onlineNodes}/{nodes.length}
+                  {nodesReady ? `${onlineNodes}/${nodes.length}` : '—'}
                 </strong>{' '}
                 节点在线
               </span>
@@ -528,7 +546,12 @@ export function AppLayout({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1280px] flex-1 px-3.5 pb-24 pt-4 md:px-6 md:pb-14 md:pt-6">
+        <main
+          className={cn(
+            'mx-auto w-full flex-1 px-3.5 pb-24 pt-4 md:px-6 md:pb-14 md:pt-6',
+            pathname === '/' || pathname === '' ? 'max-w-[1920px]' : 'max-w-[1280px]',
+          )}
+        >
           {children}
         </main>
       </div>

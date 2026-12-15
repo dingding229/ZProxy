@@ -67,7 +67,8 @@ export function NodeForwardsCards({
                         <Link
                           to="/forwards/$forwardId"
                           params={{ forwardId: String(f.id) }}
-                          className="font-semibold text-foreground hover:text-primary-ink hover:underline"
+                          title={f.name}
+                          className="block max-w-[200px] truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
                         >
                           {f.name}
                         </Link>
@@ -273,9 +274,9 @@ export function NodeForwardsCards({
                               <Link
                                 to="/inbounds/$inboundId"
                                 params={{ inboundId: String(f.relay_inbound.id) }}
-                                className="tabular-mono block truncate font-semibold text-primary-ink hover:underline"
+                                className="block truncate font-semibold text-primary-ink hover:underline"
                               >
-                                {f.relay_inbound.tag || f.relay_inbound.name || `#${f.relay_inbound.id}`}
+                                {f.relay_inbound.name || f.relay_inbound.tag || `#${f.relay_inbound.id}`}
                                 {f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}
                               </Link>
                             ) : (
@@ -315,7 +316,7 @@ export function NodeForwardsCards({
                       <div className="tabular-mono text-[12px] text-muted-foreground">
                         {formatForwardListen(f.listen, f.port, f.port_end, f.public_port)} →{' '}
                         {f.relay_inbound
-                          ? `${f.relay_inbound.tag || `#${f.relay_inbound.id}`}${f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}`
+                          ? `${f.relay_inbound.name || f.relay_inbound.tag || `#${f.relay_inbound.id}`}${f.relay_inbound.port > 0 ? ` :${f.relay_inbound.port}` : ''}`
                           : '—'}
                       </div>
                     </Link>

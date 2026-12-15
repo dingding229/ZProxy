@@ -188,6 +188,61 @@ func (s *Scanner) Scan(ctx context.Context, zproxyTCP, zproxyUDP map[int]bool) w
 	return resp
 }
 
+// ListenerKey 唯一标识一个 (协议, 端口) 监听槽位。
+type ListenerKey struct {
+	Proto string
+	Port  int
+}
+
+// ListenerOwner 描述 /proc 中某监听端口的进程归因（含仅监听回环的程序）。
+type ListenerOwner struct {
+	Process string
+	Kind    string // zproxy | ssh | master | docker | other
+}
+
+// LookupListeners 查询指定端口集合在 /proc 中的监听进程（含 127.0.0.1 / ::1 回环监听）。
+// 供 probe.run kind=port_check 在试绑定失败后补充进程名与归类使用，不探测 nft。
+func (s *Scanner) LookupListeners(ports map[int]bool, zproxyTCP, zproxyUDP map[int]bool) map[ListenerKey]ListenerOwner {
+	out := make(map[ListenerKey]ListenerOwner)
+	if len(ports) == 0 {
+		return out
+	}
+	sockets := s.readAllProcSockets()
+	var filtered []procSocket
+	for _, sk := range sockets {
+		if !ports[sk.localPort] {
+			continue
+		}
+		if sk.proto == "tcp" && sk.state != "0A" {
+			continue
+		}
+		if sk.proto == "udp" && sk.state != "07" {
+			continue
+		}
+		filtered = append(filtered, sk)
+	}
+	if len(filtered) == 0 {
+		return out
+	}
+	inodeToProc := s.mapInodesToProcs(filtered)
+	sshdCfgPorts := parseSSHDConfigPorts(s.SSHDConfigPath, 0)
+	systemdSSHPorts := parseSystemdSSHSocketPorts(s.SystemdUnitDirs)
+
+	for _, sk := range filtered {
+		pi := inodeToProc[sk.inode]
+		kind, _ := s.classifyListener(sk.proto, sk.localPort, pi, zproxyTCP, zproxyUDP, sshdCfgPorts, systemdSSHPorts)
+		key := ListenerKey{Proto: sk.proto, Port: sk.localPort}
+		cur, exists := out[key]
+		if !exists || listenerPriority(kind) > listenerPriority(cur.Kind) || (cur.Process == "" && pi.comm != "") {
+			out[key] = ListenerOwner{
+				Process: pi.comm,
+				Kind:    kind,
+			}
+		}
+	}
+	return out
+}
+
 // DetectSSHPorts 仅执行 SSH 端口多源识别（供运行期每 60 秒重扫与开启前校验使用，无需探测 nft，也不读取 /proc/net/udp*）。
 func (s *Scanner) DetectSSHPorts() []int {
 	sockets := s.readTCPProcSockets()

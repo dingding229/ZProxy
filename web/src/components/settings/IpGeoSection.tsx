@@ -61,7 +61,7 @@ export function IpGeoSection() {
             </Badge>
           </div>
           <CardDescription>
-            仅用于主控显示来源 IP 的国家/省市、运营商与 ASN（连接记录、订阅风控、日志），不参与路由分流，也不下发到节点；本地离线解析，不向第三方上报用户 IP。
+            国家归属来自 DB-IP Country Lite，省市与运营商来自 ip2region，ASN 来自 DB-IP IP to ASN Lite；仅用于主控显示来源 IP 信息与按国家/ASN 生成名单，本地离线解析，不向第三方上报用户 IP。
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">

@@ -11,6 +11,7 @@ import (
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/subscription"
+	"zproxy/internal/wire"
 )
 
 func truncateNodeName(name string) string {
@@ -94,6 +95,9 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 		// 4. udp_override
 		if opts.UDPOverride != nil {
 			n.UDP = *opts.UDPOverride
+			if n.Protocol == wire.ProtoSnell {
+				n.SnellUDPOff = !n.UDP
+			}
 		}
 
 		// 5. dedupe
@@ -161,7 +165,9 @@ func dedupeKey(n subscription.Node) string {
 		DownMbps        int                         `json:"down_mbps,omitempty"`
 		SnellVersion    int                         `json:"snell_version,omitempty"`
 		SnellObfs       string                      `json:"snell_obfs,omitempty"`
+		SnellObfsHost   string                      `json:"snell_obfs_host,omitempty"`
 		SnellMode       string                      `json:"snell_mode,omitempty"`
+		SnellReuse      *bool                       `json:"snell_reuse,omitempty"`
 		SnellPSK        string                      `json:"snell_psk,omitempty"`
 		ShadowTLS       *subscription.ShadowTLSNode `json:"shadow_tls,omitempty"`
 	}
@@ -204,7 +210,9 @@ func dedupeKey(n subscription.Node) string {
 		DownMbps:        n.DownMbps,
 		SnellVersion:    n.SnellVersion,
 		SnellObfs:       strings.ToLower(strings.TrimSpace(n.SnellObfs)),
+		SnellObfsHost:   strings.ToLower(strings.TrimSpace(n.SnellObfsHost)),
 		SnellMode:       strings.ToLower(strings.TrimSpace(n.SnellMode)),
+		SnellReuse:      n.SnellReuse,
 		SnellPSK:        n.SnellPSK,
 		ShadowTLS:       n.ShadowTLS,
 	}

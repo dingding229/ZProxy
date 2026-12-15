@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { RefreshCw } from 'lucide-react'
+import { Dices, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
-import { useCreateInbound, useInbound, useUpdateInbound } from '@/api/inbounds'
+import { getRandomNodePort, useCreateInbound, useInbound, useUpdateInbound } from '@/api/inbounds'
 import { ApiError } from '@/api/http'
+import { computePortRangeCount, resolveRandomPortNetwork } from '@/lib/inboundOrder'
 import {
   formatInboundAutoNamePreview,
   generateInboundTag,
@@ -27,9 +28,16 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SwitchRow } from './SwitchRow'
+import { InboundSocksAccountsSection } from './InboundSocksAccountsSection'
+import { PortCheckStatusHint, useLivePortCheck } from './useLivePortCheck'
 import { PROTOCOL_ADAPTERS } from './protocol'
 import { TRANSPORT_ADAPTERS } from './transport'
-import { createDefaultInboundFormValues, type InboundFormValues } from './types'
+import { applyProtocolSwitchValues } from './inboundDefaults'
+import {
+  createDefaultInboundFormValues,
+  type InboundFormValues,
+  type RandomRangeRequest,
+} from './types'
 import {
   buildInboundFormFromDetail,
   mapInboundApiError,
@@ -76,6 +84,7 @@ export function InboundFormDialog({
   const updateMut = useUpdateInbound(editId ?? 0)
   const initKeyRef = useRef<string | null>(null)
   const tagTouchedRef = useRef(false)
+  const [randomPortBusy, setRandomPortBusy] = useState(false)
 
   const userNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -162,12 +171,7 @@ export function InboundFormDialog({
   const handleProtocolChange = (nextProto: ProtocolId) => {
     const resolved = resolveProtocolLayers(nextProto)
     if (!isEdit && !form.formState.isDirty) {
-      form.reset({
-        ...form.getValues(),
-        protocol: nextProto,
-        transport: resolved.transport,
-        security: resolved.security,
-      })
+      form.reset(applyProtocolSwitchValues(form.getValues(), nextProto, resolved))
     } else {
       form.setValue('protocol', nextProto, { shouldDirty: true })
       form.setValue('transport', resolved.transport, { shouldDirty: true })
@@ -186,6 +190,152 @@ export function InboundFormDialog({
   const handleSecurityChange = (nextSecurity: SecurityId) => {
     form.setValue('security', nextSecurity, { shouldDirty: true })
     form.clearErrors()
+  }
+
+  const resolveCurrentProtocolUdp = (vals: InboundFormValues): boolean => {
+    switch (vals.protocol) {
+      case 'ss2022':
+        return vals.ss2022.udp
+      case 'shadowsocks':
+        return vals.shadowsocks.udp
+      case 'socks5':
+        return vals.socks5.udp
+      case 'vless':
+        return vals.vless.udp
+      case 'trojan':
+        return vals.trojan.udp
+      case 'vmess':
+        return vals.vmess.udp
+      case 'hysteria2':
+        return vals.hysteria2.udp
+      case 'snell':
+        return true
+      default:
+        return false
+    }
+  }
+
+  const currentProtocolNetwork = useMemo(
+    () =>
+      resolveRandomPortNetwork(protocol, {
+        udp:
+          protocol === 'ss2022'
+            ? values.ss2022.udp
+            : protocol === 'shadowsocks'
+              ? values.shadowsocks.udp
+              : protocol === 'socks5'
+                ? values.socks5.udp
+                : protocol === 'vless'
+                  ? values.vless.udp
+                  : protocol === 'trojan'
+                    ? values.trojan.udp
+                    : protocol === 'vmess'
+                      ? values.vmess.udp
+                      : protocol === 'hysteria2'
+                        ? values.hysteria2.udp
+                        : protocol === 'snell',
+      }),
+    [
+      protocol,
+      values.ss2022.udp,
+      values.shadowsocks.udp,
+      values.socks5.udp,
+      values.vless.udp,
+      values.trojan.udp,
+      values.vmess.udp,
+      values.hysteria2.udp,
+    ],
+  )
+
+  const checkPortStart = usesPortRange
+    ? Number.parseInt(
+        (protocol === 'snell' ? values.snell.portRangeStart : values.ss2022.portRangeStart).trim(),
+        10,
+      )
+    : Number.parseInt(port.trim(), 10)
+  const checkPortEnd = usesPortRange
+    ? Number.parseInt(
+        (protocol === 'snell' ? values.snell.portRangeEnd : values.ss2022.portRangeEnd).trim(),
+        10,
+      )
+    : undefined
+
+  const portCheck = useLivePortCheck({
+    enabled: open && enabled && nodeId > 0 && (!isEdit || !detailQ.isLoading),
+    nodeId,
+    network: currentProtocolNetwork,
+    listen,
+    port: checkPortStart,
+    endPort: usesPortRange ? checkPortEnd : undefined,
+    excludeInboundId: editId ?? undefined,
+  })
+
+  const handleRandomSinglePort = async () => {
+    if (!nodeId || nodeId <= 0 || randomPortBusy) return
+    const vals = form.getValues()
+    const network = resolveRandomPortNetwork(vals.protocol, {
+      udp: resolveCurrentProtocolUdp(vals),
+    })
+    const curPort = Number.parseInt(vals.port.trim(), 10)
+    setRandomPortBusy(true)
+    try {
+      let chosen: number | null = null
+      let offlineWarn = ''
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await getRandomNodePort(nodeId, {
+          network,
+          listen: vals.listen,
+          count: 1,
+          exclude_inbound_id: editId ?? undefined,
+        })
+        chosen = res.port
+        if (res.checked === 'none' && res.warning) offlineWarn = res.warning
+        if (!Number.isFinite(curPort) || res.port !== curPort) break
+      }
+      if (chosen !== null) {
+        form.setValue('port', String(chosen), { shouldDirty: true })
+        form.clearErrors('port')
+      }
+      if (offlineWarn) toast.warning(offlineWarn)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '获取随机可用端口失败')
+    } finally {
+      setRandomPortBusy(false)
+    }
+  }
+
+  const handleRandomPortRange = async (req: RandomRangeRequest) => {
+    if (!nodeId || nodeId <= 0 || randomPortBusy) return
+    const curStartStr = String(form.getValues(req.startField) ?? '')
+    const curEndStr = String(form.getValues(req.endField) ?? '')
+    const curStart = Number.parseInt(curStartStr.trim(), 10)
+    const count = computePortRangeCount(curStartStr, curEndStr, req.defaultCount ?? 101)
+    setRandomPortBusy(true)
+    try {
+      let chosen: { port: number; end_port: number } | null = null
+      let offlineWarn = ''
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const res = await getRandomNodePort(nodeId, {
+          network: req.network,
+          listen: form.getValues('listen'),
+          count,
+          exclude_inbound_id: editId ?? undefined,
+        })
+        chosen = { port: res.port, end_port: res.end_port }
+        if (res.checked === 'none' && res.warning) offlineWarn = res.warning
+        if (!Number.isFinite(curStart) || res.port !== curStart) break
+      }
+      if (chosen) {
+        form.setValue(req.startField, String(chosen.port), { shouldDirty: true })
+        form.setValue(req.endField, String(chosen.end_port), { shouldDirty: true })
+        form.clearErrors([req.startField, req.endField])
+      }
+      if (offlineWarn) toast.warning(offlineWarn)
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '获取随机可用端口范围失败')
+    } finally {
+      setRandomPortBusy(false)
+    }
   }
 
   const onSubmit = async (vals: InboundFormValues) => {
@@ -364,26 +514,75 @@ export function InboundFormDialog({
 
           {!usesPortRange && (
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="ib-port">端口</Label>
-              <Input
-                id="ib-port"
-                type="number"
-                className="tabular-mono"
-                value={port}
-                onChange={(e) => form.setValue('port', e.target.value, { shouldDirty: true })}
-                min={1}
-                max={65535}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="ib-port">端口</Label>
+                <PortCheckStatusHint state={portCheck} />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id="ib-port"
+                  type="number"
+                  className="tabular-mono min-w-0 flex-1"
+                  value={port}
+                  onChange={(e) => form.setValue('port', e.target.value, { shouldDirty: true })}
+                  onBlur={portCheck.triggerNow}
+                  min={1}
+                  max={65535}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={randomPortBusy || !nodeId || nodeId <= 0}
+                  title={!nodeId || nodeId <= 0 ? '请先选择所属节点' : '随机生成可用端口'}
+                  aria-label="随机生成可用端口"
+                  onClick={() => void handleRandomSinglePort()}
+                >
+                  <Dices className="size-3.5" />
+                  随机
+                </Button>
+              </div>
               {errors.port?.message ? (
                 <p className="text-[12px] text-destructive">{errors.port.message}</p>
               ) : (
-                <span className="text-[12px] text-muted-foreground">范围 1–65535</span>
+                <span className="text-[12px] text-muted-foreground">
+                  {isEdit ? '修改端口后客户端需要更新订阅' : '范围 1–65535'}
+                </span>
               )}
             </div>
           )}
 
-          {ActiveTransportSection && <ActiveTransportSection form={form} isEdit={isEdit} />}
-          {ActiveProtocolSection && <ActiveProtocolSection form={form} isEdit={isEdit} />}
+          {ActiveTransportSection && (
+            <ActiveTransportSection
+              form={form}
+              isEdit={isEdit}
+              nodeId={nodeId}
+              randomPortBusy={randomPortBusy}
+              onRequestRandomRange={(req) => void handleRandomPortRange(req)}
+            />
+          )}
+          {ActiveProtocolSection && (
+            <ActiveProtocolSection
+              form={form}
+              isEdit={isEdit}
+              nodeId={nodeId}
+              randomPortBusy={randomPortBusy}
+              onRequestRandomRange={(req) => void handleRandomPortRange(req)}
+            />
+          )}
+
+          {usesPortRange && portCheck.status !== 'idle' && (
+            <div className="sm:col-span-2 -mt-2">
+              <PortCheckStatusHint state={portCheck} />
+            </div>
+          )}
+
+          {protocol === 'socks5' && (
+            <div className="flex flex-col gap-1.5 sm:col-span-2">
+              <Label>用户账号</Label>
+              <InboundSocksAccountsSection inboundId={isEdit ? editId : null} compact />
+            </div>
+          )}
 
           {isEdit && usesPortRange && userPortEntries.length > 0 && (
             <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -403,7 +602,7 @@ export function InboundFormDialog({
             className="rounded-[8px] border border-border bg-muted px-3 py-2.5 sm:col-span-2"
           >
             <summary className="flex cursor-pointer list-none items-center justify-between text-[13px] font-semibold text-foreground-secondary">
-              <span>高级选项（对外端口、内部标识 Tag）</span>
+              <span>高级选项（对外端口、内部标识）</span>
               <span className="tabular-mono text-[12px] font-normal text-muted-foreground">
                 {values.publicPort.trim() ? `对外 :${values.publicPort.trim()} · ` : ''}
                 {tag || '自动生成'} ▾
@@ -431,7 +630,7 @@ export function InboundFormDialog({
                 )}
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="ib-tag">内部标识（Tag{isEdit ? '' : '，可选'}）</Label>
+                <Label htmlFor="ib-tag">内部标识{isEdit ? '' : '（可选）'}</Label>
               <div className="flex items-center gap-1.5">
                 <Input
                   id="ib-tag"
@@ -470,7 +669,7 @@ export function InboundFormDialog({
                 <p className="text-[12px] text-destructive">{errors.tag.message}</p>
               ) : (
                 <span className="text-[11px] text-muted-foreground">
-                  仅限小写字母、数字和短横线（1–32 位），用于节点配置内部标识
+                  创建时生成，用于关联统计与日志，不随端口变化（仅限小写字母、数字和短横线，1–32 位）
                 </span>
               )}
               </div>
@@ -480,7 +679,7 @@ export function InboundFormDialog({
           <div className="flex flex-col gap-2.5 sm:col-span-2">
             <SwitchRow
               title="开启访问日志"
-              description="默认关闭；开启后在节点本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
+              description="默认开启；在节点本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
               checked={accessLog}
               onChange={(v) => form.setValue('accessLog', v, { shouldDirty: true })}
             />

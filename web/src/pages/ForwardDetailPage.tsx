@@ -12,6 +12,7 @@ import {
 } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import { fmtBytes, fmtTime } from '@/lib/format'
+import { formatBindErrorMessage, matchesForwardDetailConn } from '@/lib/inboundOrder'
 import {
   formatForwardDeleteError,
   formatForwardListen,
@@ -27,11 +28,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle, KpiCard } fr
 import { SegmentedControl, Tabs } from '@/components/ui/tabs'
 import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
-import { chooseByteUnit } from '@/components/charts/nice-ticks'
+import { chooseByteUnit, fillTrafficSeries } from '@/components/charts/nice-ticks'
 import { ForwardStatusBadge } from '@/components/forwards/ForwardShared'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { ForwardLiveAndLogsCards, ForwardTargetHealthCard } from './forwards/ForwardDetailSubCards'
@@ -96,11 +98,16 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
   const { chartData, chartUnit } = useMemo<{ chartData: SeriesPoint[]; chartUnit: string }>(() => {
     const pts = trafficQ.data?.points ?? []
     if (!pts.length) return { chartData: [], chartUnit: 'GiB' }
-    const maxBytes = Math.max(...pts.map((p) => p.up + p.down), 1)
+    const filled = fillTrafficSeries(pts, {
+      granularity: range === '24h' ? 'hour' : 'day',
+      count: range === '24h' ? 24 : range === '7d' ? 7 : 30,
+      formatLabel: (ts) => (range === '24h' ? fmtTime(ts, 'hm') : fmtTime(ts, 'md')),
+    })
+    const maxBytes = Math.max(...filled.map((p) => p.up + p.down), 1)
     const { divisor, unit } = chooseByteUnit(maxBytes)
     return {
-      chartData: pts.map((p) => ({
-        label: range === '24h' ? fmtTime(p.time, 'hm') : fmtTime(p.time, 'md'),
+      chartData: filled.map((p) => ({
+        label: p.label,
         up: p.up / divisor,
         down: p.down / divisor,
       })),
@@ -110,7 +117,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   const liveConns = useMemo(() => {
     if (!fwd) return []
-    return (connsQ.data?.conns ?? []).filter((c) => c.inbound_tag === fwd.tag)
+    return (connsQ.data?.conns ?? []).filter((c) => matchesForwardDetailConn(c, fwd))
   }, [connsQ.data?.conns, fwd])
 
   if (fwdQ.isLoading) {
@@ -123,6 +130,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
           ))}
         </div>
         <Skeleton className="h-60 w-full" />
+        <SlowLoadHint loading={fwdQ.isLoading} onRetry={() => void fwdQ.refetch()} />
       </div>
     )
   }
@@ -317,9 +325,21 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
               <div className="font-semibold text-destructive">
                 规则应用失败（Tag: {fwd.tag}）
               </div>
-              <div className="tabular-mono text-[12px] text-destructive/90">
-                {fwd.error || 'Agent 应用配置失败'}
-              </div>
+              {(() => {
+                const parsed = formatBindErrorMessage(fwd.error, fwd.port)
+                return (
+                  <div
+                    className={
+                      parsed.translated
+                        ? 'text-[12px] text-destructive/90'
+                        : 'tabular-mono text-[12px] text-destructive/90'
+                    }
+                    title={parsed.raw || undefined}
+                  >
+                    {parsed.friendly || 'Agent 应用配置失败'}
+                  </div>
+                )
+              })()}
             </div>
           </div>
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>

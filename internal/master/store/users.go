@@ -5,7 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
+
+// ErrSocksUserConflict 表示 Socks5 用户名与其他用户冲突（含不区分大小写重复）。
+var ErrSocksUserConflict = errors.New("store: socks5 username conflict")
 
 const userColumns = `id, name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass,
 	socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, password_hash, login_enabled, totp_secret_enc, totp_enabled, credential_version, ext_sources_allowed, ext_merge_enabled, ext_merge_position, last_active_at, created_at, updated_at`
@@ -59,6 +63,13 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if u.MaxOnlineIPs != nil {
 		maxIPVal = *u.MaxOnlineIPs
 	}
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE LOWER(socks_user) = LOWER(?) LIMIT 1`, u.SocksUser).Scan(&exists); err == nil {
+		return User{}, fmt.Errorf("store: create user %q: %w", u.Name, ErrSocksUserConflict)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return User{}, fmt.Errorf("store: check socks_user uniqueness: %w", err)
+	}
+
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -67,6 +78,9 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	)
 	if err != nil {
 		if isUniqueErr(err) {
+			if strings.Contains(strings.ToLower(err.Error()), "socks_user") {
+				return User{}, fmt.Errorf("store: create user %q: %w", u.Name, ErrSocksUserConflict)
+			}
 			return User{}, fmt.Errorf("store: create user %q: %w", u.Name, ErrConflict)
 		}
 		return User{}, fmt.Errorf("store: create user %q: %w", u.Name, err)
@@ -197,6 +211,157 @@ func (s *Store) UpdateUserCredentials(ctx context.Context, id int64, u User) (Us
 		return User{}, ErrNotFound
 	}
 	return s.GetUser(ctx, id)
+}
+
+// InboundSocksAccount 表示某 Socks5 入站下已授权用户的 Socks5 账号信息。
+type InboundSocksAccount struct {
+	UserID    int64  `json:"user_id"`
+	UserName  string `json:"user_name"`
+	Enabled   bool   `json:"enabled"`
+	SocksUser string `json:"socks_user"`
+	SocksPass string `json:"socks_pass"`
+}
+
+// UpdateUserSocksCredentials 在单事务内更新用户的 Socks5 用户名/密码（nil 表示保持不变）。
+// 若值未发生变化，不写库也不递增任何节点配置版本，返回 changed=false。
+// 若发生变更，检查全局不区分大小写唯一性，并仅递增该用户当前有权使用且已启用 Socks5 入站的节点配置版本。
+func (s *Store) UpdateUserSocksCredentials(ctx context.Context, id int64, username, password *string) (updated User, changed bool, affectedNodes []int64, err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, false, nil, fmt.Errorf("store: begin update socks credentials user %d: %w", id, err)
+	}
+	defer tx.Rollback()
+
+	cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, false, nil, ErrNotFound
+	}
+	if err != nil {
+		return User{}, false, nil, fmt.Errorf("store: load user %d for socks credentials: %w", id, err)
+	}
+
+	nextUser := cur.SocksUser
+	if username != nil {
+		nextUser = *username
+	}
+	nextPass := cur.SocksPass
+	if password != nil {
+		nextPass = *password
+	}
+
+	if nextUser == cur.SocksUser && nextPass == cur.SocksPass {
+		return cur, false, nil, nil
+	}
+
+	if nextUser != cur.SocksUser {
+		var exists int
+		err := tx.QueryRowContext(ctx,
+			`SELECT 1 FROM users WHERE LOWER(socks_user) = LOWER(?) AND id != ? LIMIT 1`,
+			nextUser, id,
+		).Scan(&exists)
+		if err == nil {
+			return User{}, false, nil, fmt.Errorf("store: update socks credentials user %d: %w", id, ErrSocksUserConflict)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return User{}, false, nil, fmt.Errorf("store: check socks_user conflict user %d: %w", id, err)
+		}
+	}
+
+	now := Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE users SET socks_user = ?, socks_pass = ?, updated_at = ? WHERE id = ?`,
+		nextUser, nextPass, now, id,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return User{}, false, nil, fmt.Errorf("store: update socks credentials user %d: %w", id, ErrSocksUserConflict)
+		}
+		return User{}, false, nil, fmt.Errorf("store: update socks credentials user %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return User{}, false, nil, fmt.Errorf("store: update socks credentials rows affected: %w", err)
+	}
+	if n == 0 {
+		return User{}, false, nil, ErrNotFound
+	}
+
+	var bumped []int64
+	if cur.Enabled {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT DISTINCT i.node_id
+			   FROM inbounds i
+			   JOIN nodes n ON n.id = i.node_id
+			  WHERE n.enabled = 1
+			    AND i.enabled = 1
+			    AND i.protocol = 'socks5'
+			    AND `+sqlUserAuthorizedForInbound("?", "i")+`
+			  ORDER BY i.node_id ASC`,
+			id,
+		)
+		if err != nil {
+			return User{}, false, nil, fmt.Errorf("store: query affected socks5 nodes for user %d: %w", id, err)
+		}
+		var nodeIDs []int64
+		for rows.Next() {
+			var nid int64
+			if err := rows.Scan(&nid); err != nil {
+				rows.Close()
+				return User{}, false, nil, fmt.Errorf("store: scan affected socks5 node for user %d: %w", id, err)
+			}
+			nodeIDs = append(nodeIDs, nid)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return User{}, false, nil, fmt.Errorf("store: iterate affected socks5 nodes for user %d: %w", id, err)
+		}
+		if len(nodeIDs) > 0 {
+			bumped, err = bumpNodesRevisionTx(ctx, tx, nodeIDs, now)
+			if err != nil {
+				return User{}, false, nil, fmt.Errorf("store: bump socks5 nodes revision for user %d: %w", id, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return User{}, false, nil, fmt.Errorf("store: commit update socks credentials user %d: %w", id, err)
+	}
+
+	cur.SocksUser = nextUser
+	cur.SocksPass = nextPass
+	cur.UpdatedAt = now
+	return cur, true, bumped, nil
+}
+
+// ListInboundSocksAccounts 返回某 Socks5 入站下当前拥有有效套餐授权的用户 Socks5 账号列表。
+func (s *Store) ListInboundSocksAccounts(ctx context.Context, inboundID int64) ([]InboundSocksAccount, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT u.id, u.name, u.enabled, u.socks_user, u.socks_pass
+		   FROM users u
+		   JOIN inbounds i ON i.id = ?
+		  WHERE `+sqlUserAuthorizedForInbound("u.id", "i")+`
+		  ORDER BY u.id ASC`,
+		inboundID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: list socks accounts for inbound %d: %w", inboundID, err)
+	}
+	defer rows.Close()
+
+	out := make([]InboundSocksAccount, 0)
+	for rows.Next() {
+		var a InboundSocksAccount
+		var enabled int
+		if err := rows.Scan(&a.UserID, &a.UserName, &enabled, &a.SocksUser, &a.SocksPass); err != nil {
+			return nil, fmt.Errorf("store: scan socks account for inbound %d: %w", inboundID, err)
+		}
+		a.Enabled = enabled != 0
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate socks accounts for inbound %d: %w", inboundID, err)
+	}
+	return out, nil
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {

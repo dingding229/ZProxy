@@ -6,7 +6,11 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/netip"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +24,7 @@ import (
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/core/stats"
+	"zproxy/internal/core/tracker"
 	"zproxy/internal/watchdog"
 	"zproxy/internal/wire"
 )
@@ -159,10 +164,11 @@ type Client struct {
 	hasMasterClock      atomic.Bool
 	masterClockOffsetMs atomic.Int64
 
-	probeSched *probe.Scheduler
-	probeMu    sync.Mutex
-	outbound   wire.OutboundSpec
-	sendProbe  func(wire.ProbeReport)
+	probeSched    *probe.Scheduler
+	relayListener *probe.RelayListener
+	probeMu       sync.Mutex
+	outbound      wire.OutboundSpec
+	sendProbe     func(wire.ProbeReport)
 
 	logPathFor  func(source string) string
 	logReporter *logreport.Collector
@@ -244,6 +250,17 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Client {
 		c.mgr.SetGeoDownloader(cfg.MasterURL, c.httpClient)
 	}
 	c.probeSched = probe.NewScheduler(c.emitProbeReport)
+	c.relayListener = probe.NewRelayListener()
+	if c.mgr != nil {
+		c.relayListener.SetPortHooks(
+			func(ctx context.Context, port int) {
+				c.mgr.SetTempRelayProbePort(ctx, port)
+			},
+			func(_ int) {
+				c.mgr.SetTempRelayProbePort(context.Background(), 0)
+			},
+		)
+	}
 	return c
 }
 
@@ -511,20 +528,89 @@ func (c *Client) flushPendingTraffic() {
 	}
 }
 
+func normalizeClientOnlineIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	}
+	if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+		return a.Unmap().String()
+	}
+	return s
+}
+
+// mergeOnlineUsers 合并内核 Tracker 与 Snell（含 ShadowTLS 前置）活跃连接为统一的在线用户视图：
+// 同一用户跨协议累加连接数、去重并归一化来源 IP（去除端口、IPv4-mapped 转 IPv4），并按 UserID/IP 稳定排序。
+func mergeOnlineUsers(trackerUsers []tracker.OnlineUser, snellConns []wire.ConnInfo) []wire.OnlineUser {
+	if len(trackerUsers) == 0 && len(snellConns) == 0 {
+		return nil
+	}
+	type agg struct {
+		conns int
+		ips   map[string]struct{}
+	}
+	byUser := make(map[int64]*agg, len(trackerUsers)+len(snellConns))
+	getOrCreate := func(uid int64) *agg {
+		a := byUser[uid]
+		if a == nil {
+			a = &agg{ips: make(map[string]struct{})}
+			byUser[uid] = a
+		}
+		return a
+	}
+	for _, u := range trackerUsers {
+		if u.UserID <= 0 {
+			continue
+		}
+		a := getOrCreate(u.UserID)
+		a.conns += u.Conns
+		for _, ip := range u.IPs {
+			if norm := normalizeClientOnlineIP(ip); norm != "" {
+				a.ips[norm] = struct{}{}
+			}
+		}
+	}
+	for _, c := range snellConns {
+		if c.UserID <= 0 {
+			continue
+		}
+		a := getOrCreate(c.UserID)
+		a.conns++
+		if norm := normalizeClientOnlineIP(c.Source); norm != "" {
+			a.ips[norm] = struct{}{}
+		}
+	}
+	if len(byUser) == 0 {
+		return nil
+	}
+	out := make([]wire.OnlineUser, 0, len(byUser))
+	for uid, a := range byUser {
+		if a.conns <= 0 {
+			continue
+		}
+		ips := make([]string, 0, len(a.ips))
+		for ip := range a.ips {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		out = append(out, wire.OnlineUser{
+			UserID: uid,
+			Conns:  a.conns,
+			IPs:    ips,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out
+}
+
 func (c *Client) onlineUsers() []wire.OnlineUser {
 	if c.mgr == nil {
 		return nil
 	}
-	list := c.mgr.Tracker().Online()
-	out := make([]wire.OnlineUser, 0, len(list))
-	for _, u := range list {
-		out = append(out, wire.OnlineUser{
-			UserID: u.UserID,
-			Conns:  u.Conns,
-			IPs:    u.IPs,
-		})
-	}
-	return out
+	return mergeOnlineUsers(c.mgr.Tracker().Online(), c.mgr.ListSnellConnsCached(0))
 }
 
 // withJitter 给退避时长加上 ±20% 抖动。

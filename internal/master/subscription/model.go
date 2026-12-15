@@ -90,34 +90,35 @@ const (
 
 // Node 是与输出格式无关的订阅中间节点模型，由「用户 × 启用入站 × 入口（直连/中转）」展开得到。
 type Node struct {
-	Name          string
-	Source        string // ""=zproxy | "external"=用户外部来源
-	OrderKey      string `json:"-"` // 稳定的跨刷新排序身份键（ZProxy: zp:d:<inbID>/zp:r:<inbID>:<fwdID>；外部: ext:<srcID>:<fp>）
-	ExtSourceID   int64  `json:"-"` // 外部节点所属来源 ID
-	ExtSourceName string `json:"-"` // 外部节点所属来源名称
-	Entry         string // direct | relay | info
-	InfoOnly    bool   // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
-	RelayNode   string // 中转节点名称（直连为空；多跳时为完整链路）
-	EntryNode   string // 入口节点名称（客户端实际连接的那一跳；直连时为落地节点名）
-	LandingNode string // 落地节点名称
-	LandingFlag string // 落地节点国旗 emoji（无国家码为空）
-	NodeID      int64
-	NodeSort    int
-	InboundID   int64
-	InboundTag  string
-	InboundName string // 用于节点名称模板中的 {name}
-	Protocol    string
-	ProtoLabel  string // 用于节点名称模板中的 {protocol}
-	Combo       ProtoCombo
+	Name            string
+	Source          string   // ""=zproxy | "external"=用户外部来源
+	OrderKey        string   `json:"-"` // 稳定的跨刷新排序身份键（ZProxy: zp:d:<inbID>/zp:r:<inbID>:<fwdID>；外部: ext:<srcID>:<fp>）
+	LegacyOrderKeys []string `json:"-"` // 兼容历史指纹（如 Snell UDP 默认值变更前的旧排序键）
+	ExtSourceID     int64    `json:"-"` // 外部节点所属来源 ID
+	ExtSourceName   string   `json:"-"` // 外部节点所属来源名称
+	Entry           string   // direct | relay | info
+	InfoOnly        bool     // 仅用于展示套餐剩余流量/到期日等不可连接占位节点
+	RelayNode       string   // 中转节点名称（直连为空；多跳时为完整链路）
+	EntryNode       string   // 入口节点名称（客户端实际连接的那一跳；直连时为落地节点名）
+	LandingNode     string   // 落地节点名称
+	LandingFlag     string   // 落地节点国旗 emoji（无国家码为空）
+	NodeID          int64
+	NodeSort        int
+	InboundID       int64
+	InboundTag      string
+	InboundName     string // 用于节点名称模板中的 {name}
+	Protocol        string
+	ProtoLabel      string // 用于节点名称模板中的 {protocol}
+	Combo           ProtoCombo
 
 	Server string
 	Port   int
 	UDP    bool
 
 	// 凭据
-	UUID      string
-	Username  string
-	Password  string
+	UUID       string
+	Username   string
+	Password   string
 	Method     string // ss / ss2022
 	Plugin     string // ss SIP003 plugin 名（如 obfs-local / v2ray-plugin）
 	PluginOpts string // ss SIP003 plugin 参数串
@@ -131,25 +132,25 @@ type Node struct {
 	GRPCServiceName string
 	XHTTPPath       string
 	XHTTPHost       string
-	XHTTPMode       string // auto | packet-up | stream-up | stream-one
-	XHTTPExtra      string // 紧凑 JSON 对象字符串（不含 downloadSettings）
+	XHTTPMode       string              // auto | packet-up | stream-up | stream-one
+	XHTTPExtra      string              // 紧凑 JSON 对象字符串（不含 downloadSettings）
 	XHTTPSplit      *XHTTPSplitDownload // #12 上下行分离下行配置（非空时为主通道上行 + 下行 REALITY）
 
 	// 安全层
-	Security    string // none | tls | reality
-	Flow        string // xtls-rprx-vision
-	Encryption  string // VLESS Encryption 客户端参数串（空表示 none）
+	Security           string // none | tls | reality
+	Flow               string // xtls-rprx-vision
+	Encryption         string // VLESS Encryption 客户端参数串（空表示 none）
 	SNI                string
 	ExplicitServerName string // 入站显式配置的 TLS 节点域名（用于区分于落地地址回退，中转时保留 SNI/Host）
 	ALPN               []string
-	Fingerprint string // uTLS 指纹，REALITY 默认 chrome
-	PublicKey   string // REALITY x25519 公钥（base64url）
-	ShortID     string // REALITY short_id（取第一个）
-	SpiderX     string // REALITY spiderX，默认 "/"
-	Insecure    bool   // 标记是否为自签证书（仅在客户端不支持证书固定或缺少指纹/PEM 时回退跳过校验）
-	PinSHA256    string // 证书 DER 的 SHA-256 指纹（64 位小写 hex），供 pcs / pinSHA256 / fingerprint / server-cert-fingerprint-sha256 使用
-	PubKeySHA256 string // 证书 SPKI 公钥的 SHA-256（Base64），供 sing-box certificate_public_key_sha256 使用
-	CertPEM      string // 自签证书 PEM（无公钥指纹时的回退）
+	Fingerprint        string // uTLS 指纹，REALITY 默认 chrome
+	PublicKey          string // REALITY x25519 公钥（base64url）
+	ShortID            string // REALITY short_id（取第一个）
+	SpiderX            string // REALITY spiderX，默认 "/"
+	Insecure           bool   // 标记是否为自签证书（仅在客户端不支持证书固定或缺少指纹/PEM 时回退跳过校验）
+	PinSHA256          string // 证书 DER 的 SHA-256 指纹（64 位小写 hex），供 pcs / pinSHA256 / fingerprint / server-cert-fingerprint-sha256 使用
+	PubKeySHA256       string // 证书 SPKI 公钥的 SHA-256（Base64），供 sing-box certificate_public_key_sha256 使用
+	CertPEM            string // 自签证书 PEM（无公钥指纹时的回退）
 
 	// Hysteria2 专用
 	Obfs         string // "" | "salamander"
@@ -159,10 +160,13 @@ type Node struct {
 	DownMbps     int
 
 	// Snell 专用
-	SnellVersion int    // 4 | 5 | 6
-	SnellObfs    string // "off" | "http" | "tls"（仅 v4/v5）
-	SnellMode    string // "default" | "unshaped" | "unsafe-raw"（仅 v6）
-	SnellPSK     string
+	SnellVersion  int    // 4 | 5 | 6
+	SnellObfs     string // "off" | "http" | "tls"（仅 v4/v5）
+	SnellObfsHost string // obfs-host（仅 v4/v5 且 obfs != off）
+	SnellMode     string // "default" | "unshaped" | "unsafe-raw"（仅 v6）
+	SnellReuse    *bool  `json:",omitempty"` // nil 表示默认 true
+	SnellUDPOff   bool   `json:",omitempty"` // true 表示来源或覆盖显式关闭 UDP（用于区分旧缓存 UDP=false）
+	SnellPSK      string
 
 	// ShadowTLS v3 外层封装（V9E，适用于 SS2022 / Shadowsocks / Snell）
 	ShadowTLS *ShadowTLSNode

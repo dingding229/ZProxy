@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
   ArrowDown,
@@ -11,6 +12,7 @@ import {
   Info,
   ListTree,
   Pencil,
+  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -35,8 +37,20 @@ import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { Switch } from '@/components/ui/switch'
 import { SegmentedControl } from '@/components/ui/tabs'
+import {
+  buildSubNodeReorderPayload,
+  buildVisibleRankMap,
+  canDropSubNode,
+  dropSubNodeInSegment,
+  groupSubNodesByServer,
+  moveSubNodeInSegment,
+  moveSubNodeInServerGroup,
+  partitionSubNodes,
+} from '@/lib/subNodeOrder'
+import { RegenerateSubNodeNamesDialog } from '@/pages/subNodes/RegenerateSubNodeNamesDialog'
 
 type SubNodesViewMode = 'global' | 'grouped'
 
@@ -91,7 +105,17 @@ export function SubNodesPage() {
   const [editingId, setEditingId] = useState<number | null>(null)
   const [editingValue, setEditingValue] = useState('')
   const [savingNameId, setSavingNameId] = useState<number | null>(null)
+  const [regenOpen, setRegenOpen] = useState(false)
+  const navigate = useNavigate()
   const cancelEditRef = useRef(false)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('regen') === '1') {
+      setRegenOpen(true)
+      void navigate({ to: '/sub-nodes', replace: true })
+    }
+  }, [navigate])
 
   const handleViewModeChange = (mode: SubNodesViewMode) => {
     setViewMode(mode)
@@ -110,11 +134,7 @@ export function SubNodesPage() {
 
   const allSubNodes = useMemo(() => subNodesQ.data ?? [], [subNodesQ.data])
 
-  const globalIndexById = useMemo(() => {
-    const m = new Map<number, number>()
-    allSubNodes.forEach((sn, idx) => m.set(sn.id, idx))
-    return m
-  }, [allSubNodes])
+  const visibleRankById = useMemo(() => buildVisibleRankMap(allSubNodes), [allSubNodes])
 
   const filteredSubNodes = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
@@ -145,20 +165,14 @@ export function SubNodesPage() {
     })
   }, [allSubNodes, nodeFilter, kindFilter, visibleFilter, keyword])
 
-  // 按组内最靠前节点的全局位置排列各服务器分组，组内保持全局顺序
-  const grouped = useMemo(() => {
-    const map = new Map<number, { nodeId: number; nodeName: string; items: SubNode[] }>()
-    for (const sn of filteredSubNodes) {
-      const g = map.get(sn.node_id) ?? {
-        nodeId: sn.node_id,
-        nodeName: sn.node_name || `节点 #${sn.node_id}`,
-        items: [],
-      }
-      g.items.push(sn)
-      map.set(sn.node_id, g)
-    }
-    return Array.from(map.values())
-  }, [filteredSubNodes])
+  // 全局顺序按「显示段在上、隐藏段在下」分段，段内按 sort 排序
+  const filteredPartition = useMemo(
+    () => partitionSubNodes(filteredSubNodes),
+    [filteredSubNodes],
+  )
+
+  // 按组内最靠前节点的全局分段位置排列各服务器分组，每组内同样显示在上、隐藏在下
+  const grouped = useMemo(() => groupSubNodesByServer(filteredSubNodes), [filteredSubNodes])
 
   const stats = useMemo(() => {
     let direct = 0
@@ -269,7 +283,7 @@ export function SubNodesPage() {
   }
 
   const persistOrder = async (ordered: SubNode[]) => {
-    const payload = ordered.map((item, idx) => ({ id: item.id, sort: (idx + 1) * 10 }))
+    const payload = buildSubNodeReorderPayload(ordered)
     try {
       await reorderMut.mutateAsync(payload)
       toast.success('订阅节点排序已保存')
@@ -278,26 +292,16 @@ export function SubNodesPage() {
     }
   }
 
-  const handleMoveGlobal = (id: number, targetIdx: number) => {
-    const idx = allSubNodes.findIndex((x) => x.id === id)
-    if (idx < 0 || targetIdx < 0 || targetIdx >= allSubNodes.length || idx === targetIdx) return
-    const next = [...allSubNodes]
-    const [moved] = next.splice(idx, 1)
-    next.splice(targetIdx, 0, moved)
+  const handleMoveGlobal = (id: number, targetSegmentIdx: number) => {
+    const next = moveSubNodeInSegment(allSubNodes, id, targetSegmentIdx)
+    if (!next) return
     void persistOrder(next)
   }
 
-  // 分组视图内上移/下移：在全局顺序中与同组上一个/下一个节点交换位置
-  const handleMoveInGroup = (groupItems: SubNode[], groupIdx: number, delta: -1 | 1) => {
-    const targetGroupIdx = groupIdx + delta
-    if (targetGroupIdx < 0 || targetGroupIdx >= groupItems.length) return
-    const aIdx = allSubNodes.findIndex((x) => x.id === groupItems[groupIdx].id)
-    const bIdx = allSubNodes.findIndex((x) => x.id === groupItems[targetGroupIdx].id)
-    if (aIdx < 0 || bIdx < 0 || aIdx === bIdx) return
-    const next = [...allSubNodes]
-    const tmp = next[aIdx]
-    next[aIdx] = next[bIdx]
-    next[bIdx] = tmp
+  // 分组视图内同段上移/下移：在界面实际顺序中与同服务器同段相邻节点交换位置
+  const handleMoveInGroup = (groupSegmentItems: SubNode[], segmentIdx: number, delta: -1 | 1) => {
+    const next = moveSubNodeInServerGroup(allSubNodes, groupSegmentItems, segmentIdx, delta)
+    if (!next) return
     void persistOrder(next)
   }
 
@@ -307,18 +311,24 @@ export function SubNodesPage() {
       setDragOverId(null)
       return
     }
-    const fromIdx = allSubNodes.findIndex((x) => x.id === dragId)
-    const toIdx = allSubNodes.findIndex((x) => x.id === targetId)
+    const next = dropSubNodeInSegment(allSubNodes, dragId, targetId)
     setDragId(null)
     setDragOverId(null)
-    if (fromIdx < 0 || toIdx < 0) return
-    const next = [...allSubNodes]
-    const [moved] = next.splice(fromIdx, 1)
-    next.splice(toIdx, 0, moved)
+    if (!next) return
     void persistOrder(next)
   }
 
   const hasFilter = Boolean(nodeFilter || kindFilter || visibleFilter || keyword.trim())
+
+  const renderHiddenDivider = (count: number) => (
+    <div
+      data-subnode-hidden-divider=""
+      className="flex items-center gap-2 bg-muted/50 px-3 py-1.5 text-[11.5px] font-medium text-muted-foreground"
+    >
+      <EyeOff className="size-3.5 shrink-0 opacity-75" />
+      <span>已隐藏（{count}）</span>
+    </div>
+  )
 
   const renderSubNodeRow = (
     sn: SubNode,
@@ -333,9 +343,9 @@ export function SubNodesPage() {
       onMoveBottom?: () => void
     },
   ) => {
-    const globalIdx = globalIndexById.get(sn.id) ?? -1
+    const visibleRank = visibleRankById.get(sn.id)
     const isDragging = dragId === sn.id
-    const isOver = dragOverId === sn.id && dragId !== sn.id
+    const isOver = dragOverId === sn.id && canDropSubNode(allSubNodes, dragId, sn.id)
     const isEditing = editingId === sn.id
     const isSavingName = savingNameId === sn.id
     const fallbackName =
@@ -351,6 +361,7 @@ export function SubNodesPage() {
         key={sn.id}
         data-subnode-row=""
         data-subnode-id={sn.id}
+        data-subnode-visible={sn.visible ? 'true' : 'false'}
         data-subnode-server={sn.node_name || `节点 #${sn.node_id}`}
         draggable={!hasFilter && !reorderMut.isPending && !isEditing}
         onDragStart={() => {
@@ -358,7 +369,10 @@ export function SubNodesPage() {
           setDragId(sn.id)
         }}
         onDragOver={(e) => {
-          if (hasFilter) return
+          if (hasFilter || !canDropSubNode(allSubNodes, dragId, sn.id)) {
+            if (dragOverId === sn.id) setDragOverId(null)
+            return
+          }
           e.preventDefault()
           setDragOverId(sn.id)
         }}
@@ -366,6 +380,11 @@ export function SubNodesPage() {
           if (dragOverId === sn.id) setDragOverId(null)
         }}
         onDrop={(e) => {
+          if (hasFilter || !canDropSubNode(allSubNodes, dragId, sn.id)) {
+            setDragId(null)
+            setDragOverId(null)
+            return
+          }
           e.preventDefault()
           handleDropOn(sn.id)
         }}
@@ -397,8 +416,11 @@ export function SubNodesPage() {
         </span>
 
         {opts.showServerBadge && (
-          <span className="tabular-mono shrink-0 text-left text-[11px] font-medium text-muted-foreground md:text-right">
-            #{globalIdx >= 0 ? globalIdx + 1 : '-'}
+          <span
+            data-subnode-rank=""
+            className="tabular-mono shrink-0 text-left text-[11px] font-medium text-muted-foreground md:text-right"
+          >
+            {sn.visible && visibleRank !== undefined ? `#${visibleRank}` : '—'}
           </span>
         )}
 
@@ -685,6 +707,15 @@ export function SubNodesPage() {
                 清空筛选
               </Button>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() => setRegenOpen(true)}
+            >
+              <RefreshCw className="size-3.5" />
+              重新生成名称
+            </Button>
           </div>
           {hasFilter && (
             <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -699,6 +730,7 @@ export function SubNodesPage() {
         <div className="flex flex-col gap-3">
           <Skeleton className="h-[140px]" />
           <Skeleton className="h-[140px]" />
+          <SlowLoadHint loading={subNodesQ.isLoading} onRetry={() => void subNodesQ.refetch()} />
         </div>
       ) : subNodesQ.isError ? (
         <ErrorState
@@ -730,7 +762,7 @@ export function SubNodesPage() {
                   {filteredSubNodes.length} 个订阅节点
                 </Badge>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   variant="outline"
                   size="xs"
@@ -756,20 +788,38 @@ export function SubNodesPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-1">
-            <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border">
-              {filteredSubNodes.map((sn) => {
-                const globalIdx = globalIndexById.get(sn.id) ?? -1
-                return renderSubNodeRow(sn, {
+            <div className="flex flex-col divide-y divide-border overflow-hidden rounded-[8px] border border-border">
+              {filteredPartition.visible.map((sn, segIdx) =>
+                renderSubNodeRow(sn, {
                   showServerBadge: true,
                   showTopBottom: true,
-                  canMoveUp: globalIdx > 0,
-                  canMoveDown: globalIdx >= 0 && globalIdx < allSubNodes.length - 1,
-                  onMoveUp: () => handleMoveGlobal(sn.id, globalIdx - 1),
-                  onMoveDown: () => handleMoveGlobal(sn.id, globalIdx + 1),
+                  canMoveUp: segIdx > 0,
+                  canMoveDown: segIdx < filteredPartition.visible.length - 1,
+                  onMoveUp: () => handleMoveGlobal(sn.id, segIdx - 1),
+                  onMoveDown: () => handleMoveGlobal(sn.id, segIdx + 1),
                   onMoveTop: () => handleMoveGlobal(sn.id, 0),
-                  onMoveBottom: () => handleMoveGlobal(sn.id, allSubNodes.length - 1),
-                })
-              })}
+                  onMoveBottom: () =>
+                    handleMoveGlobal(sn.id, filteredPartition.visible.length - 1),
+                }),
+              )}
+              {filteredPartition.hidden.length > 0 && (
+                <>
+                  {renderHiddenDivider(filteredPartition.hidden.length)}
+                  {filteredPartition.hidden.map((sn, segIdx) =>
+                    renderSubNodeRow(sn, {
+                      showServerBadge: true,
+                      showTopBottom: true,
+                      canMoveUp: segIdx > 0,
+                      canMoveDown: segIdx < filteredPartition.hidden.length - 1,
+                      onMoveUp: () => handleMoveGlobal(sn.id, segIdx - 1),
+                      onMoveDown: () => handleMoveGlobal(sn.id, segIdx + 1),
+                      onMoveTop: () => handleMoveGlobal(sn.id, 0),
+                      onMoveBottom: () =>
+                        handleMoveGlobal(sn.id, filteredPartition.hidden.length - 1),
+                    }),
+                  )}
+                </>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -784,7 +834,7 @@ export function SubNodesPage() {
                     <CardTitle className="text-[14px]">{g.nodeName}</CardTitle>
                     <Badge className="tabular-mono text-[11px]">{g.items.length} 个订阅节点</Badge>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       variant="outline"
                       size="xs"
@@ -810,16 +860,31 @@ export function SubNodesPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="pt-1">
-                <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border">
-                  {g.items.map((sn, groupIdx) =>
+                <div className="flex flex-col divide-y divide-border overflow-hidden rounded-[8px] border border-border">
+                  {g.visible.map((sn, segIdx) =>
                     renderSubNodeRow(sn, {
                       showServerBadge: false,
                       showTopBottom: false,
-                      canMoveUp: groupIdx > 0,
-                      canMoveDown: groupIdx < g.items.length - 1,
-                      onMoveUp: () => handleMoveInGroup(g.items, groupIdx, -1),
-                      onMoveDown: () => handleMoveInGroup(g.items, groupIdx, 1),
+                      canMoveUp: segIdx > 0,
+                      canMoveDown: segIdx < g.visible.length - 1,
+                      onMoveUp: () => handleMoveInGroup(g.visible, segIdx, -1),
+                      onMoveDown: () => handleMoveInGroup(g.visible, segIdx, 1),
                     }),
+                  )}
+                  {g.hidden.length > 0 && (
+                    <>
+                      {renderHiddenDivider(g.hidden.length)}
+                      {g.hidden.map((sn, segIdx) =>
+                        renderSubNodeRow(sn, {
+                          showServerBadge: false,
+                          showTopBottom: false,
+                          canMoveUp: segIdx > 0,
+                          canMoveDown: segIdx < g.hidden.length - 1,
+                          onMoveUp: () => handleMoveInGroup(g.hidden, segIdx, -1),
+                          onMoveDown: () => handleMoveInGroup(g.hidden, segIdx, 1),
+                        }),
+                      )}
+                    </>
                   )}
                 </div>
               </CardContent>
@@ -827,6 +892,8 @@ export function SubNodesPage() {
           ))}
         </div>
       )}
+
+      <RegenerateSubNodeNamesDialog open={regenOpen} onOpenChange={setRegenOpen} />
     </div>
   )
 }

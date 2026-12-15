@@ -105,8 +105,15 @@ export const createUserRequestSchema = z.object({
   note: z.string().trim().optional(),
   max_online_ips: z.number().int().min(0).max(1000).nullable().optional(),
   online_ip_action: z.enum(['', 'alert', 'reject']).optional(),
+  socks_user: z.string().optional(),
+  socks_pass: z.string().optional(),
 })
 export type CreateUserRequest = z.infer<typeof createUserRequestSchema>
+
+export interface UpdateUserSocksCredentialsRequest {
+  username?: string
+  password?: string
+}
 
 export const updateUserRequestSchema = z.object({
   name: z.string().trim().min(1, '用户名不能为空').optional(),

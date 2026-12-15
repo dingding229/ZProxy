@@ -53,11 +53,13 @@ type SubNode struct {
 	UpdatedAt   int64  `json:"updated_at"`
 
 	// 关联展示字段（JOIN 填充）
-	LandingNodeID          int64   `json:"landing_node_id"`
-	LandingNodeName        string  `json:"landing_node_name"`
-	LandingNodeCountryCode string  `json:"-"`
-	LandingNodeAddress     string  `json:"landing_node_address"`
-	LandingNodeEnabled     bool    `json:"landing_node_enabled"`
+	LandingNodeID           int64   `json:"landing_node_id"`
+	LandingNodeName         string  `json:"landing_node_name"`
+	LandingNodeCountryCode  string  `json:"-"`
+	LandingNodeAddress      string  `json:"landing_node_address"`
+	LandingNodeReportedIPv4 string  `json:"-"`
+	LandingNodeReportedIPv6 string  `json:"-"`
+	LandingNodeEnabled      bool    `json:"landing_node_enabled"`
 	InboundTag         string  `json:"inbound_tag"`
 	InboundName        string  `json:"inbound_name"`
 	InboundProtocol    string  `json:"inbound_protocol"`
@@ -94,7 +96,7 @@ type SubNodeSortItem struct {
 
 const subNodeSelectSQL = `
 SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.name, sn.visible, sn.sort, sn.created_at, sn.updated_at,
-       ln.id, ln.name, COALESCE(ln.country_code, ''), ln.address, ln.enabled,
+       ln.id, ln.name, COALESCE(ln.country_code, ''), ln.address, COALESCE(ln.reported_ipv4, ''), COALESCE(ln.reported_ipv6, ''), ln.enabled,
        i.tag, i.name, i.protocol, i.port, i.settings_json, i.enabled,
        COALESCE(rn.id, 0), COALESCE(rn.name, ''), COALESCE(rn.address, ''), COALESCE(rn.enabled, 0),
        COALESCE(f.name, ''), COALESCE(f.port, 0), COALESCE(f.port_span, 1), COALESCE(f.enabled, 0)
@@ -111,7 +113,7 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 	var fwdSpan int
 	err := scan(
 		&sn.ID, &sn.Kind, &sn.InboundID, &fwdID, &sn.Name, &visible, &sn.Sort, &sn.CreatedAt, &sn.UpdatedAt,
-		&sn.LandingNodeID, &sn.LandingNodeName, &sn.LandingNodeCountryCode, &sn.LandingNodeAddress, &lnEnabled,
+		&sn.LandingNodeID, &sn.LandingNodeName, &sn.LandingNodeCountryCode, &sn.LandingNodeAddress, &sn.LandingNodeReportedIPv4, &sn.LandingNodeReportedIPv6, &lnEnabled,
 		&sn.InboundTag, &sn.InboundName, &sn.InboundProtocol, &sn.InboundPort, &sn.InboundSettings, &inbEnabled,
 		&sn.RelayNodeID, &sn.RelayNodeName, &sn.RelayNodeAddress, &rnEnabled,
 		&sn.ForwardName, &sn.ForwardPort, &fwdSpan, &fwdEnabled,
@@ -516,4 +518,52 @@ func (s *Store) BatchSetSubNodesVisible(ctx context.Context, ids []int64, visibl
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// ApplyRegenerateSubNodeNamesTx 在单个事务内清空指定订阅节点的自定义名称，并批量更新指定入站的自动生成名称。
+// 仅改 sub_nodes.name 与 inbounds.name，不改动 sort、visible、套餐关系、用户端口或节点配置版本。
+func (s *Store) ApplyRegenerateSubNodeNamesTx(
+	ctx context.Context,
+	clearSubNodeIDs []int64,
+	inboundUpdates []InboundNameUpdate,
+) (clearedSubNodes int, updatedInbounds int, err error) {
+	if len(clearSubNodeIDs) == 0 && len(inboundUpdates) == 0 {
+		return 0, 0, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("store: begin regenerate sub_node names: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	for _, id := range clearSubNodeIDs {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE sub_nodes SET name = '', updated_at = ? WHERE id = ? AND name != ''`,
+			now, id,
+		)
+		if err != nil {
+			return 0, 0, fmt.Errorf("store: clear sub_node %d name: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			clearedSubNodes += int(n)
+		}
+	}
+	for _, u := range inboundUpdates {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE inbounds SET name = ?, updated_at = ? WHERE id = ? AND name != ?`,
+			u.NewName, now, u.InboundID, u.NewName,
+		)
+		if err != nil {
+			return 0, 0, fmt.Errorf("store: update inbound %d name: %w", u.InboundID, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updatedInbounds += int(n)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("store: commit regenerate sub_node names: %w", err)
+	}
+	return clearedSubNodes, updatedInbounds, nil
 }

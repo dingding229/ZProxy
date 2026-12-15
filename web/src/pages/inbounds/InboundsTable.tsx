@@ -1,6 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Pencil, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Trash2 } from 'lucide-react'
 import type { Inbound } from '@/api/types'
+import type { InboundSortDir, InboundTableSortKey } from '@/lib/inboundOrder'
 import {
   formatInboundListen,
   getInboundDisplayName,
@@ -11,39 +12,171 @@ import {
 import { formatPortRange } from '@/lib/relays'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TruncateCell } from '@/components/ui/table'
 
 export interface AggregatedInbound extends Inbound {
   nodeName: string
 }
 
+function SortableHead({
+  label,
+  sortKey,
+  activeKey,
+  activeDir,
+  onToggle,
+  className,
+}: {
+  label: string
+  sortKey: InboundTableSortKey
+  activeKey: InboundTableSortKey | ''
+  activeDir: InboundSortDir | ''
+  onToggle: (key: InboundTableSortKey) => void
+  className?: string
+}) {
+  const isActive = activeKey === sortKey && Boolean(activeDir)
+  const ariaSort = isActive ? (activeDir === 'asc' ? 'ascending' : 'descending') : 'none'
+  return (
+    <TableHead className={className} aria-sort={ariaSort}>
+      <button
+        type="button"
+        onClick={() => onToggle(sortKey)}
+        className="inline-flex cursor-pointer items-center gap-1 font-medium text-inherit hover:text-foreground focus-visible:outline-none focus-visible:underline"
+      >
+        <span>{label}</span>
+        {isActive ? (
+          activeDir === 'asc' ? (
+            <ArrowUp className="size-3 text-primary-ink" />
+          ) : (
+            <ArrowDown className="size-3 text-primary-ink" />
+          )
+        ) : (
+          <ArrowUpDown className="size-3 opacity-45" />
+        )}
+      </button>
+    </TableHead>
+  )
+}
+
 export function InboundsTable({
   items,
   hideNodeCol = false,
   userNameMap,
+  sortBy = '',
+  sortDir = '',
+  onToggleSort,
+  onSelectSort,
   onEdit,
   onDelete,
 }: {
   items: AggregatedInbound[]
   hideNodeCol?: boolean
   userNameMap: Map<number, string>
+  sortBy?: InboundTableSortKey | ''
+  sortDir?: InboundSortDir | ''
+  onToggleSort?: (key: InboundTableSortKey) => void
+  onSelectSort?: (key: InboundTableSortKey | '', dir: InboundSortDir | '') => void
   onEdit: (id: number) => void
   onDelete: (ib: AggregatedInbound) => void
 }) {
   const navigate = useNavigate()
+  const mobileSortValue = sortBy && sortDir ? `${sortBy}:${sortDir}` : ''
+  const mobileSortOptions = [
+    { value: '', label: '默认顺序' },
+    { value: 'name:asc', label: '名称（升序）' },
+    { value: 'name:desc', label: '名称（降序）' },
+    ...(!hideNodeCol
+      ? [
+          { value: 'node:asc', label: '节点（升序）' },
+          { value: 'node:desc', label: '节点（降序）' },
+        ]
+      : []),
+    { value: 'protocol:asc', label: '协议（升序）' },
+    { value: 'protocol:desc', label: '协议（降序）' },
+    { value: 'port:asc', label: '端口（升序）' },
+    { value: 'port:desc', label: '端口（降序）' },
+    { value: 'access_log:desc', label: '日志（开启优先）' },
+    { value: 'enabled:desc', label: '状态（启用优先）' },
+  ]
+  const handleMobileSort = (val: string) => {
+    if (!onSelectSort) return
+    if (!val) {
+      onSelectSort('', '')
+      return
+    }
+    const [k, d] = val.split(':')
+    onSelectSort(k as InboundTableSortKey, (d === 'desc' ? 'desc' : 'asc') as InboundSortDir)
+  }
+
   return (
     <>
       <div className="hidden md:block">
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[16%]">入站名称</TableHead>
-              {!hideNodeCol && <TableHead className="w-[10%]">所属节点</TableHead>}
-              <TableHead className="w-[14%]">协议</TableHead>
-              <TableHead className="w-[10%]">端口 / 监听</TableHead>
+              {onToggleSort ? (
+                <SortableHead
+                  label="入站名称"
+                  sortKey="name"
+                  activeKey={sortBy}
+                  activeDir={sortDir}
+                  onToggle={onToggleSort}
+                  className="w-[16%]"
+                />
+              ) : (
+                <TableHead className="w-[16%]">入站名称</TableHead>
+              )}
+              {!hideNodeCol &&
+                (onToggleSort ? (
+                  <SortableHead
+                    label="所属节点"
+                    sortKey="node"
+                    activeKey={sortBy}
+                    activeDir={sortDir}
+                    onToggle={onToggleSort}
+                    className="w-[10%]"
+                  />
+                ) : (
+                  <TableHead className="w-[10%]">所属节点</TableHead>
+                ))}
+              {onToggleSort ? (
+                <SortableHead
+                  label="协议"
+                  sortKey="protocol"
+                  activeKey={sortBy}
+                  activeDir={sortDir}
+                  onToggle={onToggleSort}
+                  className="w-[14%]"
+                />
+              ) : (
+                <TableHead className="w-[14%]">协议</TableHead>
+              )}
+              {onToggleSort ? (
+                <SortableHead
+                  label="端口 / 监听"
+                  sortKey="port"
+                  activeKey={sortBy}
+                  activeDir={sortDir}
+                  onToggle={onToggleSort}
+                  className="w-[10%]"
+                />
+              ) : (
+                <TableHead className="w-[10%]">端口 / 监听</TableHead>
+              )}
               <TableHead className="w-[9%] whitespace-nowrap">入口</TableHead>
               <TableHead className="w-[15%]">关键参数</TableHead>
-              <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
+              {onToggleSort ? (
+                <SortableHead
+                  label="日志"
+                  sortKey="access_log"
+                  activeKey={sortBy}
+                  activeDir={sortDir}
+                  onToggle={onToggleSort}
+                  className="w-[5%] whitespace-nowrap"
+                />
+              ) : (
+                <TableHead className="w-[5%] whitespace-nowrap">日志</TableHead>
+              )}
               <TableHead className="w-[14%] whitespace-nowrap text-right">操作</TableHead>
             </TableRow>
           </TableHeader>
@@ -77,7 +210,7 @@ export function InboundsTable({
                           to="/inbounds/$inboundId"
                           params={{ inboundId: String(ib.id) }}
                           className="min-w-0 truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
-                          title={`${displayName}（${ib.tag}）`}
+                          title={displayName}
                         >
                           {displayName}
                         </Link>
@@ -85,11 +218,6 @@ export function InboundsTable({
                           <Badge className="shrink-0 font-sans text-[11px]">已停用</Badge>
                         )}
                       </div>
-                      {ib.name && ib.name.trim() !== ib.tag && (
-                        <div className="tabular-mono truncate text-[11px] text-muted-foreground">
-                          {ib.tag}
-                        </div>
-                      )}
                     </TableCell>
                     {!hideNodeCol && (
                       <TableCell>
@@ -216,6 +344,18 @@ export function InboundsTable({
       </div>
 
       <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
+        {onSelectSort && items.length > 0 && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-muted-foreground">排序方式</span>
+            <Select
+              value={mobileSortValue}
+              onChange={handleMobileSort}
+              options={mobileSortOptions}
+              ariaLabel="排序方式"
+              className="w-[170px]"
+            />
+          </div>
+        )}
         {items.length === 0 ? (
           <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的入站配置</div>
         ) : null}
@@ -234,9 +374,6 @@ export function InboundsTable({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <strong className="block truncate text-[13px]">{displayName}</strong>
-                  {ib.name && ib.name.trim() !== ib.tag && (
-                    <span className="tabular-mono text-[11px] text-muted-foreground">{ib.tag}</span>
-                  )}
                 </div>
                 <div className="flex items-center gap-1">
                   <ProtocolBadge protocol={ib.protocol} />

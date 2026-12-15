@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import type { Forward, TargetHealth } from '@/api/types'
 import { fmtTime } from '@/lib/format'
+import { formatBindErrorMessage } from '@/lib/inboundOrder'
 import {
   formatForwardListen,
   formatForwardNetwork,
@@ -47,8 +48,10 @@ export function ForwardStatusBadge({ forward }: { forward: Forward }) {
     )
   }
   if (forward.status === 'error') {
+    const parsed = formatBindErrorMessage(forward.error, forward.port)
+    const displayErr = parsed.friendly || '应用配置失败'
     const badge = (
-      <Badge variant="destructive" title={forward.error || '应用配置失败'}>
+      <Badge variant="destructive" title={parsed.raw || displayErr}>
         <StatusDot variant="destructive" />
         错误
       </Badge>
@@ -56,7 +59,16 @@ export function ForwardStatusBadge({ forward }: { forward: Forward }) {
     if (!forward.error) return badge
     return (
       <Tooltip
-        content={forward.error}
+        content={
+          parsed.translated ? (
+            <div className="flex flex-col gap-1">
+              <span>{parsed.friendly}</span>
+              <span className="tabular-mono text-[10.5px] opacity-75">{parsed.raw}</span>
+            </div>
+          ) : (
+            parsed.friendly
+          )
+        }
         side="top"
         contentClassName="max-w-[280px] rounded-[8px] px-2.5 py-2 text-left text-[12px] font-normal leading-snug text-background shadow-lg"
       >
@@ -277,6 +289,7 @@ export function RelayTargetLink({
 
 function formatHopStatusValue(s: ReturnType<typeof summarizeForwardOwnLatency> | null): string {
   if (!s || s.kind === 'disabled') return '未开启'
+  if (s.kind === 'no_users') return '未分配用户，暂不探测'
   if (s.kind === 'pending') return '等待探测'
   if (s.kind === 'dns_only') return '仅 DNS 检查'
   if (s.kind === 'ok') return `${s.minMs ?? 0}ms`
@@ -362,6 +375,18 @@ export function ForwardLatencyCell({
           </span>
         )}
       </Tooltip>
+    )
+  }
+
+  // 端口段转发尚未分配任何用户，尚无实际监听/探测端口
+  if (summary.kind === 'no_users') {
+    return (
+      <span
+        className="text-[12px] text-muted-foreground"
+        title="该端口段转发所指向的落地入站尚未分配用户，分配用户后将自动开始探测"
+      >
+        未分配用户，暂不探测
+      </span>
     )
   }
 

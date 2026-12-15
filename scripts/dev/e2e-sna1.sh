@@ -100,6 +100,7 @@ EOF"
 
 # 构造启动命令：从 zproxy-agent 静态二进制同目录里的 bundled 拷贝方式：先用一次性容器触发解压拿到真 snell-server-v6，再放入 0700 目录启动正式 Agent
 remote "docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
+  -e ZPROXY_ONLINE_IP_REPORT_SEC=2 \
   --sysctl net.netfilter.nf_conntrack_acct=1 \
   --sysctl net.netfilter.nf_conntrack_timestamp=1 \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_time_wait=2 \
@@ -115,7 +116,7 @@ remote "docker run -d --name $AGENT_CTR --network $DEV_NET --cap-add NET_ADMIN \
   ' >/dev/null"
 
 remote "docker run -d --name $ECHO_CTR --network $DEV_NET --network-alias web.sna1.example \
-  node:22-bookworm node -e 'require(\"http\").createServer((req,res)=>{res.end(\"SNA1_OK_\"+\"A\".repeat(2048))}).listen(18080,\"0.0.0.0\")' >/dev/null"
+  node:22-bookworm node -e 'require(\"http\").createServer((req,res)=>{if(req.url===\"/slow\"){setTimeout(()=>res.end(\"SNA1_SLOW_OK\"),3500)}else{res.end(\"SNA1_OK_\"+\"A\".repeat(2048))}}).listen(18080,\"0.0.0.0\")' >/dev/null"
 
 wait_online "$NODE_ID" || fail "sna1 agent did not come online"
 
@@ -174,27 +175,33 @@ for i in $(seq 1 15); do
 done
 [ "$SNELL_OK" = "1" ] || fail "Snell v6 traffic failed under 0700 binary dir + 0700 data_dir"
 
+MH_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $MH_CTR")"
+[ -n "$MH_IP" ] || fail "failed to get mihomo IP"
+# Keep a Snell connection open >2s so periodic sampling records the sole client IP before flow completion
+SLOW_OUT="$(remote "docker run --rm --network $DEV_NET node:22-bookworm curl -fsS --max-time 12 --proxy socks5h://$MH_CTR:10806 http://web.sna1.example:18080/slow 2>/dev/null" || true)"
+[ "$SLOW_OUT" = "SNA1_SLOW_OK" ] || fail "Snell v6 /slow request failed: $SLOW_OUT"
+
 echo "[4/5] Verifying original 0700 permissions were NOT modified..."
 PERMS="$(remote "docker exec $AGENT_CTR stat -c '%a' /opt/snell-restricted /opt/snell-restricted/snell-v6 /var/lib/zproxy-agent | tr '\n' ' ' | sed 's/ $//'")"
 [ "$PERMS" = "700 700 700" ] || fail "expected original paths to remain 700 700 700, got: $PERMS"
 
-echo "[5/5] Verifying Snell audit access log entry appears in /api/users/$USER_ID/access..."
+echo "[5/5] Verifying Snell audit access log entry (with non-empty source=$MH_IP) appears in /api/users/$USER_ID/access..."
 FOUND=0
 for i in $(seq 1 15); do
   ACCESS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/access?group_by=none&limit=50'")"
-  if printf '%s' "$ACCESS_JSON" | python3 -c '
+  if printf '%s' "$ACCESS_JSON" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
-for e in (d.get("entries") or []):
-    if e.get("inbound") == "snell-sna1" and "web.sna1.example" in (e.get("destination") or ""):
+for e in (d.get('entries') or []):
+    if e.get('inbound') == 'snell-sna1' and 'web.sna1.example' in (e.get('destination') or '') and e.get('source') == '$MH_IP':
         sys.exit(0)
 sys.exit(1)
-'; then
+"; then
     FOUND=1
     break
   fi
   sleep 1
 done
-[ "$FOUND" = "1" ] || fail "Snell access log entry not found in /api/users/$USER_ID/access: $ACCESS_JSON"
+[ "$FOUND" = "1" ] || fail "Snell access log entry with source=$MH_IP not found in /api/users/$USER_ID/access: $ACCESS_JSON"
 
 echo "PASS: SNA1 e2e passed (0700 snell_server_v6_path + 0700 data_dir -> Snell works & audit log recorded without chmodding user paths)"

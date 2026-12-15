@@ -30,7 +30,7 @@ remote "rm -rf $DEVDATA/master $DEVDATA/cookies.txt $DEVDATA/ipgeo && mkdir -p $
 
 # 在测试服务器上复用已缓存的 ipgeo 数据（若已有则跳过重复下载，否则运行 scripts/fetch-ipgeo.sh）
 remote "
-if [ -f .devdata/ipgeo-cache/ip2region_v4.xdb.gz ] && [ -f .devdata/ipgeo-cache/dbip-asn-ipv6.csv.gz ]; then
+if [ -f .devdata/ipgeo-cache/ip2region_v4.xdb.gz ] && [ -f .devdata/ipgeo-cache/dbip-country-ipv4.csv.gz ] && [ -f .devdata/ipgeo-cache/dbip-country-ipv6.csv.gz ] && [ -f .devdata/ipgeo-cache/dbip-asn-ipv6.csv.gz ]; then
   cp .devdata/ipgeo-cache/*.gz $DEVDATA/ipgeo/
 else
   sh scripts/fetch-ipgeo.sh $DEVDATA/ipgeo
@@ -57,6 +57,7 @@ import json, sys
 d = json.load(sys.stdin)
 assert d.get("available") is True, f"not available: {d}"
 licenses = {s["key"]: s["license"] for s in d.get("sources", [])}
+assert licenses.get("dbip_country") == "CC BY 4.0", f"bad dbip_country license: {licenses}"
 assert licenses.get("ip2region") == "Apache-2.0", f"bad ip2region license: {licenses}"
 assert licenses.get("dbip_asn") == "CC BY 4.0", f"bad dbip license: {licenses}"
 ' || fail "GET /api/ipgeo/info check failed"

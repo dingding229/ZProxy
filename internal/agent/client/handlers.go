@@ -498,6 +498,36 @@ func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env
 			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
 				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
 			}
+		case wire.ProbeKindRelayListen:
+			var lreq wire.RelayListenReq
+			if req.RelayListen != nil {
+				lreq = *req.RelayListen
+			}
+			resp := c.relayListener.Start(sessCtx, lreq)
+			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+			}
+		case wire.ProbeKindRelayDial:
+			var dreq wire.RelayDialReq
+			if req.RelayDial != nil {
+				dreq = *req.RelayDial
+			}
+			resp := probe.RunRelayDial(sessCtx, dreq)
+			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+			}
+		case wire.ProbeKindPortCheck:
+			var zTCP, zUDP map[int]bool
+			if c.mgr != nil {
+				zTCP, zUDP = c.mgr.ZProxyListeningPorts()
+			}
+			resp := probe.RunPortCheck(sessCtx, req, probe.PortCheckDeps{
+				ZProxyTCP: zTCP,
+				ZProxyUDP: zUDP,
+			})
+			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+			}
 		default:
 			if err := writeMsg(sessCtx, wire.TypeError, reqID, wire.Error{
 				Code:    "unsupported_probe_kind",

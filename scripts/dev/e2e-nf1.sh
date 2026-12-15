@@ -77,7 +77,7 @@ remote "curl -fsS -c $DEVDATA/cookies.txt -H 'Content-Type: application/json' \
   -d '{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}' $BASE_URL/api/auth/login >/dev/null"
 
 LAND_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"name\":\"V.PS JP\",\"address\":\"$DEV_AGENT\"}' $BASE_URL/api/nodes")"
+  -d '{\"name\":\"Demo JP\",\"address\":\"$DEV_AGENT\"}' $BASE_URL/api/nodes")"
 LAND_ID="$(printf '%s' "$LAND_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 LAND_TOKEN="$(printf '%s' "$LAND_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 
@@ -117,7 +117,7 @@ SNELL_ID="$(printf '%s' "$SNELL_JSON" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 name = d.get("name", "")
-assert name.endswith("V.PS JP | Snell"), f"unexpected auto name: {name!r}"
+assert name.endswith("Demo JP | Snell"), f"unexpected auto name: {name!r}"
 print(d["id"])
 ')" || fail "snell auto name check failed: $SNELL_JSON"
 echo "  auto-generated Snell inbound name verified (id=$SNELL_ID)"
@@ -126,7 +126,7 @@ bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-nf1-plan" "$USER
 
 # 验证默认订阅命名模板（{flag} {landing} | {protocol}）
 CLASH_DEF="$(remote "curl -fsS '$BASE_URL/sub/$USER_TOKEN?target=clash'")"
-printf '%s' "$CLASH_DEF" | grep -Fq "V.PS JP | Snell" || fail "clash sub missing default direct node name: $CLASH_DEF"
+printf '%s' "$CLASH_DEF" | grep -Fq "Demo JP | Snell" || fail "clash sub missing default direct node name: $CLASH_DEF"
 
 # 手动改名并通过 {name} 模板检查 Clash + sing-box 订阅
 CUSTOM_NAME="🇯🇵 东京高速 | Snell"

@@ -16,16 +16,31 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CopyButton } from '@/components/ui/copy-button'
+import { SegmentedControl } from '@/components/ui/tabs'
 import { maskSecret } from '@/lib/format'
+
+export type InstallOsMode = 'linux' | 'openwrt'
 
 export interface NodeInstallCardProps {
   token?: string
   installCommand?: string
   installCommandInsecure?: string
   uninstallCommand?: string
+  installCommandOpenWrt?: string
+  installCommandOpenWrtInsecure?: string
+  uninstallCommandOpenWrt?: string
+  nodeOs?: string
   masterUrlConfigured?: boolean
   nodeOnline?: boolean
   embedded?: boolean
+}
+
+function isOpenWrtOS(os?: string): boolean {
+  return Boolean(os && /openwrt/i.test(os))
+}
+
+function shellSingleQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`
 }
 
 function buildFallbackBaseOrigin(): string {
@@ -35,7 +50,12 @@ function buildFallbackBaseOrigin(): string {
   return `${base.origin}${bp}`
 }
 
-function deriveInsecureCommand(cmd: string): string {
+function extractScriptUrl(cmd?: string): string {
+  const m = cmd?.match(/https?:\/\/[^\s'"]+\/dl\/install-agent\.sh/)
+  return m ? m[0] : `${buildFallbackBaseOrigin()}/dl/install-agent.sh`
+}
+
+function deriveLinuxInsecureCommand(cmd: string): string {
   let out = cmd.replace(/\bcurl\s+-fsSL\b/, 'curl -fsSLk')
   if (!out.includes('--insecure')) {
     out = `${out} --insecure`
@@ -43,10 +63,30 @@ function deriveInsecureCommand(cmd: string): string {
   return out
 }
 
-function deriveUninstallCommand(cmd: string): string {
-  const m = cmd.match(/https?:\/\/[^\s'"]+\/dl\/install-agent\.sh/)
-  const scriptUrl = m ? m[0] : `${buildFallbackBaseOrigin()}/dl/install-agent.sh`
-  return `curl -fsSL ${scriptUrl} | sh -s -- uninstall --purge`
+function deriveLinuxUninstallCommand(cmd: string): string {
+  const scriptUrl = extractScriptUrl(cmd)
+  return `curl -fsSL ${shellSingleQuote(scriptUrl)} | sh -s -- uninstall --purge`
+}
+
+function deriveOpenWrtInstallCommand(linuxBaseCmd: string, token?: string): string {
+  const scriptUrl = extractScriptUrl(linuxBaseCmd)
+  const tok = token || '<NODE_TOKEN>'
+  return `wget -O - ${shellSingleQuote(scriptUrl)} | sh -s -- --token ${shellSingleQuote(tok)}`
+}
+
+function deriveOpenWrtInsecureCommand(cmd: string): string {
+  let out = cmd.includes('--no-check-certificate')
+    ? cmd
+    : cmd.replace(/\bwget\s+(?:-q\s+)?-O\s+-/, 'wget -O - --no-check-certificate')
+  if (!out.includes('--insecure')) {
+    out = `${out} --insecure`
+  }
+  return out
+}
+
+function deriveOpenWrtUninstallCommand(cmd: string): string {
+  const scriptUrl = extractScriptUrl(cmd)
+  return `wget -O - ${shellSingleQuote(scriptUrl)} | sh -s -- uninstall --purge`
 }
 
 export function NodeInstallCommandContent({
@@ -54,29 +94,56 @@ export function NodeInstallCommandContent({
   installCommand,
   installCommandInsecure,
   uninstallCommand,
+  installCommandOpenWrt,
+  installCommandOpenWrtInsecure,
+  uninstallCommandOpenWrt,
+  nodeOs,
   masterUrlConfigured,
   nodeOnline,
 }: NodeInstallCardProps) {
+  const [manualOsMode, setManualOsMode] = useState<InstallOsMode | null>(null)
   const [insecure, setInsecure] = useState(false)
   const [revealToken, setRevealToken] = useState(false)
 
+  const osMode: InstallOsMode = manualOsMode ?? (isOpenWrtOS(nodeOs) ? 'openwrt' : 'linux')
   const hasRealToken = Boolean(token)
-  const baseCmd = useMemo(() => {
+
+  const linuxBaseCmd = useMemo(() => {
     if (installCommand && installCommand.trim()) return installCommand.trim()
     const tok = token || '<NODE_TOKEN>'
-    return `curl -fsSL ${buildFallbackBaseOrigin()}/dl/install-agent.sh | sh -s -- --token ${tok}`
+    const scriptUrl = `${buildFallbackBaseOrigin()}/dl/install-agent.sh`
+    return `curl -fsSL ${shellSingleQuote(scriptUrl)} | sh -s -- --token ${shellSingleQuote(tok)}`
   }, [installCommand, token])
 
-  const effectiveInstallCmd = useMemo(() => {
-    return insecure
-      ? (installCommandInsecure?.trim() || deriveInsecureCommand(baseCmd))
-      : baseCmd
-  }, [baseCmd, installCommandInsecure, insecure])
+  const openWrtBaseCmd = useMemo(() => {
+    if (installCommandOpenWrt && installCommandOpenWrt.trim()) return installCommandOpenWrt.trim()
+    return deriveOpenWrtInstallCommand(linuxBaseCmd, token)
+  }, [installCommandOpenWrt, linuxBaseCmd, token])
 
-  const effectiveUninstallCmd = useMemo(
-    () => uninstallCommand?.trim() || deriveUninstallCommand(baseCmd),
-    [uninstallCommand, baseCmd],
-  )
+  const effectiveInstallCmd = useMemo(() => {
+    if (osMode === 'openwrt') {
+      return insecure
+        ? (installCommandOpenWrtInsecure?.trim() || deriveOpenWrtInsecureCommand(openWrtBaseCmd))
+        : openWrtBaseCmd
+    }
+    return insecure
+      ? (installCommandInsecure?.trim() || deriveLinuxInsecureCommand(linuxBaseCmd))
+      : linuxBaseCmd
+  }, [
+    osMode,
+    insecure,
+    linuxBaseCmd,
+    installCommandInsecure,
+    openWrtBaseCmd,
+    installCommandOpenWrtInsecure,
+  ])
+
+  const effectiveUninstallCmd = useMemo(() => {
+    if (osMode === 'openwrt') {
+      return uninstallCommandOpenWrt?.trim() || deriveOpenWrtUninstallCommand(openWrtBaseCmd)
+    }
+    return uninstallCommand?.trim() || deriveLinuxUninstallCommand(linuxBaseCmd)
+  }, [osMode, uninstallCommand, uninstallCommandOpenWrt, linuxBaseCmd, openWrtBaseCmd])
 
   const isPlaceholder = !hasRealToken || effectiveInstallCmd.includes('<NODE_TOKEN>')
   const displayedInstallCmd =
@@ -169,9 +236,15 @@ export function NodeInstallCommandContent({
 
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[12px] font-semibold text-foreground-secondary">
-            一键安装命令{isPlaceholder ? '（占位符模板）' : ''}
-          </span>
+          <SegmentedControl<InstallOsMode>
+            value={osMode}
+            onChange={setManualOsMode}
+            className="max-w-full flex-wrap"
+            items={[
+              { value: 'linux', label: 'Linux（systemd / Alpine）' },
+              { value: 'openwrt', label: 'OpenWrt' },
+            ]}
+          />
           <div className="flex flex-wrap items-center gap-3 text-[12px] text-muted-foreground">
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <Checkbox checked={insecure} onChange={setInsecure} ariaLabel="自签证书 (--insecure)" />
@@ -180,7 +253,14 @@ export function NodeInstallCommandContent({
           </div>
         </div>
 
-        <div className="tabular-mono flex items-start justify-between gap-2.5 rounded-[8px] border border-border bg-terminal-bg px-3.5 py-3 text-[12px] leading-relaxed text-terminal-fg break-all">
+        <span className="text-[12px] font-semibold text-foreground-secondary">
+          一键安装命令{isPlaceholder ? '（占位符模板）' : ''}
+        </span>
+
+        <div
+          data-install-command-box=""
+          className="tabular-mono flex items-start justify-between gap-2.5 rounded-[8px] border border-border bg-terminal-bg px-3.5 py-3 text-[12px] leading-relaxed text-terminal-fg break-all"
+        >
           <span>{displayedInstallCmd}</span>
           <CopyButton
             value={effectiveInstallCmd}
@@ -188,11 +268,19 @@ export function NodeInstallCommandContent({
             className="shrink-0 border-white/15 bg-white/10 text-white hover:bg-white/20"
           />
         </div>
+        {osMode === 'openwrt' && (
+          <p className="m-0 text-[11.5px] text-muted-foreground">
+            需 OpenWrt 22.03 及以上，x86_64 或 arm64；缺少的依赖会自动安装
+          </p>
+        )}
       </div>
 
       <div className="flex flex-col gap-1.5">
         <span className="text-[12px] font-semibold text-foreground-secondary">卸载命令（uninstall）</span>
-        <div className="tabular-mono flex items-center justify-between gap-2.5 rounded-[8px] border border-border bg-muted px-3 py-2 text-[12px] break-all">
+        <div
+          data-uninstall-command-box=""
+          className="tabular-mono flex items-center justify-between gap-2.5 rounded-[8px] border border-border bg-muted px-3 py-2 text-[12px] break-all"
+        >
           <span>{effectiveUninstallCmd}</span>
           <CopyButton value={effectiveUninstallCmd} label="卸载命令" className="shrink-0" />
         </div>
@@ -209,7 +297,7 @@ export function NodeInstallCard(props: NodeInstallCardProps) {
         <div>
           <CardTitle>Agent 安装与卸载命令</CardTitle>
           <CardDescription>
-            支持 systemd（Debian / Ubuntu / Rocky）与 OpenRC（Alpine），自动识别 amd64 / arm64
+            支持 systemd（Debian / Ubuntu / Rocky）、OpenRC（Alpine）与 OpenWrt（procd），自动识别 amd64 / arm64
           </CardDescription>
         </div>
         <Button

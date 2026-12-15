@@ -2,8 +2,10 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -23,7 +25,10 @@ const (
 	knownClientIPWriteStep       = 3600 // 同一 (ip, user) 距上次落库超过 1 小时才更新
 	maxKnownClientIPCacheCap     = 50000
 	onlineIPPolicyResendInterval = 45 * time.Second // 空闲/旧版 Agent 未确认同版本策略时的重发退避间隔
+	defaultRelaySourceCacheTTL   = 15 * time.Second // 转发来源 IP 映射短时缓存（<=30s，避免每次上报全量查库）
 )
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 type knownClientIPKey struct {
 	ip     string
@@ -54,9 +59,15 @@ type onlineIPManager struct {
 	lastKnownWrite map[knownClientIPKey]int64            // (ip, userID) -> 上次落库时间（限流 1 小时）
 	policyRev      int64                                 // M09：单调递增策略版本号
 	lastPolicy     wire.OnlineIPPolicy
+	lastRelayIPs   map[int64][]string  // targetNodeID -> sorted relay source IPs（按节点定制 reject 白名单）
 	nodeAckedRev   map[int64]int64     // nodeID -> 节点通过 online_ip.report 确认的策略版本
 	nodeSentRev    map[int64]int64     // nodeID -> 主控已成功送达的策略版本
 	nodeSentAt     map[int64]time.Time // nodeID -> 上次送达该策略版本的时间（用于退避重发）
+
+	relayCacheMu  sync.Mutex
+	relayCacheTTL time.Duration
+	relayCacheAt  time.Time
+	relayCache    map[int64]map[string]struct{}
 }
 
 func newOnlineIPManager() *onlineIPManager {
@@ -64,9 +75,11 @@ func newOnlineIPManager() *onlineIPManager {
 		byUser:         make(map[int64]map[string]*trackedOnlineIP),
 		kicked:         make(map[int64]map[string]int64),
 		lastKnownWrite: make(map[knownClientIPKey]int64),
+		lastRelayIPs:   make(map[int64][]string),
 		nodeAckedRev:   make(map[int64]int64),
 		nodeSentRev:    make(map[int64]int64),
 		nodeSentAt:     make(map[int64]time.Time),
+		relayCacheTTL:  defaultRelaySourceCacheTTL,
 	}
 }
 
@@ -78,10 +91,16 @@ func (m *onlineIPManager) Reset() {
 	clear(m.lastKnownWrite)
 	m.policyRev++
 	m.lastPolicy = wire.OnlineIPPolicy{Revision: m.policyRev}
+	m.lastRelayIPs = make(map[int64][]string)
 	clear(m.nodeAckedRev)
 	clear(m.nodeSentRev)
 	clear(m.nodeSentAt)
 	m.mu.Unlock()
+
+	m.relayCacheMu.Lock()
+	m.relayCacheAt = time.Time{}
+	m.relayCache = nil
+	m.relayCacheMu.Unlock()
 }
 
 // HasOnlineSourceIP 检查某个来源 IP 当前是否在任意节点的活跃在线 IP 列表中（合并 online_ip.report 与心跳在线用户）。
@@ -239,6 +258,278 @@ func onlineIPPoliciesEqual(a, b wire.OnlineIPPolicy) bool {
 	return true
 }
 
+func isPrivateOrLinkLocalAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsLoopback() || a.IsUnspecified() || cgnatPrefix.Contains(a)
+}
+
+func parseIPHost(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return a.Unmap(), true
+}
+
+func forwardUsesPrivateTarget(f store.Forward, targetNode *store.Node) bool {
+	if a, ok := parseIPHost(f.RelayTargetHost); ok && isPrivateOrLinkLocalAddr(a) {
+		return true
+	}
+	if a, ok := parseIPHost(f.SendThrough); ok && isPrivateOrLinkLocalAddr(a) {
+		return true
+	}
+	for _, t := range f.Targets {
+		if a, ok := parseIPHost(t.Addr); ok && isPrivateOrLinkLocalAddr(a) {
+			return true
+		}
+	}
+	if strings.TrimSpace(f.RelayTargetHost) == "" && len(f.Targets) == 0 && targetNode != nil {
+		host := strings.TrimSpace(targetNode.RelayAddress)
+		if host == "" {
+			host = strings.TrimSpace(targetNode.Address)
+		}
+		if a, ok := parseIPHost(host); ok && isPrivateOrLinkLocalAddr(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// InvalidateRelaySourceIPCache 清除转发来源 IP 映射缓存（供单测或转发/节点变更后主动刷新）。
+func (h *Hub) InvalidateRelaySourceIPCache() {
+	if h == nil || h.onlineIP == nil {
+		return
+	}
+	h.onlineIP.relayCacheMu.Lock()
+	h.onlineIP.relayCacheAt = time.Time{}
+	h.onlineIP.relayCache = nil
+	h.onlineIP.relayCacheMu.Unlock()
+}
+
+// relaySourceIPsByTarget 返回 targetNodeID -> {ip} 映射：
+// 仅包含存在「启用中的直连落地转发（多跳仅取最后一跳）」指向 targetNodeID 的转发节点 IP。
+// 本机地址（LocalAddrs）里的私网/CGNAT/链路本地地址不加入，除非该转发目标本身走私网地址连向 targetNodeID。
+func (h *Hub) relaySourceIPsByTarget(ctx context.Context) map[int64]map[string]struct{} {
+	if h == nil || h.onlineIP == nil {
+		return nil
+	}
+	now := h.now()
+	h.onlineIP.relayCacheMu.Lock()
+	ttl := h.onlineIP.relayCacheTTL
+	if ttl > 0 && !h.onlineIP.relayCacheAt.IsZero() && now.Sub(h.onlineIP.relayCacheAt) < ttl && h.onlineIP.relayCache != nil {
+		cached := h.onlineIP.relayCache
+		h.onlineIP.relayCacheMu.Unlock()
+		return cached
+	}
+	h.onlineIP.relayCacheMu.Unlock()
+
+	built := h.computeRelaySourceIPsByTarget(ctx)
+	h.onlineIP.relayCacheMu.Lock()
+	h.onlineIP.relayCache = built
+	h.onlineIP.relayCacheAt = now
+	h.onlineIP.relayCacheMu.Unlock()
+	return built
+}
+
+func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[string]struct{} {
+	out := make(map[int64]map[string]struct{})
+	if h.store == nil {
+		return out
+	}
+	forwards, err := h.store.ListForwardsByFilter(ctx, 0)
+	if err != nil || len(forwards) == 0 {
+		return out
+	}
+	nodes, err := h.store.ListNodes(ctx)
+	if err != nil {
+		return out
+	}
+	nodeByID := make(map[int64]*store.Node, len(nodes))
+	for i := range nodes {
+		nodeByID[nodes[i].ID] = &nodes[i]
+	}
+
+	// 快照在线会话信息（先拿列表再逐个读锁，避免与 h.mu 锁顺序反转）
+	type sessSnapshot struct {
+		remoteIP  string
+		v4        string
+		v6        string
+		localJSON string
+	}
+	sessMap := make(map[int64]sessSnapshot)
+	h.mu.RLock()
+	type sessPair struct {
+		id   int64
+		sess *session
+	}
+	pairs := make([]sessPair, 0, len(h.sessions))
+	for id, sess := range h.sessions {
+		pairs = append(pairs, sessPair{id: id, sess: sess})
+	}
+	h.mu.RUnlock()
+	for _, p := range pairs {
+		p.sess.mu.Lock()
+		sessMap[p.id] = sessSnapshot{
+			remoteIP:  p.sess.remoteIP,
+			v4:        p.sess.lastReportedV4,
+			v6:        p.sess.lastReportedV6,
+			localJSON: p.sess.lastLocalAddrsJSON,
+		}
+		p.sess.mu.Unlock()
+	}
+
+	addAddr := func(dst map[string]struct{}, raw string, allowPrivate bool) {
+		a, ok := parseIPHost(raw)
+		if !ok || a.IsLoopback() || a.IsUnspecified() {
+			return
+		}
+		if !allowPrivate && isPrivateOrLinkLocalAddr(a) {
+			return
+		}
+		dst[a.String()] = struct{}{}
+	}
+	addLocalAddrs := func(dst map[string]struct{}, rawJSON string, allowPrivate bool) {
+		if rawJSON == "" || rawJSON == "[]" {
+			return
+		}
+		var list []wire.LocalAddr
+		if json.Unmarshal([]byte(rawJSON), &list) == nil {
+			for _, la := range list {
+				addAddr(dst, la.IP, allowPrivate)
+			}
+		}
+	}
+
+	for _, f := range forwards {
+		// 只取启用中的直连落地转发：多跳链中只有最后一跳的 RelayInboundID 非空且指向落地节点。
+		if !f.Enabled || f.RelayInboundID == nil || *f.RelayInboundID <= 0 {
+			continue
+		}
+		targetNodeID := f.RelayLandingNodeID
+		if targetNodeID <= 0 || f.NodeID <= 0 || f.NodeID == targetNodeID {
+			continue
+		}
+		relayNode := nodeByID[f.NodeID]
+		if relayNode == nil {
+			continue
+		}
+		targetNode := nodeByID[targetNodeID]
+		allowPrivateLocal := forwardUsesPrivateTarget(f, targetNode)
+
+		dst := out[targetNodeID]
+		if dst == nil {
+			dst = make(map[string]struct{})
+			out[targetNodeID] = dst
+		}
+
+		// 显式指定的出口源 IP 与转发节点常规出口/上报 IP
+		addAddr(dst, f.SendThrough, true)
+		addAddr(dst, relayNode.ReportedIPv4, true)
+		addAddr(dst, relayNode.ReportedIPv6, true)
+		addAddr(dst, relayNode.Address, true)
+		addAddr(dst, relayNode.RelayAddress, true)
+		for _, ip := range store.ParseEgressIPs(relayNode.EgressIPs) {
+			addAddr(dst, ip, true)
+		}
+		addLocalAddrs(dst, relayNode.LocalAddrsJSON, allowPrivateLocal)
+
+		if ss, ok := sessMap[f.NodeID]; ok {
+			addAddr(dst, ss.remoteIP, true)
+			addAddr(dst, ss.v4, true)
+			addAddr(dst, ss.v6, true)
+			addLocalAddrs(dst, ss.localJSON, allowPrivateLocal)
+		}
+	}
+	return out
+}
+
+func isRelayIPForNode(relayByTarget map[int64]map[string]struct{}, nodeID int64, ip string) bool {
+	if len(relayByTarget) == 0 {
+		return false
+	}
+	if set := relayByTarget[nodeID]; len(set) > 0 {
+		_, ok := set[ip]
+		return ok
+	}
+	return false
+}
+
+func sortedRelayIPsByTarget(relayByTarget map[int64]map[string]struct{}) map[int64][]string {
+	if len(relayByTarget) == 0 {
+		return nil
+	}
+	out := make(map[int64][]string, len(relayByTarget))
+	for nid, set := range relayByTarget {
+		if len(set) == 0 {
+			continue
+		}
+		ips := make([]string, 0, len(set))
+		for ip := range set {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		out[nid] = ips
+	}
+	return out
+}
+
+func relayIPMapsEqual(a, b map[int64][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if va[i] != vb[i] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func policyForNode(base wire.OnlineIPPolicy, relayIPs []string) wire.OnlineIPPolicy {
+	if len(relayIPs) == 0 || len(base.Users) == 0 {
+		return base
+	}
+	out := wire.OnlineIPPolicy{
+		Revision: base.Revision,
+		Users:    make([]wire.OnlineIPUserPolicy, len(base.Users)),
+	}
+	for i, u := range base.Users {
+		if u.Action == wire.OnlineIPActionReject && u.MaxOnlineIPs > 0 && len(u.AllowedIPs) >= u.MaxOnlineIPs {
+			allowedSet := make(map[string]struct{}, len(u.AllowedIPs)+len(relayIPs))
+			merged := make([]string, 0, len(u.AllowedIPs)+len(relayIPs))
+			for _, ip := range u.AllowedIPs {
+				allowedSet[ip] = struct{}{}
+				merged = append(merged, ip)
+			}
+			for _, nip := range relayIPs {
+				if _, dup := allowedSet[nip]; !dup {
+					allowedSet[nip] = struct{}{}
+					merged = append(merged, nip)
+				}
+			}
+			sort.Strings(merged)
+			u.AllowedIPs = merged
+		}
+		out.Users[i] = u
+	}
+	return out
+}
+
 func normalizeOnlineIP(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -298,6 +589,7 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 	now := h.now()
 	nowUnix := now.Unix()
 	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
+	relayByTarget := h.relaySourceIPsByTarget(ctx)
 
 	var knownBatch []store.KnownClientIPRecord
 
@@ -322,6 +614,10 @@ func (h *Hub) RecordOnlineIPReport(ctx context.Context, nodeID int64, rep wire.O
 		for _, rawIP := range ips {
 			ip := normalizeOnlineIP(rawIP)
 			if ip == "" {
+				continue
+			}
+			// 经直接指向本上报节点的 ZProxy 启用转发进入的连接，来源 IP 为转发节点而非用户设备，不计入在线设备数。
+			if isRelayIPForNode(relayByTarget, nodeID, ip) {
 				continue
 			}
 			st := ipMap[ip]
@@ -393,6 +689,8 @@ func (h *Hub) reconcileOnlineIPPolicies(ctx context.Context, nowUnix, windowSec 
 		h.log.Warn("load effective online ip limits failed", "err", err)
 		return
 	}
+	relayByTarget := h.relaySourceIPsByTarget(ctx)
+	curRelaySorted := sortedRelayIPsByTarget(relayByTarget)
 
 	var pendingAlerts []alerts.Event
 	var policy wire.OnlineIPPolicy
@@ -430,6 +728,17 @@ func (h *Hub) reconcileOnlineIPPolicies(ctx context.Context, nowUnix, windowSec 
 		}
 		var active []ipOrder
 		for ip, st := range h.onlineIP.byUser[uid] {
+			// 按上报节点分别判断：仅当该 IP 在至少一个上报节点上不是转发节点 IP 时，才计为用户设备。
+			hasUserNode := false
+			for nid := range st.nodes {
+				if !isRelayIPForNode(relayByTarget, nid, ip) {
+					hasUserNode = true
+					break
+				}
+			}
+			if !hasUserNode {
+				continue
+			}
 			if km != nil && km[ip] > nowUnix {
 				continue
 			}
@@ -501,11 +810,12 @@ func (h *Hub) reconcileOnlineIPPolicies(ctx context.Context, nowUnix, windowSec 
 			})
 		}
 	}
-	policyChanged := !onlineIPPoliciesEqual(h.onlineIP.lastPolicy, policy)
+	policyChanged := !onlineIPPoliciesEqual(h.onlineIP.lastPolicy, policy) || !relayIPMapsEqual(h.onlineIP.lastRelayIPs, curRelaySorted)
 	if policyChanged {
 		h.onlineIP.policyRev++
 		policy.Revision = h.onlineIP.policyRev
 		h.onlineIP.lastPolicy = policy
+		h.onlineIP.lastRelayIPs = curRelaySorted
 	}
 	h.onlineIP.mu.Unlock()
 
@@ -526,6 +836,7 @@ func (h *Hub) broadcastLatestOnlineIPPolicy(forceAll bool) {
 
 	h.onlineIP.mu.Lock()
 	pol := h.onlineIP.lastPolicy
+	relayByNode := h.onlineIP.lastRelayIPs
 	h.onlineIP.mu.Unlock()
 	if pol.Revision == 0 && !forceAll {
 		return
@@ -546,7 +857,8 @@ func (h *Hub) broadcastLatestOnlineIPPolicy(forceAll bool) {
 		if !needSend {
 			continue
 		}
-		if err := h.Send(nid, wire.TypeOnlineIPPolicy, pol); err == nil {
+		nodePol := policyForNode(pol, relayByNode[nid])
+		if err := h.Send(nid, wire.TypeOnlineIPPolicy, nodePol); err == nil {
 			h.onlineIP.mu.Lock()
 			if pol.Revision >= h.onlineIP.nodeSentRev[nid] {
 				h.onlineIP.nodeSentRev[nid] = pol.Revision
@@ -572,10 +884,12 @@ func (h *Hub) PushOnlineIPPolicyToNode(nodeID int64) {
 	delete(h.onlineIP.nodeSentRev, nodeID)
 	delete(h.onlineIP.nodeSentAt, nodeID)
 	pol := h.onlineIP.lastPolicy
+	relayIPs := h.onlineIP.lastRelayIPs[nodeID]
 	h.onlineIP.mu.Unlock()
 	if len(pol.Users) > 0 || pol.Revision > 0 {
 		now := h.now()
-		if err := h.Send(nodeID, wire.TypeOnlineIPPolicy, pol); err == nil {
+		nodePol := policyForNode(pol, relayIPs)
+		if err := h.Send(nodeID, wire.TypeOnlineIPPolicy, nodePol); err == nil {
 			h.onlineIP.mu.Lock()
 			if pol.Revision >= h.onlineIP.nodeSentRev[nodeID] {
 				h.onlineIP.nodeSentRev[nodeID] = pol.Revision
@@ -634,6 +948,7 @@ func (h *Hub) ListUserOnlineIPs(ctx context.Context, userID int64) []UserOnlineI
 	}
 	nowUnix := h.now().Unix()
 	windowSec := int64(h.store.LoadOnlineIPWindowSec(ctx))
+	relayByTarget := h.relaySourceIPsByTarget(ctx)
 
 	h.onlineIP.mu.Lock()
 	h.onlineIP.pruneLocked(nowUnix, windowSec)
@@ -643,11 +958,16 @@ func (h *Hub) ListUserOnlineIPs(ctx context.Context, userID int64) []UserOnlineI
 	seen := make(map[string]bool)
 	out := make([]UserOnlineIPEntry, 0, len(ipMap)+len(km))
 	for ip, st := range ipMap {
-		seen[ip] = true
 		nids := make([]int64, 0, len(st.nodes))
 		for nid := range st.nodes {
-			nids = append(nids, nid)
+			if !isRelayIPForNode(relayByTarget, nid, ip) {
+				nids = append(nids, nid)
+			}
 		}
+		if len(nids) == 0 {
+			continue
+		}
+		seen[ip] = true
 		sort.Slice(nids, func(i, j int) bool { return nids[i] < nids[j] })
 		var ku int64
 		if km != nil && km[ip] > nowUnix {

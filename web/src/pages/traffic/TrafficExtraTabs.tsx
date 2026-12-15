@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip } from '@/components/ui/tooltip'
 import { BarChart } from '@/components/charts/BarChart'
+import { CategoryBarChart, type CategoryBarItem } from '@/components/charts/CategoryBarChart'
 import { StackedSeriesChart, type StackedSeriesItem } from '@/components/charts/StackedSeriesChart'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
 import { fmtDateYMD } from '@/components/common/dateRange'
@@ -210,7 +211,7 @@ export function TrafficPeaksTab({
               ) : (
                 (peaksQ.data?.user_inbounds ?? []).map((p) => {
                   const inbLabel = inboundNameMap.get(p.inbound_id) || p.inbound_tag
-                  const fullTitle = `${inbLabel} (${p.node_name}) · ${p.inbound_tag}`
+                  const fullTitle = `${inbLabel} (${p.node_name})`
                   return (
                     <TableRow key={`${p.user_id}-${p.inbound_id}`}>
                       <TableCell className="w-[1%] whitespace-nowrap font-semibold" title={p.user_name}>
@@ -294,6 +295,17 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
     () => buildDailyBar(forwardsQ.data?.daily ?? []),
     [forwardsQ.data?.daily],
   )
+  const forwardCategoryItems = useMemo<CategoryBarItem[]>(
+    () =>
+      (forwardsQ.data?.forwards ?? []).map((f) => ({
+        key: String(f.forward_id),
+        label: f.name,
+        sublabel: f.node_name || undefined,
+        up: f.up,
+        down: f.down,
+      })),
+    [forwardsQ.data?.forwards],
+  )
 
   if (forwardsQ.isLoading && !forwardsQ.data) {
     return <Skeleton className="h-72 w-full" />
@@ -310,14 +322,28 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>每日转发流量趋势</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <BarChart data={forwardsBar.data} unit={forwardsBar.unit} emptyText="所选区间暂无转发流量" />
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>每日转发流量趋势</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <BarChart data={forwardsBar.data} unit={forwardsBar.unit} emptyText="所选区间暂无转发流量" />
+          </CardContent>
+        </Card>
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>按转发流量分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CategoryBarChart
+              items={forwardCategoryItems}
+              ariaLabel="按转发流量分布"
+              emptyText="所选区间暂无转发流量"
+            />
+          </CardContent>
+        </Card>
+      </div>
       <Card>
         <CardHeader>
           <CardTitle>转发规则明细</CardTitle>

@@ -16,9 +16,11 @@ import { DonutChart } from '@/components/traffic/DonutChart'
 export function TrafficServersTab({
   params,
   nodeMap,
+  nodesLoaded = true,
 }: {
   params: TrafficQueryParams
   nodeMap: Map<number, NodeItem>
+  nodesLoaded?: boolean
 }) {
   const serversQ = useTrafficServers(params, true)
 
@@ -199,13 +201,19 @@ export function TrafficServersTab({
                         {fmtBytes(srv.other)}
                       </TableCell>
                       <TableCell>
-                        <QuotaProgressBar
-                          compact
-                          usedBytes={node?.quota?.used_bytes ?? 0}
-                          quotaBytes={node?.quota?.quota_bytes ?? node?.quota_bytes ?? 0}
-                          exceeded={node?.quota?.exceeded ?? Boolean(node?.quota_exceeded)}
-                          willExceedBeforeReset={node?.quota?.will_exceed_before_reset}
-                        />
+                        {!nodesLoaded ? (
+                          <Skeleton className="h-4 w-24" />
+                        ) : node ? (
+                          <QuotaProgressBar
+                            compact
+                            usedBytes={node.quota?.used_bytes ?? 0}
+                            quotaBytes={node.quota?.quota_bytes ?? node.quota_bytes ?? 0}
+                            exceeded={node.quota?.exceeded ?? Boolean(node.quota_exceeded)}
+                            willExceedBeforeReset={node.quota?.will_exceed_before_reset}
+                          />
+                        ) : (
+                          <span className="text-[12px] text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                     </TableRow>
                   )
@@ -240,13 +248,19 @@ export function TrafficServersTab({
                     <span>出站 {fmtBytes(srv.outbound_total)}</span>
                   </div>
                   <div className="mt-2">
-                    <QuotaProgressBar
-                      compact
-                      usedBytes={node?.quota?.used_bytes ?? 0}
-                      quotaBytes={node?.quota?.quota_bytes ?? node?.quota_bytes ?? 0}
-                      exceeded={node?.quota?.exceeded ?? Boolean(node?.quota_exceeded)}
-                      willExceedBeforeReset={node?.quota?.will_exceed_before_reset}
-                    />
+                    {!nodesLoaded ? (
+                      <Skeleton className="h-4 w-24" />
+                    ) : node ? (
+                      <QuotaProgressBar
+                        compact
+                        usedBytes={node.quota?.used_bytes ?? 0}
+                        quotaBytes={node.quota?.quota_bytes ?? node.quota_bytes ?? 0}
+                        exceeded={node.quota?.exceeded ?? Boolean(node.quota_exceeded)}
+                        willExceedBeforeReset={node.quota?.will_exceed_before_reset}
+                      />
+                    ) : (
+                      <span className="text-[12px] text-muted-foreground">—</span>
+                    )}
                   </div>
                 </div>
               )

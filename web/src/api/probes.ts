@@ -96,6 +96,10 @@ export const probeTargetSchema = z.object({
   port: z.number().int().default(0),
   enabled: z.boolean(),
   created_at: z.number().int().default(0),
+  self_node_ids: z
+    .array(z.number().int())
+    .nullish()
+    .transform((v) => v ?? []),
 })
 export type ProbeTarget = z.infer<typeof probeTargetSchema>
 
@@ -189,6 +193,14 @@ export interface CreateProbeTargetRequest {
   enabled?: boolean
 }
 
+export interface BatchCreateProbeTargetsRequest {
+  targets: Array<{
+    name: string
+    addr: string
+  }>
+  enabled?: boolean
+}
+
 export type UpdateProbeTargetRequest = Partial<CreateProbeTargetRequest>
 
 export const probeKeys = {
@@ -224,6 +236,15 @@ export function listProbeTargets(): Promise<ProbeTargetsListResponse> {
 
 export function createProbeTarget(req: CreateProbeTargetRequest): Promise<ProbeTarget> {
   return requestJSON('api/probe-targets', probeTargetSchema, {
+    method: 'POST',
+    body: req,
+  })
+}
+
+export function batchCreateProbeTargets(
+  req: BatchCreateProbeTargetsRequest,
+): Promise<ProbeTargetsListResponse> {
+  return requestJSON('api/probe-targets/batch', probeTargetsListResponseSchema, {
     method: 'POST',
     body: req,
   })
@@ -302,6 +323,18 @@ export function useCreateProbeTarget() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (req: CreateProbeTargetRequest) => createProbeTarget(req),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: probeKeys.targets })
+      void qc.invalidateQueries({ queryKey: probeKeys.matrix })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useBatchCreateProbeTargets() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: BatchCreateProbeTargetsRequest) => batchCreateProbeTargets(req),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: probeKeys.targets })
       void qc.invalidateQueries({ queryKey: probeKeys.matrix })

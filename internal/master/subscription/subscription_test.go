@@ -1281,14 +1281,14 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 			tmpl: DefaultNameTemplateDirect,
 			node: Node{
 				LandingFlag: "🇸🇬",
-				LandingNode: "BageVM SG",
-				InboundName: "🇸🇬 BageVM SG | VLESS 4",
+				LandingNode: "Demo SG",
+				InboundName: "🇸🇬 Demo SG | VLESS 4",
 				InboundTag:  "m7-xhttp-split",
 				ProtoLabel:  "VLESS XHTTP 分离",
 				Combo:       ComboVLESSXHTTPSplit,
 				XHTTPSplit:  split,
 			},
-			want: "🇸🇬 BageVM SG | VLESS XHTTP 分离",
+			want: "🇸🇬 Demo SG | VLESS XHTTP 分离",
 		},
 		{
 			name: "default relay template uses protocol label for XHTTP split",
@@ -1297,14 +1297,14 @@ func TestRenderNodeNameXHTTPSplitSuffix(t *testing.T) {
 				Entry:       EntryRelay,
 				LandingFlag: "🇸🇬",
 				EntryNode:   "Tencent SH",
-				LandingNode: "BageVM SG",
+				LandingNode: "Demo SG",
 				RelayNode:   "Tencent SH",
-				InboundName: "🇸🇬 BageVM SG | VLESS 4",
+				InboundName: "🇸🇬 Demo SG | VLESS 4",
 				ProtoLabel:  "VLESS XHTTP 分离",
 				Combo:       ComboVLESSXHTTPSplit,
 				XHTTPSplit:  split,
 			},
-			want: "🇸🇬 Tencent SH -> BageVM SG | VLESS XHTTP 分离",
+			want: "🇸🇬 Tencent SH -> Demo SG | VLESS XHTTP 分离",
 		},
 		{
 			name: "custom {name} template appends split suffix once",
@@ -1387,7 +1387,7 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 		SubEntries: store.SubEntriesBoth,
 	}
 	nodes := map[int64]store.Node{
-		1: {ID: 1, Name: "BageVM SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
+		1: {ID: 1, Name: "Demo SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
 		2: {ID: 2, Name: "Tencent SH", Address: "sh.example.com", CountryCode: "CN", Enabled: true, Sort: 2},
 		3: {ID: 3, Name: "HK Mid", Address: "hk.example.com", CountryCode: "HK", Enabled: true, Sort: 3},
 		4: {ID: 4, Name: "NoFlag Node", Address: "nf.example.com", CountryCode: "", Enabled: true, Sort: 4},
@@ -1395,15 +1395,15 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 	snellSettings := `{"version":5,"obfs":"off","ipv6":false,"port_range_start":30000,"port_range_end":30010}`
 	inbounds := []store.Inbound{
 		// 入站名已自带国旗，默认模板也不应重复出现两个国旗
-		{ID: 101, NodeID: 1, Tag: "sg-snell-1", Name: "🇸🇬 BageVM SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
+		{ID: 101, NodeID: 1, Tag: "sg-snell-1", Name: "🇸🇬 Demo SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
 		// 同节点同协议第二个入站，用于验证重名去重
-		{ID: 102, NodeID: 1, Tag: "sg-snell-2", Name: "🇸🇬 BageVM SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
+		{ID: 102, NodeID: 1, Tag: "sg-snell-2", Name: "🇸🇬 Demo SG | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
 		// 无国家码落地节点
 		{ID: 103, NodeID: 4, Tag: "nf-snell", Name: "NoFlag Node | Snell", Protocol: wire.ProtoSnell, Port: 0, SettingsJSON: snellSettings, Enabled: true},
 	}
 	relays := map[int64][]store.RelayEntry{
 		101: {
-			// 单跳中转：Tencent SH -> BageVM SG（仅用落地国旗 SG，不用入口国旗 CN）
+			// 单跳中转：Tencent SH -> Demo SG（仅用落地国旗 SG，不用入口国旗 CN）
 			{
 				ForwardID:        201,
 				InboundID:        101,
@@ -1415,7 +1415,7 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 				PortSpan:         11,
 				EffectiveEnabled: true,
 			},
-			// 多跳中转：Tencent SH → HK Mid → BageVM SG，中间跳 HK Mid 不显示，且与上条同入口同落地同协议触发去重 #2
+			// 多跳中转：Tencent SH → HK Mid → Demo SG，中间跳 HK Mid 不显示，且与上条同入口同落地同协议触发去重 #2
 			{
 				ForwardID:        202,
 				InboundID:        101,
@@ -1454,10 +1454,10 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 	})
 
 	wantNames := []string{
-		"🇸🇬 BageVM SG | Snell",
-		"🇸🇬 BageVM SG | Snell #2",
-		"🇸🇬 Tencent SH -> BageVM SG | Snell",
-		"🇸🇬 Tencent SH -> BageVM SG | Snell #2",
+		"🇸🇬 Demo SG | Snell",
+		"🇸🇬 Demo SG | Snell #2",
+		"🇸🇬 Tencent SH -> Demo SG | Snell",
+		"🇸🇬 Tencent SH -> Demo SG | Snell #2",
 		"NoFlag Node | Snell",
 		"Tencent SH -> NoFlag Node | Snell",
 	}
@@ -1474,7 +1474,7 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 	gotFallback := ExpandNodes(ExpandInput{
 		User: user,
 		Nodes: map[int64]store.Node{
-			1: {ID: 1, Name: "BageVM SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
+			1: {ID: 1, Name: "Demo SG", Address: "sg.example.com", CountryCode: "SG", Enabled: true, Sort: 1},
 		},
 		Inbounds: []store.Inbound{inbounds[0]},
 		Relays: map[int64][]store.RelayEntry{
@@ -1493,7 +1493,7 @@ func TestExpandNodesNamingFormats(t *testing.T) {
 		},
 		UserPorts: userPorts,
 	})
-	if len(gotFallback) != 2 || gotFallback[1].Name != "🇸🇬 Tencent SH -> BageVM SG | Snell" {
+	if len(gotFallback) != 2 || gotFallback[1].Name != "🇸🇬 Tencent SH -> Demo SG | Snell" {
 		t.Fatalf("multi-hop fallback naming unexpected: %+v", gotFallback)
 	}
 	if gotFallback[1].RelayNode != "Tencent SH → HK Mid" {

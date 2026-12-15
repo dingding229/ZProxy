@@ -318,6 +318,15 @@ func (s *Store) CountUnresolvedErrors(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// CountUnresolvedWarnings 返回未解决的 warn 级问题数（用于日志中心区分错误与警告数量）。
+func (s *Store) CountUnresolvedWarnings(ctx context.Context) (int, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'warn' AND resolved_at = 0`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("error_logs: count unresolved warnings: %w", err)
+	}
+	return n, nil
+}
+
 // LoadErrorLogAutoResolveDays 读取「N 天未再出现自动标记为已解决」天数（默认 7，0 表示关闭，上限不超过保留天数 ErrorLogRetentionDays）。
 func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
 	raw, err := s.GetSetting(ctx, SettingErrorLogAutoResolveDays)

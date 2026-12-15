@@ -73,6 +73,9 @@ const (
 	CapSnellSniffUDP = "snell.sniff_udp.v1" // 节点支持 Snell UDP TPROXY 协议识别（SNELLSNIFF）
 	// FWDIP
 	CapForwardSendThrough = "forward.send_through.v1" // 节点支持转发规则绑定出口源 IP（FWDIP）
+
+	CapRelayPathProbe = "probe.relay_path.v1" // 节点支持中转专用地址自动识别探测（RELAYADDR）
+	CapPortCheck          = "probe.port_check.v1"     // 节点支持 probe.run kind=port_check 实时端口试绑定检查（INBSORT-D）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -664,18 +667,99 @@ type Error struct {
 
 // ---------- 探测（E5 / E6） ----------
 
-const ProbeKindRealityDest = "reality_dest"
+const (
+	ProbeKindRealityDest = "reality_dest"
+	ProbeKindRelayListen = "relay_listen"
+	ProbeKindRelayDial   = "relay_dial"
+	ProbeKindPortCheck   = "port_check"
+)
+
+const (
+	RelayProbeStatusVerified    = "verified"
+	RelayProbeStatusReachable   = "reachable"
+	RelayProbeStatusUnreachable = "unreachable"
+	RelayProbeStatusMismatch    = "mismatch"
+)
+
+// PortRange 描述一个闭区间端口段 [Start, End]。
+type PortRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// PortCheckReq 是 probe.run kind=port_check 的请求载荷（INBSORT-D）。
+type PortCheckReq struct {
+	Network      string      `json:"network"`                 // tcp | udp | tcp+udp
+	Listen       string      `json:"listen,omitempty"`        // 监听地址；空或 "::" 表示通配
+	Ports        []int       `json:"ports,omitempty"`         // 待检查的离散端口
+	Ranges       []PortRange `json:"ranges,omitempty"`        // 待检查的连续端口区间（与 Ports 合计 <= 1000）
+	ExcludePorts []int       `json:"exclude_ports,omitempty"` // 本 Agent/Snell 编辑未变化的自身端口
+}
+
+// PortConflict 描述单个试绑定失败的端口及占用进程归因。
+type PortConflict struct {
+	Port    int    `json:"port"`
+	Proto   string `json:"proto"`             // tcp | udp
+	Reason  string `json:"reason"`            // in_use | permission | addr_not_available
+	Process string `json:"process,omitempty"` // 占用进程名（来自 /proc，尽力提供）
+	Kind    string `json:"kind,omitempty"`    // zproxy | ssh | master | docker | other
+	Error   string `json:"error,omitempty"`   // 原始错误摘要
+}
+
+// PortCheckResp 是 probe.run kind=port_check 的响应载荷。
+type PortCheckResp struct {
+	Conflicts []PortConflict `json:"conflicts"`
+	Checked   int            `json:"checked"`
+}
 
 // ProbeRun 是一次性探测请求。Agent 并发执行（每个请求最多 8 个并发），总时长不超过 TimeoutSec。
 type ProbeRun struct {
-	Kind       string   `json:"kind"`        // reality_dest
-	Targets    []string `json:"targets"`     // 域名，或 host:port（端口默认 443）；最多 32 个
-	TimeoutSec int      `json:"timeout_sec"` // 0 表示 20 秒；单个目标握手超时 5 秒
+	Kind        string          `json:"kind"`                   // reality_dest | relay_listen | relay_dial | port_check
+	Targets     []string        `json:"targets,omitempty"`      // 域名，或 host:port（端口默认 443）；最多 32 个
+	TimeoutSec  int             `json:"timeout_sec,omitempty"`  // 0 表示 20 秒；单个目标握手超时 5 秒
+	RelayListen *RelayListenReq `json:"relay_listen,omitempty"` // kind=relay_listen 时有效
+	RelayDial   *RelayDialReq   `json:"relay_dial,omitempty"`   // kind=relay_dial 时有效
+	PortCheck   *PortCheckReq   `json:"port_check,omitempty"`   // kind=port_check 时有效
 }
 
 type ProbeRunResp struct {
-	Kind    string         `json:"kind"`
-	Reality []RealityCheck `json:"reality,omitempty"`
+	Kind        string           `json:"kind"`
+	Reality     []RealityCheck   `json:"reality,omitempty"`
+	RelayListen *RelayListenResp `json:"relay_listen,omitempty"`
+	RelayDial   *RelayDialResp   `json:"relay_dial,omitempty"`
+	PortCheck   *PortCheckResp   `json:"port_check,omitempty"`
+}
+
+// RelayListenReq 指示落地节点在随机端口启动临时 TCP 挑战应答监听（RELAYADDR）。
+type RelayListenReq struct {
+	Nonce  string `json:"nonce"`   // hex 编码随机密钥（严禁写入日志）
+	TTLSec int    `json:"ttl_sec"` // 存活秒数（上限 25）
+}
+
+type RelayListenResp struct {
+	Port  int    `json:"port,omitempty"`
+	Error string `json:"error,omitempty"` // busy | listen_failed | invalid_request
+}
+
+// RelayDialReq 指示转发节点直接经本机网络探测落地节点候选地址（RELAYADDR）。
+type RelayDialReq struct {
+	Candidates    []string `json:"candidates"`               // 候选地址列表（<=16）
+	Port          int      `json:"port"`                     // 落地节点临时监听端口
+	Nonce         string   `json:"nonce"`                    // hex 编码随机密钥（严禁写入日志）
+	FallbackPorts []int    `json:"fallback_ports,omitempty"` // 落地节点已启用 TCP 入站端口（<=2）
+	TimeoutMs     int      `json:"timeout_ms,omitempty"`     // 单次超时毫秒（默认 3000，上限 3000）
+}
+
+type RelayDialResult struct {
+	Address   string `json:"address"`
+	Status    string `json:"status"`               // verified | reachable | unreachable | mismatch
+	LatencyMs int    `json:"latency_ms,omitempty"` // verified 取 3 次建连最小延迟；reachable 取回退端口建连延迟
+	Error     string `json:"error,omitempty"`      // timeout | refused | unreachable | mismatch
+}
+
+type RelayDialResp struct {
+	Results []RelayDialResult `json:"results,omitempty"`
+	Error   string            `json:"error,omitempty"`
 }
 
 // RealityCheck 是对一个候选 REALITY dest 的检测结果。Suitable 由 Agent 按以下规则给出：

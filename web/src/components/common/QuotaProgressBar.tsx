@@ -55,28 +55,44 @@ export function QuotaProgressBar({
 
       <div
         className={cn(
-          'tabular-mono flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5',
+          'tabular-mono flex items-baseline justify-between gap-2',
           compact ? 'text-[11px]' : 'text-[12px]',
         )}
       >
-        <span className={isDanger ? 'font-semibold text-destructive' : 'text-foreground'}>
-          {fmtBytes(usedBytes)} / {fmtBytes(quotaBytes)} ({usedPct.toFixed(1)}%)
+        <span
+          className={cn(
+            'min-w-0 truncate whitespace-nowrap',
+            isDanger ? 'font-semibold text-destructive' : 'text-foreground',
+          )}
+          title={`${fmtBytes(usedBytes)} / ${fmtBytes(quotaBytes)} (${usedPct.toFixed(1)}%)`}
+        >
+          {fmtBytes(usedBytes)} / {fmtBytes(quotaBytes)}
         </span>
-        {exceeded ? (
-          <span className="font-semibold text-destructive">已超额</span>
-        ) : willExceedBeforeReset ? (
-          <span className="font-semibold text-destructive">
-            预计重置前用完
-            {estimatedExhaustedAt && estimatedExhaustedAt > 0
-              ? ` (${fmtDateYMD(estimatedExhaustedAt)})`
-              : ''}
-          </span>
-        ) : projectedBytes && projectedBytes > usedBytes && !compact ? (
-          <span className="text-muted-foreground">
-            预测周期末 {fmtBytes(projectedBytes)}
-          </span>
-        ) : null}
+        <span
+          className={cn(
+            'shrink-0 whitespace-nowrap font-medium',
+            isDanger ? 'font-semibold text-destructive' : 'text-muted-foreground',
+          )}
+        >
+          {usedPct.toFixed(1)}%
+        </span>
       </div>
+      {exceeded ? (
+        <div className={cn('tabular-mono font-semibold text-destructive', compact ? 'text-[10.5px]' : 'text-[11.5px]')}>
+          已超额
+        </div>
+      ) : willExceedBeforeReset ? (
+        <div className={cn('tabular-mono font-semibold text-destructive', compact ? 'text-[10.5px]' : 'text-[11.5px]')}>
+          预计重置前用完
+          {estimatedExhaustedAt && estimatedExhaustedAt > 0
+            ? ` (${fmtDateYMD(estimatedExhaustedAt)})`
+            : ''}
+        </div>
+      ) : projectedBytes && projectedBytes > usedBytes && !compact ? (
+        <div className="tabular-mono text-[11.5px] text-muted-foreground">
+          预测周期末 {fmtBytes(projectedBytes)}
+        </div>
+      ) : null}
     </div>
   )
 }

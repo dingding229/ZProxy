@@ -23,17 +23,18 @@ import (
 
 // ExpandInput 是纯函数 ExpandNodes 的输入（不含任何 SQL）。
 type ExpandInput struct {
-	User           store.User
-	Nodes          map[int64]store.Node
-	Inbounds       []store.Inbound
-	Relays         map[int64][]store.RelayEntry
-	UserPorts      map[int64]int                    // inbound_id -> port
-	Certs          map[int64]store.Certificate      // cert_id -> cert
-	XHTTPSplits    map[int64]store.XHTTPSplitDetail // inbound_id -> #12 split detail
-	SubNodes       []store.SubNode                  // 非 nil 时严格按该订阅节点集合过滤（仅 visible=true）并按 sort ASC, id ASC 排序
-	DirectTemplate string
-	RelayTemplate  string
-	Log            *slog.Logger
+	User            store.User
+	Nodes           map[int64]store.Node
+	Inbounds        []store.Inbound
+	Relays          map[int64][]store.RelayEntry
+	UserPorts       map[int64]int                    // inbound_id -> port
+	Certs           map[int64]store.Certificate      // cert_id -> cert
+	XHTTPSplits     map[int64]store.XHTTPSplitDetail // inbound_id -> #12 split detail
+	SubNodes        []store.SubNode                  // 非 nil 时严格按该订阅节点集合过滤（仅 visible=true）并按 sort ASC, id ASC 排序
+	DirectTemplate  string
+	RelayTemplate   string
+	CountryResolver NodeCountryResolver // 可选：解析节点生效国家码（手动优先，否则 IP 库）；nil 时仅用手动 country_code
+	Log             *slog.Logger
 }
 
 // protoParser 定义单个协议如何从入站展开出基础 Node。
@@ -53,6 +54,11 @@ var protoParsers = map[string]protoParser{
 
 // BuildNodesForUser 从 store 批量读取订阅所需数据（无 N+1）并展开为中间 Node 列表。
 func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, log *slog.Logger) ([]Node, error) {
+	return BuildNodesForUserWithResolver(ctx, st, user, log, nil)
+}
+
+// BuildNodesForUserWithResolver 与 BuildNodesForUser 相同，并注入节点生效地区解析器，确保 {flag} 占位符在自动地区模式下也能解析国旗。
+func BuildNodesForUserWithResolver(ctx context.Context, st *store.Store, user store.User, log *slog.Logger, resolver NodeCountryResolver) ([]Node, error) {
 	nodes, err := st.ListEnabledNodes(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("subscription: list enabled nodes: %w", err)
@@ -113,17 +119,18 @@ func BuildNodesForUser(ctx context.Context, st *store.Store, user store.User, lo
 		}
 
 		expanded = ExpandNodes(ExpandInput{
-			User:           user,
-			Nodes:          nodeMap,
-			Inbounds:       inbounds,
-			Relays:         relays,
-			UserPorts:      userPorts,
-			Certs:          certs,
-			XHTTPSplits:    xhttpSplits,
-			SubNodes:       subNodes,
-			DirectTemplate: directTmpl,
-			RelayTemplate:  relayTmpl,
-			Log:            log,
+			User:            user,
+			Nodes:           nodeMap,
+			Inbounds:        inbounds,
+			Relays:          relays,
+			UserPorts:       userPorts,
+			Certs:           certs,
+			XHTTPSplits:     xhttpSplits,
+			SubNodes:        subNodes,
+			DirectTemplate:  directTmpl,
+			RelayTemplate:   relayTmpl,
+			CountryResolver: resolver,
+			Log:             log,
 		})
 	}
 
@@ -219,7 +226,7 @@ func ExpandNodes(in ExpandInput) []Node {
 			}
 		}
 		base.LandingNode = landingNode.Name
-		base.LandingFlag = ipgeo.CountryFlagEmoji(landingNode.CountryCode)
+		base.LandingFlag = ipgeo.CountryFlagEmoji(resolveNodeCountryCode(in.CountryResolver, landingNode))
 		base.EntryNode = landingNode.Name
 		base.NodeID = landingNode.ID
 		base.NodeSort = landingNode.Sort
@@ -386,6 +393,17 @@ func ApplyUserSubOrder(nodes []Node, orderMap map[string]int) []Node {
 				continue
 			}
 		}
+		matchedLegacy := false
+		for _, lk := range n.LegacyOrderKeys {
+			if pos, ok := orderMap[lk]; ok {
+				ordered = append(ordered, indexedNode{node: n, pos: pos, idx: i})
+				matchedLegacy = true
+				break
+			}
+		}
+		if matchedLegacy {
+			continue
+		}
 		unordered = append(unordered, n)
 	}
 
@@ -457,6 +475,11 @@ func renderSubNodeName(customName, fallbackTmpl string, n Node) string {
 // RenderSubNodeNames 按当前全局模板渲染单个 SubNode 的默认名称（defaultName）与最终展示名称（displayName）。
 // displayName 优先使用自定义名（支持相同占位符），渲染结果与订阅输出保持一致。
 func RenderSubNodeNames(sn store.SubNode, directTmpl, relayTmpl string) (defaultName, displayName string) {
+	return RenderSubNodeNamesWithResolver(sn, directTmpl, relayTmpl, nil)
+}
+
+// RenderSubNodeNamesWithResolver 与 RenderSubNodeNames 相同，并注入节点生效地区解析器以统一 {flag} 口径。
+func RenderSubNodeNamesWithResolver(sn store.SubNode, directTmpl, relayTmpl string, resolver NodeCountryResolver) (defaultName, displayName string) {
 	dTmpl := strings.TrimSpace(directTmpl)
 	if dTmpl == "" {
 		dTmpl = DefaultNameTemplateDirect
@@ -476,10 +499,19 @@ func RenderSubNodeNames(sn store.SubNode, directTmpl, relayTmpl string) (default
 		}
 	}
 
+	landingNode := store.Node{
+		ID:           sn.LandingNodeID,
+		Name:         sn.LandingNodeName,
+		CountryCode:  sn.LandingNodeCountryCode,
+		Address:      sn.LandingNodeAddress,
+		ReportedIPv4: sn.LandingNodeReportedIPv4,
+		ReportedIPv6: sn.LandingNodeReportedIPv6,
+	}
+
 	n := Node{
 		Entry:       EntryDirect,
 		LandingNode: sn.LandingNodeName,
-		LandingFlag: ipgeo.CountryFlagEmoji(sn.LandingNodeCountryCode),
+		LandingFlag: ipgeo.CountryFlagEmoji(resolveNodeCountryCode(resolver, landingNode)),
 		EntryNode:   sn.LandingNodeName,
 		NodeID:      sn.LandingNodeID,
 		InboundID:   sn.InboundID,

@@ -171,7 +171,9 @@ export function TrafficPage() {
         ]}
       />
 
-      {tab === 'servers' && <TrafficServersTab params={baseParams} nodeMap={nodeMap} />}
+      {tab === 'servers' && (
+        <TrafficServersTab params={baseParams} nodeMap={nodeMap} nodesLoaded={nodesQ.data !== undefined} />
+      )}
       {tab === 'users' && <TrafficUsersTab params={baseParams} inboundNameMap={inboundNameMap} />}
       {tab === 'inbounds' && (
         <TrafficInboundsTab params={baseParams} inboundNameMap={inboundNameMap} />

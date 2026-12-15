@@ -5,6 +5,10 @@ export function TokenReveal({
   installCommand,
   installCommandInsecure,
   uninstallCommand,
+  installCommandOpenWrt,
+  installCommandOpenWrtInsecure,
+  uninstallCommandOpenWrt,
+  nodeOs,
   masterUrlConfigured,
   nodeOnline,
 }: {
@@ -12,6 +16,10 @@ export function TokenReveal({
   installCommand: string
   installCommandInsecure?: string
   uninstallCommand?: string
+  installCommandOpenWrt?: string
+  installCommandOpenWrtInsecure?: string
+  uninstallCommandOpenWrt?: string
+  nodeOs?: string
   masterUrlConfigured?: boolean
   nodeOnline?: boolean
 }) {
@@ -21,6 +29,10 @@ export function TokenReveal({
       installCommand={installCommand}
       installCommandInsecure={installCommandInsecure}
       uninstallCommand={uninstallCommand}
+      installCommandOpenWrt={installCommandOpenWrt}
+      installCommandOpenWrtInsecure={installCommandOpenWrtInsecure}
+      uninstallCommandOpenWrt={uninstallCommandOpenWrt}
+      nodeOs={nodeOs}
       masterUrlConfigured={masterUrlConfigured}
       nodeOnline={nodeOnline}
     />

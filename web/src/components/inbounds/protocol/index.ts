@@ -10,6 +10,7 @@ import {
   tlsSecurityAdapter,
   validateSecurityLayer,
 } from '../security/adapters'
+import { resolveEditSnellIPv6 } from '../inboundDefaults'
 import { parseNestedTransport, TRANSPORT_ADAPTERS } from '../transport'
 import type { InboundFormValues, ProtocolAdapter } from '../types'
 import { Socks5Section } from './Socks5Section'
@@ -554,7 +555,7 @@ const snellAdapter: ProtocolAdapter = {
       version: ver,
       mode,
       obfs,
-      ipv6: s.ipv6 === true,
+      ipv6: resolveEditSnellIPv6(s),
       portRangeStart: typeof s.port_range_start === 'number' && s.port_range_start > 0 ? String(s.port_range_start) : '30000',
       portRangeEnd: typeof s.port_range_end === 'number' && s.port_range_end > 0 ? String(s.port_range_end) : '30100',
     }

@@ -272,23 +272,60 @@ ARCH_KEY="linux-${ARCH}"
 
 echo "检测到环境: arch=${ARCH}, init=${INIT_SYS}, version=${VERSION}"
 
-# OpenWrt 依赖检查与按需安装（仅在缺失确实需要的组件时调用 opkg 或给出提示）
+# OpenWrt 依赖检查与按需安装（仅在 procd 分支执行；同时兼容 22.03-24.10 的 opkg 与 25.12+ 的 apk）
 if [ "$INIT_SYS" = "procd" ]; then
+    OPENWRT_PKG_MGR=""
+    if command -v opkg >/dev/null 2>&1; then
+        OPENWRT_PKG_MGR="opkg"
+    elif command -v apk >/dev/null 2>&1; then
+        OPENWRT_PKG_MGR="apk"
+    fi
     case "$MASTER_URL" in
         https://*)
             if [ "$INSECURE" -eq 0 ] && [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
-                if command -v opkg >/dev/null 2>&1; then
+                if [ "$OPENWRT_PKG_MGR" = "opkg" ]; then
                     echo "提示: OpenWrt 缺少 CA 证书包，正在通过 opkg 安装 ca-bundle..."
                     opkg update >/dev/null 2>&1 || true
                     opkg install ca-bundle || echo "警告: ca-bundle 安装失败，若 HTTPS 拉取失败请手动执行: opkg update && opkg install ca-bundle" >&2
+                elif [ "$OPENWRT_PKG_MGR" = "apk" ]; then
+                    echo "提示: OpenWrt 缺少 CA 证书包，正在通过 apk 安装 ca-bundle..."
+                    apk update >/dev/null 2>&1 || true
+                    apk add ca-bundle || echo "警告: ca-bundle 安装失败，若 HTTPS 拉取失败请手动执行: apk add ca-bundle" >&2
                 else
                     echo "警告: 缺少 /etc/ssl/certs/ca-certificates.crt，请安装 ca-bundle 后重试。" >&2
                 fi
             fi
             ;;
     esac
+    if [ "$SKIP_SIG_VERIFY" != "1" ] && ! command -v openssl >/dev/null 2>&1; then
+        if [ "$OPENWRT_PKG_MGR" = "opkg" ]; then
+            echo "提示: OpenWrt 缺少 openssl，正在通过 opkg 安装 openssl-util..."
+            opkg update >/dev/null 2>&1 || true
+            if ! opkg install openssl-util || ! command -v openssl >/dev/null 2>&1; then
+                echo "错误: 自动安装 openssl-util 失败，无法校验发布清单 Ed25519 签名。" >&2
+                echo "请手动执行: opkg update && opkg install openssl-util" >&2
+                exit 1
+            fi
+        elif [ "$OPENWRT_PKG_MGR" = "apk" ]; then
+            echo "提示: OpenWrt 缺少 openssl，正在通过 apk 安装 openssl-util..."
+            apk update >/dev/null 2>&1 || true
+            if ! apk add openssl-util || ! command -v openssl >/dev/null 2>&1; then
+                echo "错误: 自动安装 openssl-util 失败，无法校验发布清单 Ed25519 签名。" >&2
+                echo "请手动执行: apk add openssl-util" >&2
+                exit 1
+            fi
+        else
+            echo "错误: OpenWrt 缺少 openssl 且未检测到 opkg 或 apk，无法校验发布清单 Ed25519 签名。" >&2
+            echo "请先手动安装 openssl-util（opkg update && opkg install openssl-util 或 apk add openssl-util）后重试。" >&2
+            exit 1
+        fi
+    fi
     if ! command -v nft >/dev/null 2>&1; then
-        echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: opkg update && opkg install nftables-json" >&2
+        if [ "$OPENWRT_PKG_MGR" = "apk" ]; then
+            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: apk add nftables-json" >&2
+        else
+            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: opkg update && opkg install nftables-json" >&2
+        fi
     fi
 fi
 
@@ -329,13 +366,18 @@ ZPROXY_PUBKEY_EOF
         echo "请先按发行版安装 openssl：" >&2
         echo "  Debian / Ubuntu: apt-get update && apt-get install -y openssl" >&2
         echo "  Alpine:          apk add --no-cache openssl" >&2
-        echo "  OpenWrt:         opkg update && opkg install openssl-util" >&2
+        echo "  OpenWrt:         opkg update && opkg install openssl-util  (OpenWrt 25.12+: apk add openssl-util)" >&2
         echo "  Rocky / CentOS:  dnf install -y openssl  (或 yum install -y openssl)" >&2
         echo "若当前为最小系统且已确认主控 HTTPS 下载源可信，可显式传入 --skip-sig-verify（仅保留 SHA-256 与大小校验）。" >&2
         return 1
     fi
-    if ! tr -d ' \t\r\n' < "$_sig_b64_file" | base64 -d > "${WORK_DIR}/manifest.sig.raw" 2>/dev/null; then
-        echo "错误: [验签失败] 无法解码 manifest.json.sig（base64 格式无效）" >&2
+    if ! tr -d ' \t\r\n' < "$_sig_b64_file" | openssl base64 -d -A > "${WORK_DIR}/manifest.sig.raw" 2>/dev/null; then
+        echo "错误: [验签失败] 无法解码 manifest.json.sig（签名格式无效）" >&2
+        return 1
+    fi
+    _sig_len="$(wc -c < "${WORK_DIR}/manifest.sig.raw" | tr -d '[:space:]')"
+    if [ "${_sig_len:-0}" -ne 64 ]; then
+        echo "错误: [验签失败] manifest.json.sig 解码长度异常（期望 64 字节，实际 ${_sig_len:-0} 字节，签名格式无效）" >&2
         return 1
     fi
     _i=1

@@ -198,7 +198,7 @@ export function Select({
     open && activeIdx >= 0 && activeIdx < visibleOptions.length ? `${listboxId}-opt-${activeIdx}` : undefined
 
   return (
-    <div ref={wrapRef} className={cn('relative inline-block', className)}>
+    <div ref={wrapRef} className={cn('relative inline-block min-w-[126px]', className)}>
       <button
         ref={triggerRef}
         id={id}
@@ -211,7 +211,7 @@ export function Select({
         aria-label={ariaLabel}
         onClick={() => (open ? handleClose() : openMenu())}
         onKeyDown={handleKeyDown}
-        className="flex h-[34px] w-full min-w-[126px] items-center justify-between gap-2 whitespace-nowrap rounded-[6px] border border-border-strong bg-card px-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent hover:border-muted-subtle disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+        className="flex h-[34px] w-full min-w-0 items-center justify-between gap-2 whitespace-nowrap rounded-[6px] border border-border-strong bg-card px-2.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent hover:border-muted-subtle disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
       >
         <span className="inline-flex items-center gap-1.5 truncate">
           {selected?.dot && (

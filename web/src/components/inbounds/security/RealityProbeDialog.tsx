@@ -206,7 +206,6 @@ export function RealityProbeDialog({
               onChange={setSelectedNodeId}
               options={nodeOptions}
               className="w-full"
-              menuClassName="w-full"
               ariaLabel="选择检测节点"
             />
           </div>

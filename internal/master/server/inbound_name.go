@@ -48,51 +48,13 @@ func validateNodeCountryCode(raw string) (string, string) {
 }
 
 // nodeEffectiveCountryCode 返回节点生效的两位大写国家/地区码：
-// 优先使用管理员手动设置的 node.CountryCode（不依赖 ipgeo）；
-// 否则按 Address → ReportedIPv4 → ReportedIPv6 查询 ipgeo；查不到返回空串。
+// 复用 subscription.EffectiveNodeCountryCode（手动优先，否则按 Address → ReportedIPv4 → ReportedIPv6 查询 ipgeo）。
 func nodeEffectiveCountryCode(geo *ipgeo.Service, node store.Node) string {
-	if manual := strings.ToUpper(strings.TrimSpace(node.CountryCode)); manual != "" {
-		if ipgeo.CountryFlagEmoji(manual) != "" {
-			return manual
-		}
+	// IP 库尚在后台预热时不在请求路径同步加载，仅使用手动地区。
+	if geo != nil && !geo.IsLoaded() {
+		geo = nil
 	}
-	if geo == nil {
-		return ""
-	}
-	candidates := []string{
-		strings.TrimSpace(node.Address),
-		strings.TrimSpace(node.ReportedIPv4),
-		strings.TrimSpace(node.ReportedIPv6),
-	}
-	for _, raw := range candidates {
-		if raw == "" {
-			continue
-		}
-		addr, err := netip.ParseAddr(raw)
-		if err != nil {
-			continue
-		}
-		addr = addr.Unmap()
-		if ipgeo.IsPrivateIP(addr) {
-			continue
-		}
-		resMap, err := geo.LookupBatch([]string{addr.String()})
-		if err != nil {
-			return ""
-		}
-		res, ok := resMap[addr.String()]
-		if !ok || res.Private {
-			continue
-		}
-		code := strings.ToUpper(strings.TrimSpace(res.CountryCode))
-		if code == "" {
-			code = ipgeo.ResolveCountryCode(res.Country, res.Region)
-		}
-		if ipgeo.CountryFlagEmoji(code) != "" {
-			return code
-		}
-	}
-	return ""
+	return subscription.EffectiveNodeCountryCode(geo, node)
 }
 
 // nodeFlagEmoji 返回节点生效地区对应的国旗 emoji（手动地区优先，其次 IP 归属地）。
@@ -100,9 +62,27 @@ func nodeFlagEmoji(geo *ipgeo.Service, node store.Node) string {
 	return ipgeo.CountryFlagEmoji(nodeEffectiveCountryCode(geo, node))
 }
 
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
+// stripLeadingFlagEmoji 去掉名称开头任意两位区域指示符国旗 emoji 及紧随其后的空白。
+func stripLeadingFlagEmoji(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	rs := []rune(trimmed)
+	if len(rs) >= 2 && isRegionalIndicator(rs[0]) && isRegionalIndicator(rs[1]) {
+		return strings.TrimSpace(string(rs[2:])), true
+	}
+	return trimmed, false
+}
+
 func matchesAutoInboundBase(name, base string) bool {
+	return matchesAutoInboundBaseWithMax(name, base, maxInboundNameRunes)
+}
+
+func matchesAutoInboundBaseWithMax(name, base string, maxRunes int) bool {
 	name = strings.TrimSpace(name)
-	base = truncateRunes(strings.TrimSpace(base), maxInboundNameRunes)
+	base = truncateRunes(strings.TrimSpace(base), maxRunes)
 	if name == "" || base == "" {
 		return false
 	}
@@ -120,8 +100,27 @@ func matchesAutoInboundBase(name, base string) bool {
 	}
 	suffix := " " + numStr
 	suffixRunes := utf8.RuneCountInString(suffix)
-	expectedPrefix := truncateRunes(base, maxInboundNameRunes-suffixRunes)
+	expectedPrefix := truncateRunes(base, maxRunes-suffixRunes)
 	return name[:idx] == expectedPrefix
+}
+
+// isAutoInboundName 判断入站当前名称是否符合自动生成格式：
+// 空串或去掉开头任意国旗 emoji 后等于「节点名 | 协议」或带「 N」序号（N>=2），视为自动名；其余视为自定义入站名。
+func isAutoInboundName(curName, nodeName, protoLabel string) bool {
+	curName = strings.TrimSpace(curName)
+	if curName == "" {
+		return true
+	}
+	stripped, hadFlag := stripLeadingFlagEmoji(curName)
+	noFlagBase := formatAutoInboundName("", nodeName, protoLabel)
+	if matchesAutoInboundBase(stripped, noFlagBase) {
+		return true
+	}
+	// 带国旗（2 rune 国旗 + 1 空格 = 3 rune）且被截断到 64 字符的边界情况
+	if hadFlag && matchesAutoInboundBaseWithMax(stripped, noFlagBase, maxInboundNameRunes-3) {
+		return true
+	}
+	return false
 }
 
 // planAutoInboundRenames 在节点地区或名称变更时，找出该节点下仍为自动格式的入站并重新生成唯一名称（自定义名称不动）。

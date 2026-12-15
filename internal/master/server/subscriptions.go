@@ -402,7 +402,7 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		// C24: 管理端预览不合并用户个人外部节点，仅输出 ZProxy 自身节点
-		nodes, err := subscription.BuildNodesForUser(ctx, s.store, user, s.log)
+		nodes, err := subscription.BuildNodesForUserWithResolver(ctx, s.store, user, s.log, s.nodeCountryResolver())
 		if err != nil {
 			s.serverError(w, r, "handleGetUserSubscription", err)
 			return

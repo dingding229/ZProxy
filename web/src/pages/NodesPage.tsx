@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUpCircle, CloudDownload, Loader2, Plus, Search, Server, ShieldAlert } from 'lucide-react'
+import { ArrowUpCircle, ArrowUpDown, CloudDownload, Loader2, Plus, Search, Server, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatUpgradeError,
@@ -14,6 +14,7 @@ import {
 import { ApiError } from '@/api/http'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
+import { getNodeConnectionState, summarizeNodeStates } from '@/lib/nodeStatus'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
 import { Button } from '@/components/ui/button'
@@ -25,26 +26,30 @@ import { Select, type SelectOption } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TwoLineCell } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CreateNodeDialog } from '@/components/CreateNodeDialog'
 import { BatchUpgradeDialog } from '@/components/nodes/BatchUpgradeDialog'
+import { ReorderNodesDialog } from '@/components/nodes/ReorderNodesDialog'
 import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
 import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 import { NodesMobileList } from './nodes/NodesMobileList'
 
-type StatusFilter = 'all' | 'online' | 'offline'
+type StatusFilter = 'all' | 'online' | 'offline' | 'pending'
 
 export function NodesPage() {
   const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
+  const [reorderOpen, setReorderOpen] = useState(false)
   const [batchDialogOpen, setBatchDialogOpen] = useState(false)
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>('status', 'all', [
     'all',
     'online',
     'offline',
+    'pending',
   ] as const)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [targetVersion, setTargetVersion] = useState('')
@@ -113,8 +118,10 @@ export function NodesPage() {
     }
   }
 
-  const onlineCount = nodes.filter((n) => n.online).length
-  const offlineCount = nodes.length - onlineCount
+  const nodeCounts = useMemo(() => summarizeNodeStates(nodes), [nodes])
+  const onlineCount = nodeCounts.online
+  const offlineCount = nodeCounts.offline
+  const pendingCount = nodeCounts.pending
   const upgradableNodes = useMemo(
     () => nodes.filter((n) => isNodeUpgradable(n) && !isUpgradeInProgress(n.upgrade_state)),
     [nodes],
@@ -127,8 +134,10 @@ export function NodesPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return nodes.filter((n) => {
-      if (statusFilter === 'online' && !n.online) return false
-      if (statusFilter === 'offline' && n.online) return false
+      const connState = getNodeConnectionState(n)
+      if (statusFilter === 'online' && connState !== 'online') return false
+      if (statusFilter === 'offline' && connState !== 'offline') return false
+      if (statusFilter === 'pending' && connState !== 'pending') return false
       if (q && !`${n.name} ${n.address}`.toLowerCase().includes(q)) return false
       return true
     })
@@ -206,6 +215,7 @@ export function NodesPage() {
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-11 w-full" />
             ))}
+            <SlowLoadHint loading={isLoading && nodes.length === 0} onRetry={() => void refetch()} />
           </CardContent>
         </Card>
       ) : isError ? (
@@ -251,10 +261,23 @@ export function NodesPage() {
                   { value: 'all', label: `全部 (${nodes.length})` },
                   { value: 'online', label: `在线 (${onlineCount})` },
                   { value: 'offline', label: `离线 (${offlineCount})` },
+                  ...(pendingCount > 0
+                    ? [{ value: 'pending' as const, label: `等待接入 (${pendingCount})` }]
+                    : []),
                 ]}
               />
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {nodes.length >= 2 && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setReorderOpen(true)}
+                >
+                  <ArrowUpDown className="size-3.5" />
+                  调整顺序
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="xs"
@@ -401,25 +424,54 @@ export function NodesPage() {
                           />
                         </TableCell>
                         <TableCell>
-                          {n.online ? (
-                            <Badge variant="success">
-                              <StatusDot variant="success" />
-                              在线
-                            </Badge>
-                          ) : (
-                            <Badge variant="destructive">
-                              <StatusDot variant="destructive" />
-                              离线
-                            </Badge>
-                          )}
+                          {(() => {
+                            const connState = getNodeConnectionState(n)
+                            if (connState === 'online') {
+                              return (
+                                <Badge variant="success">
+                                  <StatusDot variant="success" />
+                                  在线
+                                </Badge>
+                              )
+                            }
+                            if (connState === 'pending') {
+                              return (
+                                <Badge variant="warning" title="尚未安装 Agent">
+                                  <StatusDot variant="warning" />
+                                  等待接入
+                                </Badge>
+                              )
+                            }
+                            return (
+                              <Badge variant="destructive">
+                                <StatusDot variant="destructive" />
+                                离线
+                              </Badge>
+                            )
+                          })()}
                           <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                            <span className="truncate">{fmtTime(n.last_seen_at, 'relative')}</span>
+                            {getNodeConnectionState(n) === 'pending' ? (
+                              <>
+                                <span className="truncate">尚未安装 Agent</span>
+                                <Link
+                                  to="/nodes/$nodeId"
+                                  params={{ nodeId: String(n.id) }}
+                                  search={{ tab: 'settings' }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-primary-ink hover:underline"
+                                >
+                                  安装命令
+                                </Link>
+                              </>
+                            ) : (
+                              <span className="truncate">{fmtTime(n.last_seen_at, 'relative')}</span>
+                            )}
                             {n.quota_exceeded && n.quota_action === 'disable_inbounds' ? (
                               <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
                                 超额暂停
                               </Badge>
                             ) : null}
-                            {!revOk ? (
+                            {getNodeConnectionState(n) !== 'pending' && !revOk ? (
                               <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
                                 同步中
                               </Badge>
@@ -520,6 +572,7 @@ export function NodesPage() {
       )}
 
       <CreateNodeDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <ReorderNodesDialog open={reorderOpen} onOpenChange={setReorderOpen} nodes={nodes} />
       <BatchUpgradeDialog
         open={batchDialogOpen}
         onOpenChange={setBatchDialogOpen}

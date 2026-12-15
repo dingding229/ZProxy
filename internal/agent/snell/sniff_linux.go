@@ -1614,6 +1614,15 @@ func (s *snellSniffer) resolveBinding(network string, srcAddr, origDst netip.Add
 }
 
 func (s *snellSniffer) logAccessRecord(rec accesslog.Record) {
+	if rec.Source == "" && rec.Inbound != "" && rec.UserID > 0 {
+		var flowStart time.Time
+		if rec.Time != "" {
+			if parsed, err := time.Parse(time.RFC3339, rec.Time); err == nil {
+				flowStart = parsed
+			}
+		}
+		rec.Source = s.ctrl.resolveSource(rec.Inbound, rec.UserID, flowStart)
+	}
 	s.ctrl.mu.Lock()
 	al := s.ctrl.accessLog
 	s.ctrl.mu.Unlock()

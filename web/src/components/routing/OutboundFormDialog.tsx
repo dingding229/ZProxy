@@ -15,6 +15,7 @@ import { useNodes } from '@/api/nodes'
 import { useAllInbounds } from '@/api/inbounds'
 import type { Inbound } from '@/api/types'
 import { useUsers } from '@/api/users'
+import { getInboundDisplayName } from '@/lib/protocols'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -235,7 +236,7 @@ export function OutboundFormDialog({
     () =>
       inbounds.map((inb: Inbound) => ({
         value: String(inb.id),
-        label: `${inb.tag} (${inb.protocol.toUpperCase()} :${inb.port})`,
+        label: `${getInboundDisplayName(inb)} (${inb.protocol.toUpperCase()} :${inb.port})`,
         badge: nodeNameMap.get(inb.node_id) ?? `节点 #${inb.node_id}`,
       })),
     [inbounds, nodeNameMap],

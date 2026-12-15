@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CREATE_NODE_TIMEOUT_MS } from '@/lib/requestTimeout'
 import { request, requestJSON } from './http'
 import {
-  batchNodeMetricsResponseSchema,
   nodeMetricsResponseSchema,
   resyncNodeResponseSchema,
   type NodeMetricsResponse,
@@ -21,6 +21,8 @@ import {
   type NodeQuotaReport,
   type NodeStatusResponse,
   type NodeUpgradeResponse,
+  type RelayAddressDetectReq,
+  type RelayAddressDetectResponse,
   type ResetTokenResponse,
 } from './types/nodes'
 
@@ -31,8 +33,6 @@ export const nodeKeys = {
   detail: (id: number) => ['nodes', id] as const,
   status: (id: number) => ['nodes', id, 'status'] as const,
   metrics: (id: number, minutes: number) => ['nodes', id, 'metrics', minutes] as const,
-  batchMetrics: (ids: number[], minutes: number) =>
-    ['nodes', 'metrics', 'batch', ids.join(','), minutes] as const,
   quota: (id: number) => ['nodes', id, 'quota'] as const,
   upgrade: (id: number) => ['nodes', id, 'upgrade'] as const,
   diag: (id: number) => ['nodes', id, 'diag'] as const,
@@ -40,16 +40,23 @@ export const nodeKeys = {
 }
 
 export const nodesApi = {
-  listNodes() {
-    return request<{ nodes: NodeItem[] }>('api/nodes')
+  listNodes(signal?: AbortSignal) {
+    return request<{ nodes: NodeItem[] }>('api/nodes', { signal })
   },
-  getNode(id: number) {
-    return request<NodeItem>(`api/nodes/${id}`)
+  getNode(id: number, signal?: AbortSignal) {
+    return request<NodeItem>(`api/nodes/${id}`, { signal })
   },
-  createNode(name: string, address: string, extra?: { country_code?: string; egress_ips?: string } & NodeQuotaPatch) {
+  createNode(
+    name: string,
+    address: string,
+    extra?: { country_code?: string; egress_ips?: string } & NodeQuotaPatch,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ) {
     return request<CreateNodeResponse>('api/nodes', {
       method: 'POST',
       body: { name, address, ...extra },
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? CREATE_NODE_TIMEOUT_MS,
     })
   },
   updateNode(
@@ -85,6 +92,12 @@ export const nodesApi = {
       body: {},
     })
   },
+  reorderNodes(ids: number[]) {
+    return request<{ ok: boolean; updated: number }>('api/nodes/reorder', {
+      method: 'PUT',
+      body: { ids },
+    })
+  },
   resetNodeToken(id: number) {
     return request<ResetTokenResponse>(`api/nodes/${id}/token`, {
       method: 'POST',
@@ -99,23 +112,21 @@ export const nodesApi = {
       signal,
     })
   },
-  async getBatchNodeMetrics(
-    ids: number[],
-    minutes = 15,
-    signal?: AbortSignal,
-  ): Promise<Record<string, NodeMetricsResponse>> {
-    if (ids.length === 0) return {}
-    const res = await requestJSON(
-      `api/nodes/metrics?ids=${ids.join(',')}&minutes=${minutes}`,
-      batchNodeMetricsResponseSchema,
-      { signal },
-    )
-    return res.metrics
-  },
   resyncNode(id: number): Promise<ResyncNodeResponse> {
     return requestJSON(`api/nodes/${id}/resync`, resyncNodeResponseSchema, {
       method: 'POST',
       body: {},
+    })
+  },
+  detectRelayAddress(
+    id: number,
+    body?: RelayAddressDetectReq,
+    signal?: AbortSignal,
+  ): Promise<RelayAddressDetectResponse> {
+    return request<RelayAddressDetectResponse>(`api/nodes/${id}/relay-address/detect`, {
+      method: 'POST',
+      body: body ?? {},
+      signal,
     })
   },
   listAgentReleases() {
@@ -162,7 +173,7 @@ export const nodesApi = {
 export function useNodes() {
   return useQuery({
     queryKey: nodeKeys.all,
-    queryFn: async () => (await nodesApi.listNodes()).nodes ?? [],
+    queryFn: async ({ signal }) => (await nodesApi.listNodes(signal)).nodes ?? [],
     refetchInterval: (query) => {
       const list = query.state.data
       if (Array.isArray(list) && list.some((n) => isUpgradeInProgress(n.upgrade_state))) {
@@ -247,11 +258,15 @@ export function useBatchUpgradeNodes() {
   })
 }
 
-export function useNode(id: number) {
+export function useNode(
+  id: number,
+  options?: { enabled?: boolean; refetchInterval?: number | false },
+) {
   return useQuery({
     queryKey: nodeKeys.detail(id),
-    queryFn: () => nodesApi.getNode(id),
-    refetchInterval: 10_000,
+    queryFn: ({ signal }) => nodesApi.getNode(id, signal),
+    enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
+    refetchInterval: options?.refetchInterval ?? 10_000,
   })
 }
 
@@ -292,12 +307,14 @@ export function useResyncNode(id: number) {
 export function useCreateNode() {
   const qc = useQueryClient()
   return useMutation({
+    retry: false,
     mutationFn: ({
       name,
       address,
+      signal,
       ...extra
-    }: { name: string; address: string; country_code?: string } & NodeQuotaPatch) =>
-      nodesApi.createNode(name, address, extra),
+    }: { name: string; address: string; country_code?: string; signal?: AbortSignal } & NodeQuotaPatch) =>
+      nodesApi.createNode(name, address, extra, { signal }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
@@ -387,6 +404,19 @@ export function useNodeDiag(id: number, options?: { enabled?: boolean }) {
     queryFn: () => nodesApi.getNodeDiag(id),
     enabled: (options?.enabled ?? true) && Number.isInteger(id) && id > 0,
     staleTime: 10_000,
+  })
+}
+
+export function useReorderNodes() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: number[]) => nodesApi.reorderNodes(ids),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: nodeKeys.all })
+      void qc.invalidateQueries({ queryKey: ['probe-matrix'] })
+      void qc.invalidateQueries({ queryKey: ['traffic'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
   })
 }
 

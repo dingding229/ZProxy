@@ -1,10 +1,18 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Inbox, Plus } from 'lucide-react'
+import { ArrowUpDown, Inbox, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { formatInboundDeleteError, useAllInbounds, useDeleteInbound } from '@/api/inbounds'
+import {
+  cycleInboundSort,
+  parseInboundSortParams,
+  pickDefaultReorderNodeId,
+  sortInboundsForTable,
+  type InboundSortDir,
+  type InboundTableSortKey,
+} from '@/lib/inboundOrder'
 import { getInboundDisplayName, PROTOCOL_LIST } from '@/lib/protocols'
 import { formatPortRange } from '@/lib/relays'
 import { useUrlParam } from '@/lib/useUrlParams'
@@ -14,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -25,6 +34,12 @@ const InboundFormDialog = lazy(() =>
   })),
 )
 
+const ReorderInboundsDialog = lazy(() =>
+  import('@/components/inbounds/ReorderInboundsDialog').then((m) => ({
+    default: m.ReorderInboundsDialog,
+  })),
+)
+
 export function InboundsPage() {
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterProto, setFilterProto] = useUrlParam('proto', 'all')
@@ -32,9 +47,17 @@ export function InboundsPage() {
     'flat',
     'grouped',
   ] as const)
+  const [rawSortBy, setRawSortBy] = useUrlParam('sort', '')
+  const [rawSortDir, setRawSortDir] = useUrlParam('dir', '')
+  const { sortBy, sortDir } = useMemo(
+    () => parseInboundSortParams(rawSortBy, rawSortDir),
+    [rawSortBy, rawSortDir],
+  )
   const [formOpen, setFormOpen] = useState(false)
   const [editId, setEditId] = useState<number | null>(null)
   const [defaultNodeId, setDefaultNodeId] = useState<number | undefined>(undefined)
+  const [reorderOpen, setReorderOpen] = useState(false)
+  const [reorderNodeId, setReorderNodeId] = useState<number>(0)
   const [deleteTarget, setDeleteTarget] = useState<AggregatedInbound | null>(null)
 
   const nodesQ = useNodes()
@@ -80,6 +103,11 @@ export function InboundsPage() {
     }))
   }, [inboundsQ.data?.inbounds, nodeNameMap])
 
+  const sortedFlat = useMemo(
+    () => sortInboundsForTable(filtered, sortBy, sortDir),
+    [filtered, sortBy, sortDir],
+  )
+
   const groupedByNode = useMemo(() => {
     const map = new Map<number, { nodeId: number; nodeName: string; items: AggregatedInbound[] }>()
     for (const ib of filtered) {
@@ -87,8 +115,11 @@ export function InboundsPage() {
       g.items.push(ib)
       map.set(ib.node_id, g)
     }
-    return Array.from(map.values())
-  }, [filtered])
+    return Array.from(map.values()).map((g) => ({
+      ...g,
+      items: sortInboundsForTable(g.items, sortBy, sortDir),
+    }))
+  }, [filtered, sortBy, sortDir])
 
   const openCreate = (nodeId?: number) => {
     setEditId(null)
@@ -100,6 +131,26 @@ export function InboundsPage() {
     setEditId(id)
     setDefaultNodeId(undefined)
     setFormOpen(true)
+  }
+
+  const openReorder = (nodeId?: number) => {
+    const initial =
+      nodeId && nodeId > 0
+        ? nodeId
+        : pickDefaultReorderNodeId(nodes, filtered, filterNode)
+    setReorderNodeId(initial)
+    setReorderOpen(true)
+  }
+
+  const handleToggleSort = (key: InboundTableSortKey) => {
+    const next = cycleInboundSort(sortBy, sortDir, key)
+    setRawSortBy(next.sortBy)
+    setRawSortDir(next.sortDir)
+  }
+
+  const handleSelectSort = (nextKey: InboundTableSortKey | '', nextDir: InboundSortDir | '') => {
+    setRawSortBy(nextKey)
+    setRawSortDir(nextDir)
   }
 
   const handleDelete = async () => {
@@ -123,6 +174,10 @@ export function InboundsPage() {
       items={items}
       hideNodeCol={hideNodeCol}
       userNameMap={userNameMap}
+      sortBy={sortBy}
+      sortDir={sortDir}
+      onToggleSort={handleToggleSort}
+      onSelectSort={handleSelectSort}
       onEdit={openEdit}
       onDelete={setDeleteTarget}
     />
@@ -137,10 +192,20 @@ export function InboundsPage() {
             管理各节点协议监听、用户授权与访问日志
           </p>
         </div>
-        <Button variant="default" disabled={nodes.length === 0} onClick={() => openCreate()}>
-          <Plus />
-          新建入站
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            disabled={nodes.length === 0}
+            onClick={() => openReorder()}
+          >
+            <ArrowUpDown />
+            调整顺序
+          </Button>
+          <Button variant="default" disabled={nodes.length === 0} onClick={() => openCreate()}>
+            <Plus />
+            新建入站
+          </Button>
+        </div>
       </div>
 
       {isLoading ? (
@@ -150,6 +215,13 @@ export function InboundsPage() {
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-11 w-full" />
             ))}
+            <SlowLoadHint
+              loading={isLoading}
+              onRetry={() => {
+                void nodesQ.refetch()
+                void inboundsQ.refetch()
+              }}
+            />
           </CardContent>
         </Card>
       ) : nodesQ.isError || inboundsQ.isError ? (
@@ -240,7 +312,7 @@ export function InboundsPage() {
               </span>
             </div>
 
-            {viewMode === 'flat' && renderTable(filtered)}
+            {viewMode === 'flat' && renderTable(sortedFlat)}
           </Card>
 
           {viewMode === 'grouped' && (
@@ -259,10 +331,16 @@ export function InboundsPage() {
                         <CardTitle>{g.nodeName}</CardTitle>
                         <Badge>{g.items.length} 个入站</Badge>
                       </div>
-                      <Button variant="outline" size="xs" onClick={() => openCreate(g.nodeId)}>
-                        <Plus />
-                        添加入站
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        <Button variant="outline" size="xs" onClick={() => openReorder(g.nodeId)}>
+                          <ArrowUpDown />
+                          调整顺序
+                        </Button>
+                        <Button variant="outline" size="xs" onClick={() => openCreate(g.nodeId)}>
+                          <Plus />
+                          添加入站
+                        </Button>
+                      </div>
                     </CardHeader>
                     {renderTable(g.items, true)}
                   </Card>
@@ -280,6 +358,17 @@ export function InboundsPage() {
             onOpenChange={setFormOpen}
             editId={editId}
             defaultNodeId={defaultNodeId}
+          />
+        </Suspense>
+      )}
+
+      {reorderOpen && (
+        <Suspense fallback={null}>
+          <ReorderInboundsDialog
+            open={reorderOpen}
+            onOpenChange={setReorderOpen}
+            nodes={nodes}
+            initialNodeId={reorderNodeId}
           />
         </Suspense>
       )}

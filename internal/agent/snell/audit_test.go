@@ -236,7 +236,7 @@ func TestAuditControllerHandleCompletedFlowClearsSource(t *testing.T) {
 	ctrl.handleCompletedFlow(CompletedFlow{
 		Slot:       1,
 		Network:    "tcp",
-		Source:     "[2a12:a303:102::10a0]:54321",
+		Source:     "[2001:db8:102::10a0]:54321",
 		DestIP:     "93.184.216.34",
 		DestPort:   443,
 		Up:         1234,

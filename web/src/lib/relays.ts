@@ -322,7 +322,7 @@ export function isUdpOnlyForward(fwd: Pick<Forward, 'network'> | null | undefine
 }
 
 export interface SingleHopLatencySummary {
-  kind: 'disabled' | 'pending' | 'ok' | 'dns_only' | 'error'
+  kind: 'disabled' | 'no_users' | 'pending' | 'ok' | 'dns_only' | 'error'
   minMs?: number
   okCount: number
   totalCount: number
@@ -398,6 +398,15 @@ export function summarizeForwardOwnLatency(fwd: Forward): SingleHopLatencySummar
   }
 
   if (!hasAnySample) {
+    if (fwd.no_assigned_users) {
+      return {
+        kind: 'no_users',
+        okCount: 0,
+        totalCount: effectiveAddrs.length,
+        checkedAt: 0,
+        targets,
+      }
+    }
     return {
       kind: 'pending',
       okCount: 0,
@@ -444,7 +453,7 @@ export interface ChainHopLatencyEntry {
 
 export interface ForwardLatencySummary {
   isMultiHop: boolean
-  kind: 'disabled' | 'partial_disabled' | 'pending' | 'ok' | 'dns_only' | 'error'
+  kind: 'disabled' | 'partial_disabled' | 'no_users' | 'pending' | 'ok' | 'dns_only' | 'error'
   latencyMs?: number
   okCount: number
   totalCount: number
@@ -535,6 +544,19 @@ export function summarizeForwardLatency(
     }
   }
 
+  const anyNoUsers = hops.some((h) => h.summary?.kind === 'no_users')
+  if (anyNoUsers) {
+    return {
+      isMultiHop: true,
+      kind: 'no_users',
+      okCount: hops.filter((h) => h.summary?.kind === 'ok' || h.summary?.kind === 'dns_only').length,
+      totalCount: hops.length,
+      checkedAt: latestCheckedAt,
+      ownSummary,
+      hops,
+    }
+  }
+
   const anyPending = hops.some((h) => h.summary?.kind === 'pending')
   if (anyPending) {
     return {
@@ -575,7 +597,7 @@ export function summarizeForwardLatency(
   }
 }
 
-/** 格式化转发的下游目标链路（不含本层），用于「目标」列：如 `JP-Relay → 🇯🇵 V.PS JP | Snell :30000` */
+/** 格式化转发的下游目标链路（不含本层），用于「目标」列：如 `JP-Relay → 🇯🇵 Demo JP | Snell :30000` */
 export function formatForwardTargetChain(
   fwd: Forward,
   options?: { includePorts?: boolean },
@@ -585,7 +607,7 @@ export function formatForwardTargetChain(
   return segs.map((s) => s.text).join(' → ')
 }
 
-/** 格式化上游转发在下拉选择器中的完整链路标签：如 `JP-Relay :20001 → 🇯🇵 V.PS JP | Snell` */
+/** 格式化上游转发在下拉选择器中的完整链路标签：如 `JP-Relay :20001 → 🇯🇵 Demo JP | Snell` */
 export function formatUpstreamForwardOptionLabel(fwd: Forward): string {
   const selfSeg = `${fwd.node_name} :${formatPortRange(fwd.port, fwd.port_end)}`
   const rest = formatForwardTargetChain(fwd, { includePorts: true })

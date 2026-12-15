@@ -32,8 +32,44 @@ export const statsOverviewResponseSchema = z.object({
   nodes: z.array(nodeTrafficSummarySchema),
   users: z.array(overviewUserTrafficSchema),
   online_users: z.number().int(),
+  yesterday_same_time: trafficPairSchema.nullish(),
+  last_month_same_time: trafficPairSchema.nullish(),
+  today_peak_bps: z.number().int().optional().default(0),
 })
 export type StatsOverviewResponse = z.infer<typeof statsOverviewResponseSchema>
+
+export const subNodeStatsRangeSchema = z.enum(['today', '7d', 'month'])
+export type SubNodeStatsRange = z.infer<typeof subNodeStatsRangeSchema>
+
+export const subNodeTrafficItemSchema = z.object({
+  id: z.number().int(),
+  kind: z.enum(['direct', 'relay']),
+  display_name: z.string(),
+  protocol: z.string(),
+  inbound_id: z.number().int(),
+  forward_id: z.number().int().nullish(),
+  landing_node_id: z.number().int(),
+  landing_node_name: z.string(),
+  relay_node_id: z.number().int().optional(),
+  relay_node_name: z.string().optional(),
+  visible: z.boolean(),
+  disabled: z.boolean(),
+  up: z.number().int(),
+  down: z.number().int(),
+  estimated: z.boolean(),
+})
+export type SubNodeTrafficItem = z.infer<typeof subNodeTrafficItemSchema>
+
+export const statsSubNodesResponseSchema = z.object({
+  range: subNodeStatsRangeSchema,
+  from: z.number().int(),
+  to: z.number().int(),
+  total_up: z.number().int(),
+  total_down: z.number().int(),
+  has_estimated: z.boolean(),
+  items: z.array(subNodeTrafficItemSchema).nullable().transform((v) => v ?? []),
+})
+export type StatsSubNodesResponse = z.infer<typeof statsSubNodesResponseSchema>
 
 export const trafficGranularitySchema = z.enum(['hour', 'day'])
 export type TrafficGranularity = z.infer<typeof trafficGranularitySchema>

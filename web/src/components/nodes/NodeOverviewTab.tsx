@@ -2,7 +2,8 @@ import { Link } from '@tanstack/react-router'
 import type { Heartbeat, NodeItem } from '@/api/nodes'
 import type { Inbound } from '@/api/types'
 import { fmtBytes, fmtPct } from '@/lib/format'
-import { formatInboundListen } from '@/lib/protocols'
+import { getNodeAccessControlDisplay } from '@/lib/nodeStatus'
+import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { Sparkline } from '@/components/charts/Sparkline'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
@@ -138,39 +139,24 @@ export function NodeOverviewTab({
                 <div className="text-[11px] text-muted-foreground">访问控制模式</div>
                 <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   {(() => {
-                    const applied =
-                      node.access_control_applied_mode ?? node.access_control_effective_mode ?? 'unknown'
-                    const desiredLabel =
-                      node.access_control_desired_mode === 'remote_dns_compat' ? '远端 DNS 兼容' : '严格模式'
-                    if (applied === 'unknown') {
-                      return (
-                        <>
-                          <span className="text-[14px] font-bold text-muted-foreground">未知</span>
-                          <span className="text-[11px] text-muted-foreground">
-                            期望：{desiredLabel}（节点离线或未下发最新配置）
-                          </span>
-                        </>
-                      )
-                    }
-                    if (applied === 'remote_dns_compat') {
-                      return (
-                        <>
-                          <span className="text-[14px] font-bold text-foreground">远端 DNS 兼容</span>
-                          {node.access_control_applied_rev ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              已下发 rev {node.access_control_applied_rev}
-                            </span>
-                          ) : null}
-                        </>
-                      )
-                    }
+                    const ac = getNodeAccessControlDisplay(node)
                     return (
                       <>
-                        <span className="text-[14px] font-bold text-foreground">严格模式</span>
-                        {node.access_control_applied_rev ? (
+                        <span
+                          className={
+                            ac.muted
+                              ? 'text-[14px] font-bold text-muted-foreground'
+                              : 'text-[14px] font-bold text-foreground'
+                          }
+                        >
+                          {ac.label}
+                        </span>
+                        {!ac.muted && node.access_control_applied_rev ? (
                           <span className="text-[11px] text-muted-foreground">
                             已下发 rev {node.access_control_applied_rev}
                           </span>
+                        ) : ac.hint ? (
+                          <span className="text-[11px] text-muted-foreground">{ac.hint}</span>
                         ) : null}
                       </>
                     )
@@ -252,8 +238,8 @@ export function NodeOverviewTab({
                     className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 hover:text-primary-ink"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="tabular-mono truncate text-[13px] font-semibold text-foreground">
-                        {ib.tag}
+                      <span className="truncate text-[13px] font-semibold text-foreground">
+                        {getInboundDisplayName(ib)}
                       </span>
                       <ProtocolBadge protocol={ib.protocol} />
                       {!ib.enabled && <Badge variant="default">已停用</Badge>}

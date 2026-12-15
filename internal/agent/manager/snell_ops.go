@@ -49,6 +49,23 @@ func (m *Manager) ListSnellConns(userID int64) []wire.ConnInfo {
 	return m.snellMgr.ListConnections(userID)
 }
 
+func (m *Manager) ListSnellConnsCached(userID int64) []wire.ConnInfo {
+	if m.snellMgr == nil {
+		return nil
+	}
+	all := m.snellMgr.ListConnectionsCached(0)
+	if userID <= 0 || len(all) == 0 {
+		return all
+	}
+	out := make([]wire.ConnInfo, 0, len(all))
+	for _, c := range all {
+		if c.UserID == userID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (m *Manager) KillSnellConns(ids []string) {
 	if m.snellMgr == nil {
 		return

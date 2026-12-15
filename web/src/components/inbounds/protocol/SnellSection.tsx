@@ -1,5 +1,6 @@
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, Dices } from 'lucide-react'
 import type { SnellMode } from '@/api/types'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
@@ -7,7 +8,13 @@ import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
 import { ShadowTLSSection } from './ShadowTLSSection'
 
-export function SnellSection({ form }: SectionProps) {
+export function SnellSection({
+  form,
+  isEdit,
+  nodeId,
+  randomPortBusy,
+  onRequestRandomRange,
+}: SectionProps) {
   const version = form.watch('snell.version')
   const mode = form.watch('snell.mode')
   const obfs = form.watch('snell.obfs')
@@ -104,20 +111,47 @@ export function SnellSection({ form }: SectionProps) {
 
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="ib-snell-pend">端口范围结束</Label>
-        <Input
-          id="ib-snell-pend"
-          type="number"
-          min={1}
-          max={65535}
-          className="tabular-mono"
-          value={portRangeEnd}
-          onChange={(e) => form.setValue('snell.portRangeEnd', e.target.value, { shouldDirty: true })}
-          placeholder="30100"
-        />
+        <div className="flex items-center gap-1.5">
+          <Input
+            id="ib-snell-pend"
+            type="number"
+            min={1}
+            max={65535}
+            className="tabular-mono min-w-0 flex-1"
+            value={portRangeEnd}
+            onChange={(e) => form.setValue('snell.portRangeEnd', e.target.value, { shouldDirty: true })}
+            placeholder="30100"
+          />
+          {onRequestRandomRange && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={randomPortBusy || !nodeId || nodeId <= 0}
+              title={!nodeId || nodeId <= 0 ? '请先选择所属节点' : '随机生成一段连续可用端口'}
+              aria-label="随机生成可用端口范围"
+              onClick={() =>
+                onRequestRandomRange({
+                  network: 'tcp+udp',
+                  startField: 'snell.portRangeStart',
+                  endField: 'snell.portRangeEnd',
+                  defaultCount: 101,
+                })
+              }
+            >
+              <Dices className="size-3.5" />
+              随机
+            </Button>
+          )}
+        </div>
         {snellErrors?.portRangeEnd?.message ? (
           <p className="text-[12px] text-destructive">{snellErrors.portRangeEnd.message}</p>
         ) : (
-          <span className="text-[12px] text-muted-foreground">每名授权用户在该范围内分配一个独占端口</span>
+          <span className="text-[12px] text-muted-foreground">
+            {isEdit
+              ? '每名授权用户独占一个端口；修改端口后客户端需要更新订阅'
+              : '每名授权用户在该范围内分配一个独占端口'}
+          </span>
         )}
       </div>
 

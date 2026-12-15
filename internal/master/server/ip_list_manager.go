@@ -212,11 +212,29 @@ func (m *ipListManager) enqueueMissingFilesWithRestoreFlag(ctx context.Context, 
 		return 0
 	}
 	var toEnqueue []int64
+	hasGeoList := false
 	for _, l := range lists {
+		if l.Kind == store.IPListKindCountry || l.Kind == store.IPListKindASN {
+			hasGeoList = true
+		}
 		if l.SHA256 == "" || !m.files.Exists(l.SHA256) {
 			toEnqueue = append(toEnqueue, l.ID)
 			if l.Enabled {
 				missingEnabled++
+			}
+		}
+	}
+	// GEOFIX：若存在国家/ASN 名单且内置 IP 库数据签名发生变化（如升级后引入 DB-IP Country Lite），自动重编译全部国家/ASN 名单。
+	if hasGeoList && m.ipgeo != nil {
+		if curSig := m.ipgeo.DataSignature(); curSig != "" {
+			savedSig, _ := m.store.GetSetting(ctx, "ipgeo.last_compiled_sig")
+			if savedSig != curSig {
+				for _, l := range lists {
+					if l.Kind == store.IPListKindCountry || l.Kind == store.IPListKindASN {
+						toEnqueue = append(toEnqueue, l.ID)
+					}
+				}
+				_ = m.store.SetSetting(ctx, "ipgeo.last_compiled_sig", curSig)
 			}
 		}
 	}
@@ -385,6 +403,11 @@ func (m *ipListManager) OnIPGeoUpdated() {
 	for _, l := range lists {
 		if l.Kind == store.IPListKindCountry || l.Kind == store.IPListKindASN {
 			m.EnqueueRefresh(l.ID)
+		}
+	}
+	if m.ipgeo != nil {
+		if curSig := m.ipgeo.DataSignature(); curSig != "" {
+			_ = m.store.SetSetting(ctx, "ipgeo.last_compiled_sig", curSig)
 		}
 	}
 }

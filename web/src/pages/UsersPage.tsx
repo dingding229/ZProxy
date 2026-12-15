@@ -17,6 +17,7 @@ import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -182,6 +183,7 @@ export function UsersPage() {
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-11 w-full" />
             ))}
+            <SlowLoadHint loading={usersQ.isLoading && users.length === 0} onRetry={() => void usersQ.refetch()} />
           </CardContent>
         </Card>
       ) : usersQ.isError ? (

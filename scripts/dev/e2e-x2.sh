@@ -265,7 +265,7 @@ PYEOF")" || fail "creating X2 inbounds failed"
 read -r SPLIT_XHTTP_ID SPLIT_REALITY_ID <<<"$SPLIT_IDS"
 echo "Created 16 X2 inbounds (split_xhttp=$SPLIT_XHTTP_ID, split_reality=$SPLIT_REALITY_ID) & verified auto-fallback + 409 + redaction"
 
-bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-x2-plan" "$A_ID" "$B_ID" >/dev/null
+bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-x2-plan" "$A_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "X2 inbounds not applied"
 
 echo "[3/7] Starting $NGINX_CTR ($NGINX_IMAGE) with h2c grpc_pass for plaintext XHTTP & #12 uplink..."

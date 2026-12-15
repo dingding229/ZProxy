@@ -16,6 +16,7 @@ import { MaskedSecret } from '@/components/ui/masked-secret'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ForwardListenCell, ForwardStatusBadge } from '@/components/forwards/ForwardShared'
+import { InboundSocksAccountsSection } from '@/components/inbounds/InboundSocksAccountsSection'
 
 export function InboundDetailExtraCards({
   ib,
@@ -93,6 +94,22 @@ export function InboundDetailExtraCards({
           </CardHeader>
           <CardContent>
             <MaskedSecret label="vless_encryption（客户端）" value={ib.vless_encryption} />
+          </CardContent>
+        </Card>
+      )}
+
+      {ib.protocol === 'socks5' && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>用户账号</CardTitle>
+              <CardDescription>
+                列出当前有权使用该 Socks5 入站的用户账号，修改后会同步到该用户的所有 Socks5 入站
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <InboundSocksAccountsSection inboundId={ib.id} />
           </CardContent>
         </Card>
       )}

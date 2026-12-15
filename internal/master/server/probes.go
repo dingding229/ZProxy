@@ -72,9 +72,13 @@ func (s *Server) registerProbeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/nodes/{id}/probe/reality", s.handleProbeReality)
 	mux.HandleFunc("GET /api/probe/reality-candidates", s.handleRealityCandidates)
 
+	// RELAYADDR: 自动识别中转专用地址
+	mux.HandleFunc("POST /api/nodes/{id}/relay-address/detect", s.handleDetectRelayAddress)
+
 	// E6: 节点周期延迟探测
 	mux.HandleFunc("GET /api/probe-targets", s.handleListProbeTargets)
 	mux.HandleFunc("POST /api/probe-targets", s.handleCreateProbeTarget)
+	mux.HandleFunc("POST /api/probe-targets/batch", s.handleCreateProbeTargetsBatch)
 	mux.HandleFunc("PUT /api/probe-targets/{id}", s.handleUpdateProbeTarget)
 	mux.HandleFunc("DELETE /api/probe-targets/{id}", s.handleDeleteProbeTarget)
 	mux.HandleFunc("GET /api/probe-settings", s.handleGetProbeSettings)
@@ -251,15 +255,16 @@ func (s *Server) handleProbeReality(w http.ResponseWriter, r *http.Request) {
 // ---------- E6: 周期延迟探测目标与设置 ----------
 
 type probeTargetDTO struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	NodeID    *int64 `json:"node_id"`
-	NodeName  string `json:"node_name,omitempty"`
-	Addr      string `json:"addr"`
-	Port      int    `json:"port"`
-	Enabled   bool   `json:"enabled"`
-	CreatedAt int64  `json:"created_at"`
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	Kind        string  `json:"kind"`
+	NodeID      *int64  `json:"node_id"`
+	NodeName    string  `json:"node_name,omitempty"`
+	Addr        string  `json:"addr"`
+	Port        int     `json:"port"`
+	Enabled     bool    `json:"enabled"`
+	CreatedAt   int64   `json:"created_at"`
+	SelfNodeIDs []int64 `json:"self_node_ids,omitempty"`
 }
 
 func (s *Server) handleGetProbeSettings(w http.ResponseWriter, r *http.Request) {
@@ -430,7 +435,7 @@ func (s *Server) handleProbeMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 	mTargets := make([]probeTargetDTO, 0, len(targets))
 	for _, t := range targets {
-		mTargets = append(mTargets, toProbeTargetDTO(t, nodeNames))
+		mTargets = append(mTargets, toProbeTargetDTO(t, nodes, nodeNames))
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

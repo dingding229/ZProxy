@@ -4,6 +4,7 @@ import { ApiError } from '@/api/http'
 import type { ProtocolId } from '@/lib/protocols'
 import { PROTOCOL_ADAPTERS } from './protocol'
 import { TRANSPORT_ADAPTERS } from './transport'
+import { resolveEditAccessLog } from './inboundDefaults'
 import { createDefaultInboundFormValues, type InboundFormValues } from './types'
 
 const TAG_RE = /^[a-z0-9-]{1,32}$/
@@ -34,7 +35,7 @@ export function buildInboundFormFromDetail(d: Inbound): InboundFormValues {
   next.listen = d.listen || '::'
   next.port = String(d.port)
   next.publicPort = d.public_port && d.public_port > 0 ? String(d.public_port) : ''
-  next.accessLog = d.access_log
+  next.accessLog = resolveEditAccessLog(d.access_log)
   next.enabled = d.enabled
   if (d.xhttp_split) {
     next.xhttpSplit = {
@@ -168,8 +169,16 @@ export function mapInboundApiError(
   const lower = msg.toLowerCase()
   if (err.code === 'protocol_not_supported') {
     setError('protocol', { message: msg })
-  } else if (err.code === 'port_conflict') {
-    setError('port', { message: msg || '监听端口与该节点上的其他入站或转发冲突' })
+  } else if (err.code === 'port_conflict' || err.code === 'port_in_use') {
+    if (adapter?.usesPortRange?.(vals)) {
+      if (vals.protocol === 'snell') {
+        setError('snell.portRangeStart', { message: msg })
+      } else {
+        setError('ss2022.portRangeStart', { message: msg })
+      }
+    } else {
+      setError('port', { message: msg || '监听端口与该节点上的其他入站或转发冲突' })
+    }
   } else if (err.code === 'port_range_exhausted') {
     setError('root', { message: '端口范围已用完，请扩大范围' })
   } else if (lower.includes('download_inbound')) {

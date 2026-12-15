@@ -56,5 +56,6 @@ remote "mkdir -p $(printf %q "$DEVDATA/master") $(printf %q "$DEVDATA/agent") $(
   ZPROXY_WATCHDOG_CHECK_MS=$(printf %q "${ZPROXY_WATCHDOG_CHECK_MS:-}") \
   ZPROXY_WATCHDOG_INJECT_STALL_MS=$(printf %q "${ZPROXY_WATCHDOG_INJECT_STALL_MS:-}") \
   ZPROXY_AGENT_TEST_ERROR=$(printf %q "${ZPROXY_AGENT_TEST_ERROR:-}") \
+  ZPROXY_ONLINE_IP_REPORT_SEC=$(printf %q "${ZPROXY_ONLINE_IP_REPORT_SEC:-}") \
   ZPROXY_MASTER_BIN=$(printf %q "${ZPROXY_MASTER_BIN:-}") \
   docker compose -p $(printf %q "$DEV_PROJECT") $PROFILES -f deploy/dev/compose.yml up -d --no-build $SERVICES"

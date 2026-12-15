@@ -10,15 +10,19 @@ BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 remote "mkdir -p $(printf %q "$LOCK_ROOT") $(printf %q "$ZPROXY_BIN_DIR") && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") bash scripts/fetch-snell.sh internal/agent/snell/bundled/bin && flock -w 600 $(printf %q "$LOCK_ROOT/build.lock") \
   docker run --rm -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
-  -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -e OUT_BIN_DIR=$(printf %q "$ZPROXY_BIN_DIR") -e MASTER_BUILD_TAGS=$(printf %q "${MASTER_BUILD_TAGS:-}") $GO_IMAGE sh -ec '
+  -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=0 -e OUT_BIN_DIR=$(printf %q "$ZPROXY_BIN_DIR") -e MASTER_BUILD_TAGS=$(printf %q "${MASTER_BUILD_TAGS:-}") -e RELEASE_PUBLIC_KEYS=$(printf %q "${RELEASE_PUBLIC_KEYS:-}") $GO_IMAGE sh -ec '
   mkdir -p \"\$OUT_BIN_DIR\"
   MASTER_TAG_ARGS=\"\"
   if [ -n \"\$MASTER_BUILD_TAGS\" ]; then
     MASTER_TAG_ARGS=\"-tags \$MASTER_BUILD_TAGS\"
   fi
+  PUB_LDFLAG=\"\"
+  if [ -n \"\$RELEASE_PUBLIC_KEYS\" ]; then
+    PUB_LDFLAG=\"-X zproxy/internal/release.PublicKeys=\$RELEASE_PUBLIC_KEYS\"
+  fi
   for arch in amd64 arm64; do
     GOOS=linux GOARCH=\$arch go build -trimpath \$MASTER_TAG_ARGS \
-      -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME\" \
+      -ldflags \"-s -w -X zproxy/internal/buildinfo.Version=$VERSION -X zproxy/internal/buildinfo.Commit=$COMMIT -X zproxy/internal/buildinfo.BuildTime=$BUILD_TIME \$PUB_LDFLAG\" \
       -o \"\$OUT_BIN_DIR/zproxy-master-linux-\$arch.tmp\" ./cmd/master
     mv -f \"\$OUT_BIN_DIR/zproxy-master-linux-\$arch.tmp\" \"\$OUT_BIN_DIR/zproxy-master-linux-\$arch\"
 

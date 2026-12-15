@@ -14,6 +14,145 @@ import (
 	"zproxy/internal/wire"
 )
 
+const (
+	defaultConnCacheTTL       = 5 * time.Second
+	defaultConnCacheMaxStale  = 30 * time.Second
+	defaultConnScanTimeout    = 1500 * time.Millisecond
+	defaultSourceWindow       = 60 * time.Second
+	defaultSourceMaxRetention = 5 * time.Minute
+)
+
+type sourceIPRecord struct {
+	ip       string
+	lastSeen time.Time
+}
+
+type snellSourceSnapshot struct {
+	sampledAt time.Time
+	window    time.Duration
+	byKey     map[procKey][]sourceIPRecord
+}
+
+func normalizeSnellSourceIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.TrimPrefix(strings.TrimSuffix(s, "]"), "[")
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.Unmap().String()
+	}
+	return ""
+}
+
+func (m *Manager) updateSourceSnapshot(conns []wire.ConnInfo, now time.Time) {
+	win := m.sourceWindow
+	if win <= 0 {
+		win = defaultSourceWindow
+	}
+	retention := m.sourceMaxRetention
+	if retention < win {
+		retention = win
+	}
+	pruneBefore := now.Add(-retention)
+
+	m.sourceMu.Lock()
+	if m.recentSources == nil {
+		m.recentSources = make(map[procKey]map[string]time.Time)
+	}
+	for k, ips := range m.recentSources {
+		for ip, ts := range ips {
+			if ts.Before(pruneBefore) {
+				delete(ips, ip)
+			}
+		}
+		if len(ips) == 0 {
+			delete(m.recentSources, k)
+		}
+	}
+	for _, c := range conns {
+		if c.InboundTag == "" || c.UserID <= 0 {
+			continue
+		}
+		ip := normalizeSnellSourceIP(c.Source)
+		if ip == "" {
+			continue
+		}
+		k := procKey{tag: c.InboundTag, userID: c.UserID}
+		ips := m.recentSources[k]
+		if ips == nil {
+			ips = make(map[string]time.Time, 2)
+			m.recentSources[k] = ips
+		}
+		ips[ip] = now
+	}
+	byKey := make(map[procKey][]sourceIPRecord, len(m.recentSources))
+	for k, ips := range m.recentSources {
+		if len(ips) == 0 {
+			continue
+		}
+		list := make([]sourceIPRecord, 0, len(ips))
+		for ip, ts := range ips {
+			list = append(list, sourceIPRecord{ip: ip, lastSeen: ts})
+		}
+		byKey[k] = list
+	}
+	m.sourceMu.Unlock()
+
+	m.sourceSnap.Store(&snellSourceSnapshot{
+		sampledAt: now,
+		window:    win,
+		byKey:     byKey,
+	})
+}
+
+// LookupUniqueSourceIP 从最近一次只读采样快照中查询 (tag, userID) 的唯一客户端 IP（不带端口）。
+// 无阻塞、无系统调用；仅当快照有效且最近窗口/连接存续期内只出现过单一客户端 IP 时返回该 IP，否则返回空串（不猜测）。
+func (m *Manager) LookupUniqueSourceIP(tag string, userID int64, flowStart time.Time) string {
+	if m == nil || tag == "" || userID <= 0 {
+		return ""
+	}
+	snap := m.sourceSnap.Load()
+	if snap == nil || snap.sampledAt.IsZero() {
+		return ""
+	}
+	now := m.now()
+	maxStale := m.connCacheMaxStale
+	if maxStale <= 0 {
+		maxStale = defaultConnCacheMaxStale
+	}
+	if now.Sub(snap.sampledAt) > maxStale {
+		return ""
+	}
+	recs := snap.byKey[procKey{tag: tag, userID: userID}]
+	if len(recs) == 0 {
+		return ""
+	}
+	win := snap.window
+	if win <= 0 {
+		win = defaultSourceWindow
+	}
+	cutoff := now.Add(-win)
+	if !flowStart.IsZero() && flowStart.Before(cutoff) {
+		cutoff = flowStart
+	}
+	var unique string
+	for _, r := range recs {
+		if r.lastSeen.Before(cutoff) {
+			continue
+		}
+		if unique == "" {
+			unique = r.ip
+		} else if unique != r.ip {
+			return ""
+		}
+	}
+	return unique
+}
+
 type snellConnKey struct {
 	network    string // "tcp" | "udp"
 	localPort  int
@@ -76,11 +215,14 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-func (m *Manager) enumSockets(ports map[int]struct{}) []rawSocket {
-	if m.enumFn != nil {
-		return m.enumFn(ports)
+func (m *Manager) enumSocketsWithErr(ports map[int]struct{}) ([]rawSocket, error) {
+	if m.enumErrFn != nil {
+		return m.enumErrFn(ports)
 	}
-	return enumerateSnellSockets(ports, m.log)
+	if m.enumFn != nil {
+		return m.enumFn(ports), nil
+	}
+	return enumerateSnellSocketsWithErr(ports, m.log)
 }
 
 func (m *Manager) destroyTCP(key snellConnKey) error {
@@ -90,10 +232,37 @@ func (m *Manager) destroyTCP(key snellConnKey) error {
 	return destroyTCPSocket(key)
 }
 
-// ListConnections 枚举当前所有活跃的 Snell 客户端连接（可按 userID 过滤）。
-// 仅在收到 conn.list 请求时按需枚举，不在后台常驻轮询；同时维护首见时间缓存并清理已消失连接。
-func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
-	stlsOut := m.listShadowTLSConnections(userID)
+func (m *Manager) invalidateConnCache() {
+	m.connCacheMu.Lock()
+	m.cachedAt = time.Time{}
+	m.cachedConns = nil
+	m.connCacheMu.Unlock()
+}
+
+func cloneConnSlice(src []wire.ConnInfo) []wire.ConnInfo {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]wire.ConnInfo, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func filterConnsByUser(all []wire.ConnInfo, userID int64) []wire.ConnInfo {
+	if userID <= 0 || len(all) == 0 {
+		return cloneConnSlice(all)
+	}
+	out := make([]wire.ConnInfo, 0, len(all))
+	for _, c := range all {
+		if c.UserID == userID {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *Manager) scanAllConnections() ([]wire.ConnInfo, error) {
+	stlsOut := m.listShadowTLSConnections(0)
 	m.mu.Lock()
 	if m.closed || len(m.portOwners) == 0 {
 		m.mu.Unlock()
@@ -106,7 +275,7 @@ func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
 			}
 			return stlsOut[i].ID < stlsOut[j].ID
 		})
-		return stlsOut
+		return stlsOut, nil
 	}
 	owners := make(map[int]portOwner, len(m.portOwners))
 	ports := make(map[int]struct{}, len(m.portOwners))
@@ -116,7 +285,10 @@ func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
 	}
 	m.mu.Unlock()
 
-	raws := m.enumSockets(ports)
+	raws, err := m.enumSocketsWithErr(ports)
+	if err != nil {
+		return nil, err
+	}
 	nowUnix := m.now().Unix()
 
 	// 在应用 userID 过滤之前，基于全量活跃连接更新并清理首见时间缓存。
@@ -146,15 +318,12 @@ func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
 			delete(m.firstSeen, id)
 		}
 	}
-	out := make([]wire.ConnInfo, 0, len(resolved))
+	out := make([]wire.ConnInfo, 0, len(resolved)+len(stlsOut))
 	for _, item := range resolved {
 		start, seen := m.firstSeen[item.id]
 		if !seen {
 			start = nowUnix
 			m.firstSeen[item.id] = start
-		}
-		if userID > 0 && item.owner.userID != userID {
-			continue
 		}
 		out = append(out, wire.ConnInfo{
 			ID:          item.id,
@@ -177,7 +346,131 @@ func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return out, nil
+}
+
+func (m *Manager) staleOrSTLSFallbackLocked(now time.Time) []wire.ConnInfo {
+	maxStale := m.connCacheMaxStale
+	if maxStale <= 0 {
+		maxStale = defaultConnCacheMaxStale
+	}
+	if !m.cachedAt.IsZero() && now.Sub(m.cachedAt) <= maxStale {
+		return cloneConnSlice(m.cachedConns)
+	}
+	m.cachedAt = time.Time{}
+	m.cachedConns = nil
+	return nil
+}
+
+// ListConnectionsCached 返回所有活跃 Snell 连接的短时缓存快照（供心跳、在线用户与在线 IP 上报共享）。
+// 缓存命中时零系统调用；过期刷新使用 singleflight + 超时保护，失败或超时在 maxStale 窗口内沿用上次快照，不阻塞心跳/上报。
+func (m *Manager) ListConnectionsCached(maxAge time.Duration) []wire.ConnInfo {
+	if maxAge <= 0 {
+		maxAge = m.connCacheTTL
+		if maxAge <= 0 {
+			maxAge = defaultConnCacheTTL
+		}
+	}
+	scanTimeout := m.connScanTimeout
+	if scanTimeout <= 0 {
+		scanTimeout = defaultConnScanTimeout
+	}
+
+	now := m.now()
+	m.connCacheMu.Lock()
+	if !m.cachedAt.IsZero() && now.Sub(m.cachedAt) < maxAge {
+		res := cloneConnSlice(m.cachedConns)
+		m.connCacheMu.Unlock()
+		return res
+	}
+	if m.cacheRefreshing {
+		done := m.cacheRefreshDone
+		m.connCacheMu.Unlock()
+		timer := time.NewTimer(scanTimeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			m.log.Warn("snell connection cache wait timed out, using fallback")
+		}
+		m.connCacheMu.Lock()
+		res := m.staleOrSTLSFallbackLocked(m.now())
+		m.connCacheMu.Unlock()
+		if res != nil {
+			return res
+		}
+		return m.listShadowTLSConnections(0)
+	}
+
+	m.cacheRefreshing = true
+	done := make(chan struct{})
+	m.cacheRefreshDone = done
+	m.connCacheMu.Unlock()
+
+	type scanResult struct {
+		conns []wire.ConnInfo
+		err   error
+	}
+	ch := make(chan scanResult, 1)
+	go func() {
+		conns, err := m.scanAllConnections()
+		finishedAt := m.now()
+		if err == nil {
+			m.updateSourceSnapshot(conns, finishedAt)
+		}
+		m.connCacheMu.Lock()
+		if err == nil {
+			m.cachedConns = conns
+			m.cachedAt = finishedAt
+		}
+		m.cacheRefreshing = false
+		close(done)
+		m.connCacheMu.Unlock()
+		ch <- scanResult{conns: conns, err: err}
+	}()
+
+	timer := time.NewTimer(scanTimeout)
+	select {
+	case res := <-ch:
+		timer.Stop()
+		if res.err == nil {
+			return cloneConnSlice(res.conns)
+		}
+		m.log.Warn("snell socket scan failed, falling back to cached connections", "err", res.err)
+	case <-timer.C:
+		m.log.Warn("snell socket scan timed out, falling back to cached connections", "timeout", scanTimeout)
+	}
+
+	m.connCacheMu.Lock()
+	fallback := m.staleOrSTLSFallbackLocked(m.now())
+	m.connCacheMu.Unlock()
+	if fallback != nil {
+		return fallback
+	}
+	return m.listShadowTLSConnections(0)
+}
+
+// ListConnections 枚举当前所有活跃的 Snell 客户端连接（可按 userID 过滤）。
+// 执行实时扫描并同步刷新短时缓存与首见时间表；扫描失败时在允许窗口内回退到最近快照。
+func (m *Manager) ListConnections(userID int64) []wire.ConnInfo {
+	all, err := m.scanAllConnections()
+	now := m.now()
+	if err != nil {
+		m.log.Warn("snell socket scan failed in ListConnections, falling back to cached snapshot", "err", err)
+		m.connCacheMu.Lock()
+		fallback := m.staleOrSTLSFallbackLocked(now)
+		m.connCacheMu.Unlock()
+		if fallback != nil {
+			return filterConnsByUser(fallback, userID)
+		}
+		return m.listShadowTLSConnections(userID)
+	}
+	m.connCacheMu.Lock()
+	m.cachedConns = all
+	m.cachedAt = now
+	m.connCacheMu.Unlock()
+	m.updateSourceSnapshot(all, now)
+	return filterConnsByUser(all, userID)
 }
 
 // KillConnections 断开指定的 Snell 连接 ID（忽略非 Snell ID）。
@@ -186,6 +479,7 @@ func (m *Manager) KillConnections(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
+	m.invalidateConnCache()
 	m.killShadowTLSConnections(ids)
 	m.mu.Lock()
 	if m.closed || len(m.portOwners) == 0 {

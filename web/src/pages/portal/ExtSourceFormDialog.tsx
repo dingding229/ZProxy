@@ -255,6 +255,12 @@ export function ExtSourceFormDialog({
         const saved = await updateMut.mutateAsync({ id: editingId, body: payload })
         if (saved.last_status === 'error') {
           toast.error(`来源已保存，但解析失败：${saved.last_error || '请检查节点内容'}`)
+        } else if (form.kind === 'manual') {
+          toast.success(
+            saved.skipped_count > 0
+              ? `来源已更新：识别 ${saved.node_count} 个，跳过 ${saved.skipped_count} 行`
+              : `来源已更新：识别 ${saved.node_count} 个，跳过 0 行`,
+          )
         } else {
           toast.success('外部订阅来源已更新')
         }
@@ -262,10 +268,14 @@ export function ExtSourceFormDialog({
         const saved = await createMut.mutateAsync(payload)
         if (saved.last_status === 'error') {
           toast.error(`来源已保存，但解析失败：${saved.last_error || '请检查节点内容'}`)
-        } else {
+        } else if (form.kind === 'manual') {
           toast.success(
-            form.kind === 'url' ? '已添加外部订阅，正在后台拉取节点' : '已添加手动节点来源',
+            saved.skipped_count > 0
+              ? `来源已保存：识别 ${saved.node_count} 个，跳过 ${saved.skipped_count} 行`
+              : `来源已保存：识别 ${saved.node_count} 个，跳过 0 行`,
           )
+        } else {
+          toast.success('已添加外部订阅，正在后台拉取节点')
         }
       }
       onOpenChange(false)
@@ -425,11 +435,14 @@ export function ExtSourceFormDialog({
                 rows={6}
                 value={form.content}
                 onChange={(e) => setForm((f) => ({ ...f, content: e.target.value }))}
-                placeholder={'粘贴多行代理 URI（ss:// vmess:// vless:// trojan:// hy2:// anytls:// socks5:// http://）、Base64 订阅内容、Clash YAML proxies 片段或 sing-box outbounds JSON'}
+                placeholder={
+                  '支持混合粘贴代理 URI、Surge/Loon 节点行（含 [Proxy] 段）、Base64、Clash YAML 或 sing-box JSON，例如：\nDemo = snell, 203.0.113.9, 50004, psk=example-psk, version=5\ntrojan://example-pass@203.0.113.10:443#Demo-Trojan'
+                }
                 className="tabular-mono min-h-[132px] w-full rounded-[6px] border border-border-strong bg-card px-2.5 py-2 text-[12.5px] text-foreground outline-none transition-colors placeholder:text-muted-subtle focus:border-primary focus:ring-2 focus:ring-primary/20"
               />
               <p className="m-0 text-[11.5px] text-muted-foreground">
-                单次内容上限 {formatByteLimit(limits.max_bytes || 2 * 1024 * 1024)}（UTF-8 字节计）。
+                支持 URI 与 Surge/Loon 节点行混合粘贴及 # / ; / // 注释；单次内容上限{' '}
+                {formatByteLimit(limits.max_bytes || 2 * 1024 * 1024)}（UTF-8 字节计）。
               </p>
             </div>
           )}

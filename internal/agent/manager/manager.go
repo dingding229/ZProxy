@@ -80,6 +80,7 @@ type Manager struct {
 	pgNeedDeleteRetry      atomic.Bool
 	pgExtraTCP             []int
 	pgExtraUDP             []int
+	pgTempRelayProbeTCP    int
 	pgPendingDrops         []wire.PortGuardDrop
 	pgTickDur              time.Duration
 	pgLoop                 ondemand.Loop

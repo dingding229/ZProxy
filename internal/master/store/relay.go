@@ -463,7 +463,9 @@ func (s *Store) CreateRelayForwards(ctx context.Context, inboundID int64, items 
 			return nil, nil, herr
 		}
 		created = append(created, createdFwd)
-		affectedSet[it.NodeID] = true
+		if enabled {
+			affectedSet[it.NodeID] = true
+		}
 	}
 
 	affectedNodes := sortedKeys(affectedSet)

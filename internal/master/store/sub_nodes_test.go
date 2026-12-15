@@ -385,7 +385,7 @@ func TestSubNodesConcurrentAccess(t *testing.T) {
 func TestSubNodeCustomName(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStoreForSubNodes(t)
-	n, err := st.CreateNode(ctx, "BageVM SG", "1.1.1.1", "h")
+	n, err := st.CreateNode(ctx, "Demo SG", "1.1.1.1", "h")
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

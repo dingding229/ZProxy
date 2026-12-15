@@ -84,6 +84,13 @@ func parseSnellNode(inb store.Inbound, u store.User, landingNode store.Node, use
 	}, true
 }
 
+func snellReuseValue(n Node) bool {
+	if n.SnellReuse != nil {
+		return *n.SnellReuse
+	}
+	return true
+}
+
 func renderSnellClash(_ Target, n Node) (map[string]any, bool) {
 	ver := n.SnellVersion
 	if ver < 4 || ver > 6 {
@@ -96,8 +103,8 @@ func renderSnellClash(_ Target, n Node) (map[string]any, bool) {
 		"port":    n.Port,
 		"psk":     n.SnellPSK,
 		"version": ver,
-		"udp":     true,
-		"reuse":   true,
+		"udp":     n.UDP,
+		"reuse":   snellReuseValue(n),
 	}
 	if ver == 6 {
 		mode := n.SnellMode
@@ -114,9 +121,13 @@ func renderSnellClash(_ Target, n Node) (map[string]any, bool) {
 			"version":  n.ShadowTLS.Version,
 		}
 	} else if ver != 6 && n.SnellObfs != "" && n.SnellObfs != "off" {
-		m["obfs-opts"] = map[string]any{
+		obfsOpts := map[string]any{
 			"mode": n.SnellObfs,
 		}
+		if host := strings.TrimSpace(n.SnellObfsHost); host != "" {
+			obfsOpts["host"] = host
+		}
+		m["obfs-opts"] = obfsOpts
 	}
 	return m, true
 }
@@ -132,7 +143,7 @@ func renderSnellSingBox(_ Target, n Node) (map[string]any, bool) {
 		"server":      n.Server,
 		"server_port": n.Port,
 		"psk":         n.SnellPSK,
-		"reuse":       true,
+		"reuse":       snellReuseValue(n),
 	}
 	if ver == 6 {
 		ob["version"] = 6
@@ -172,8 +183,18 @@ func renderSnellSurge(n Node) (string, bool) {
 		parts = append(parts, "mode="+mode)
 	} else if n.SnellObfs != "" && n.SnellObfs != "off" {
 		parts = append(parts, "obfs="+n.SnellObfs)
+		if host := strings.TrimSpace(n.SnellObfsHost); host != "" {
+			parts = append(parts, "obfs-host="+host)
+		}
 	}
-	parts = append(parts, "reuse=true")
+	if snellReuseValue(n) {
+		parts = append(parts, "reuse=true")
+	} else {
+		parts = append(parts, "reuse=false")
+	}
+	if !n.UDP {
+		parts = append(parts, "udp-relay=false")
+	}
 	parts = appendShadowTLSSurge(parts, n.ShadowTLS)
 	return strings.Join(parts, ", "), true
 }

@@ -652,6 +652,14 @@ func run(cfgPath string) error {
 	ipgeoSvc := ipgeo.Open(ipgeoDir, cfg.DataDir, log)
 	defer ipgeoSvc.Close()
 	defer bgWg.Wait()
+	// 启动后在后台预热 IP 归属地库，避免首个创建/列表请求在请求路径同步解压大文件。
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		safego.Run(log, "master.ipgeo_warmup", func() {
+			ipgeoSvc.Warmup()
+		})
+	}()
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()

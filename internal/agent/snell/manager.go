@@ -161,8 +161,24 @@ type Manager struct {
 	stlsConns   map[string]*snellSTLSConn
 	stlsConnSeq atomic.Uint64
 	enumFn      func(ports map[int]struct{}) []rawSocket
+	enumErrFn   func(ports map[int]struct{}) ([]rawSocket, error)
 	destroyFn   func(key snellConnKey) error
 	nowFn       func() time.Time
+
+	connCacheMu       sync.Mutex
+	connCacheTTL      time.Duration
+	connCacheMaxStale time.Duration
+	connScanTimeout   time.Duration
+	cachedAt          time.Time
+	cachedConns       []wire.ConnInfo
+	cacheRefreshing   bool
+	cacheRefreshDone  chan struct{}
+
+	sourceMu           sync.Mutex
+	sourceWindow       time.Duration
+	sourceMaxRetention time.Duration
+	recentSources      map[procKey]map[string]time.Time
+	sourceSnap         atomic.Pointer[snellSourceSnapshot]
 
 	// 供单元测试覆盖退避参数，生产环境使用默认常量。
 	baseBackoff      time.Duration
@@ -177,27 +193,35 @@ func NewManager(dataDir string, bins BinPaths, nftMgr *nft.Manager, st *stats.St
 		log = slog.Default()
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
-	return &Manager{
-		dataDir:          dataDir,
-		bins:             bins,
-		auditBinDir:      defaultAuditBinDir,
-		auditWorkDir:     DeriveAuditWorkDir(dataDir),
-		nftMgr:           nftMgr,
-		audit:            NewAuditController(dataDir, nil, log),
-		stats:            st,
-		log:              log.With("component", "snell"),
-		procs:            make(map[procKey]*userProc),
-		portOwners:       make(map[int]portOwner),
-		prevCounter:      make(map[int]nft.PortCounter),
-		runtimeWarns:     make(map[procKey]runtimeWarn),
-		runCtx:           runCtx,
-		runCancel:        runCancel,
-		firstSeen:        make(map[string]int64),
-		baseBackoff:      initialBackoff,
-		maxBackoff:       maxBackoff,
-		healthyClearTime: defaultHealthyClearTime,
-		auditFastExitWin: defaultAuditFastExitWin,
+	m := &Manager{
+		dataDir:            dataDir,
+		bins:               bins,
+		auditBinDir:        defaultAuditBinDir,
+		auditWorkDir:       DeriveAuditWorkDir(dataDir),
+		nftMgr:             nftMgr,
+		audit:              NewAuditController(dataDir, nil, log),
+		stats:              st,
+		log:                log.With("component", "snell"),
+		procs:              make(map[procKey]*userProc),
+		portOwners:         make(map[int]portOwner),
+		prevCounter:        make(map[int]nft.PortCounter),
+		runtimeWarns:       make(map[procKey]runtimeWarn),
+		runCtx:             runCtx,
+		runCancel:          runCancel,
+		firstSeen:          make(map[string]int64),
+		connCacheTTL:       defaultConnCacheTTL,
+		connCacheMaxStale:  defaultConnCacheMaxStale,
+		connScanTimeout:    defaultConnScanTimeout,
+		sourceWindow:       defaultSourceWindow,
+		sourceMaxRetention: defaultSourceMaxRetention,
+		recentSources:      make(map[procKey]map[string]time.Time),
+		baseBackoff:        initialBackoff,
+		maxBackoff:         maxBackoff,
+		healthyClearTime:   defaultHealthyClearTime,
+		auditFastExitWin:   defaultAuditFastExitWin,
 	}
+	m.audit.SetSourceLookup(m.LookupUniqueSourceIP)
+	return m
 }
 
 // SetAuditBinDir 设置审计模式二进制副本的自管根目录（默认为 /usr/local/lib/zproxy-agent/snell-audit）。
@@ -426,6 +450,7 @@ func (m *Manager) drainForShutdown(detach bool) ([]*userProc, bool) {
 	m.connMu.Lock()
 	clear(m.firstSeen)
 	m.connMu.Unlock()
+	m.invalidateConnCache()
 
 	m.warnMu.Lock()
 	clear(m.runtimeWarns)

@@ -157,6 +157,23 @@ export const inboundUserPortSchema = z.object({
 })
 export type InboundUserPort = z.infer<typeof inboundUserPortSchema>
 
+export const inboundSocksAccountSchema = z.object({
+  user_id: z.number().int(),
+  user_name: z.string(),
+  enabled: z.boolean().default(true),
+  socks_user: z.string(),
+  socks_pass: z.string(),
+})
+export type InboundSocksAccount = z.infer<typeof inboundSocksAccountSchema>
+
+export const inboundSocksAccountsResponseSchema = z.object({
+  accounts: z
+    .array(inboundSocksAccountSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type InboundSocksAccountsResponse = z.infer<typeof inboundSocksAccountsResponseSchema>
+
 export const inboundSettingsSchema = z.union([
   socks5SettingsSchema,
   ss2022SettingsSchema,

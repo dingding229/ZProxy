@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { clampTooltipLeft, formatChartValue, niceTicks } from './nice-ticks'
+import { ChartTooltip } from './ChartTooltip'
+import {
+  computeYAxisPadLeft,
+  formatChartValue,
+  niceTicks,
+  selectXAxisTicks,
+} from './nice-ticks'
 import type { SeriesPoint } from './AreaChart'
 
 export function BarChart({
@@ -43,23 +49,26 @@ export function BarChart({
     )
   }
 
-  const padL = 58
-  const padR = 14
-  const padT = 26
-  const padB = 30
-  const cw = Math.max(100, width - padL - padR)
-  const ch = height - padT - padB
   const rawMax = Math.max(
     ...data.map((d) => (stacked ? d.up + d.down : Math.max(d.up, d.down))),
     0.1,
   )
   const { max: maxV, ticks } = niceTicks(rawMax, 4)
+  const padL = computeYAxisPadLeft(ticks, unit, 58)
+  const padR = 16
+  const padT = 26
+  const padB = 30
+  const cw = Math.max(100, width - padL - padR)
+  const ch = height - padT - padB
   const slot = cw / data.length
   const y = (v: number) => padT + ch - (v / maxV) * ch
   const maxBarW = data.length <= 5 ? 52 : data.length <= 10 ? 36 : 22
   const bw = Math.max(5, Math.min(maxBarW, slot * 0.56))
-  const maxXTicks = Math.max(3, Math.floor(cw / 74))
-  const step = Math.max(1, Math.ceil(data.length / maxXTicks))
+  const xTicks = selectXAxisTicks(
+    data.map((d) => d.label),
+    data.map((_, i) => padL + i * slot + slot / 2),
+    56,
+  )
 
   const hovered = hoverIdx != null ? data[hoverIdx] : null
   const hoverX = hoverIdx != null ? padL + (hoverIdx + 0.5) * slot : 0
@@ -182,51 +191,64 @@ export function BarChart({
           )
         })}
 
-        {data.map((d, i) =>
-          data.length <= 7 || i % step === 0 || i === data.length - 1 ? (
+        {xTicks.map((t) => {
+          const anchor =
+            data.length <= 1
+              ? 'middle'
+              : t.index === 0
+                ? 'start'
+                : t.index === data.length - 1
+                  ? 'end'
+                  : 'middle'
+          const tx =
+            data.length <= 1
+              ? t.x
+              : t.index === 0
+                ? Math.max(padL, t.x - slot / 2)
+                : t.index === data.length - 1
+                  ? Math.min(width - padR, t.x + slot / 2)
+                  : t.x
+          return (
             <text
-              key={`xl-${d.label}-${i}`}
-              x={padL + i * slot + slot / 2}
+              key={`xl-${t.label}-${t.index}`}
+              x={tx}
               y={height - 8}
-              textAnchor="middle"
+              textAnchor={anchor}
               fill="var(--muted-subtle)"
               fontSize="11"
               fontFamily="var(--font-mono)"
             >
-              {d.label}
+              {t.label}
             </text>
-          ) : null,
-        )}
+          )
+        })}
       </svg>
 
       {hovered && (
-        <div
-          className="pointer-events-none absolute top-4 z-20 whitespace-nowrap rounded-[8px] bg-foreground px-3 py-2 text-[12px] text-card shadow-[var(--shadow-popover)]"
-          style={{ left: clampTooltipLeft(hoverX, width, 156) }}
-        >
-          <div className="tabular-mono mb-1 font-semibold opacity-85">{hovered.label}</div>
+        <ChartTooltip anchorX={hoverX} containerWidth={width}>
+          <div className="tabular-mono mb-1 font-semibold opacity-85 break-words">{hovered.label}</div>
           {singleSeriesLabel ? (
             <div className="flex items-center justify-between gap-4">
               <span>{singleSeriesLabel}</span>
-              <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
+              <span className="tabular-mono shrink-0">{formatChartValue(hovered.down, unit)}</span>
             </div>
           ) : (
             <>
               <div className="flex items-center justify-between gap-4">
                 <span>下行</span>
-                <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
+                <span className="tabular-mono shrink-0">{formatChartValue(hovered.down, unit)}</span>
               </div>
               <div className="flex items-center justify-between gap-4">
                 <span>上行</span>
-                <span className="tabular-mono">{formatChartValue(hovered.up, unit)}</span>
+                <span className="tabular-mono shrink-0">{formatChartValue(hovered.up, unit)}</span>
               </div>
               <div className="mt-1 flex items-center justify-between gap-4 border-t border-white/20 pt-1">
                 <span>合计</span>
-                <span className="tabular-mono">{formatChartValue(hovered.up + hovered.down, unit)}</span>
+                <span className="tabular-mono shrink-0">{formatChartValue(hovered.up + hovered.down, unit)}</span>
               </div>
             </>
           )}
-        </div>
+        </ChartTooltip>
       )}
     </div>
   )

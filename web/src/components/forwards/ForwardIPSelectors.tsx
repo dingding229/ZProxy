@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import { fmtTime } from '@/lib/format'
@@ -31,15 +31,21 @@ export function ForwardListenIPField({
   error?: string
 }) {
   const [forceCustom, setForceCustom] = useState(false)
+  const nodeId = node?.id ?? 0
+
+  useEffect(() => {
+    setForceCustom(false)
+  }, [nodeId])
 
   const localAddrs = useMemo(() => node?.local_addrs ?? [], [node])
   const localSet = useMemo(() => new Set(localAddrs.map((a) => a.ip.trim()).filter(Boolean)), [localAddrs])
 
   const trimmed = value.trim()
-  const isPreset = trimmed === '' || trimmed === '::' || trimmed === '0.0.0.0' || trimmed === '[::]'
+  const normalizedPreset = trimmed === '' || trimmed === '[::]' ? '::' : trimmed
+  const isPreset = normalizedPreset === '::' || normalizedPreset === '0.0.0.0'
   const isSpecificIP = !isPreset
   const isCustomActive = forceCustom || (!isPreset && !localSet.has(trimmed))
-  const selectValue = isCustomActive ? CUSTOM_IP_SENTINEL : trimmed || '::'
+  const selectValue = isCustomActive ? CUSTOM_IP_SENTINEL : normalizedPreset
 
   const options: SelectOption[] = useMemo(() => {
     const list: SelectOption[] = [
@@ -120,6 +126,11 @@ export function ForwardSendThroughField({
   error?: string
 }) {
   const [forceCustom, setForceCustom] = useState(false)
+  const nodeId = node?.id ?? 0
+
+  useEffect(() => {
+    setForceCustom(false)
+  }, [nodeId])
 
   const localAddrs = useMemo(() => node?.local_addrs ?? [], [node])
   const localSet = useMemo(() => new Set(localAddrs.map((a) => a.ip.trim()).filter(Boolean)), [localAddrs])

@@ -138,7 +138,7 @@ func TestSubNodeCustomNameRenderingAndDedup(t *testing.T) {
 	}
 	defer st.Close()
 
-	nLanding, err := st.CreateNode(ctx, "BageVM SG", "1.1.1.1", "h1")
+	nLanding, err := st.CreateNode(ctx, "Demo SG", "1.1.1.1", "h1")
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestSubNodeCustomNameRenderingAndDedup(t *testing.T) {
 	if len(nodes) != 3 {
 		t.Fatalf("expected 3 nodes, got %d", len(nodes))
 	}
-	wantNames := []string{"🇸🇬 VIP-BageVM SG (Socks5)", "高速中转", "高速中转 #2"}
+	wantNames := []string{"🇸🇬 VIP-Demo SG (Socks5)", "高速中转", "高速中转 #2"}
 	for i, want := range wantNames {
 		if nodes[i].Name != want {
 			t.Fatalf("node[%d].Name = %q, want %q", i, nodes[i].Name, want)
@@ -272,8 +272,8 @@ func TestSubNodeCustomNameRenderingAndDedup(t *testing.T) {
 		t.Fatalf("get direct sub_node: %v", err)
 	}
 	defName, dispName := RenderSubNodeNames(directUpdated, "", "")
-	if defName != "🇸🇬 BageVM SG | Socks5" || dispName != "🇸🇬 VIP-BageVM SG (Socks5)" {
-		t.Fatalf("RenderSubNodeNames = (%q, %q), want (%q, %q)", defName, dispName, "🇸🇬 BageVM SG | Socks5", "🇸🇬 VIP-BageVM SG (Socks5)")
+	if defName != "🇸🇬 Demo SG | Socks5" || dispName != "🇸🇬 VIP-Demo SG (Socks5)" {
+		t.Fatalf("RenderSubNodeNames = (%q, %q), want (%q, %q)", defName, dispName, "🇸🇬 Demo SG | Socks5", "🇸🇬 VIP-Demo SG (Socks5)")
 	}
 
 	// 清空直连自定义名后恢复默认模板渲染
@@ -285,7 +285,7 @@ func TestSubNodeCustomNameRenderingAndDedup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildNodesForUser after reset: %v", err)
 	}
-	if nodesAfter[0].Name != "🇸🇬 BageVM SG | Socks5" {
+	if nodesAfter[0].Name != "🇸🇬 Demo SG | Socks5" {
 		t.Fatalf("expected default template name after reset, got %q", nodesAfter[0].Name)
 	}
 }

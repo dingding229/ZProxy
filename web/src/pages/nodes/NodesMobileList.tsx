@@ -1,7 +1,8 @@
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { isNodeUpgradable, isUpgradeInProgress, type NodeItem } from '@/api/nodes'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtPct } from '@/lib/format'
+import { getNodeConnectionState } from '@/lib/nodeStatus'
 import { countryCodeToFlag } from '@/lib/protocols'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -49,16 +50,43 @@ export function NodesMobileList({
                     : n.name}
                 </strong>
               </div>
-              {n.online ? (
-                <Badge variant="success" className="shrink-0">
-                  在线
-                </Badge>
-              ) : (
-                <Badge variant="destructive" className="shrink-0">
-                  离线
-                </Badge>
-              )}
+              {(() => {
+                const connState = getNodeConnectionState(n)
+                if (connState === 'online') {
+                  return (
+                    <Badge variant="success" className="shrink-0">
+                      在线
+                    </Badge>
+                  )
+                }
+                if (connState === 'pending') {
+                  return (
+                    <Badge variant="warning" className="shrink-0" title="尚未安装 Agent">
+                      等待接入
+                    </Badge>
+                  )
+                }
+                return (
+                  <Badge variant="destructive" className="shrink-0">
+                    离线
+                  </Badge>
+                )
+              })()}
             </div>
+            {getNodeConnectionState(n) === 'pending' && (
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                <span>尚未安装 Agent</span>
+                <Link
+                  to="/nodes/$nodeId"
+                  params={{ nodeId: String(n.id) }}
+                  search={{ tab: 'settings' }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-primary-ink hover:underline"
+                >
+                  查看安装命令 →
+                </Link>
+              </div>
+            )}
             <div className="tabular-mono flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
               <span>
                 {n.address} · {n.agent_version || '—'}

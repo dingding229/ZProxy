@@ -77,10 +77,10 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &nodeResp)
 	nodeID := nodeResp.Node.ID
 
-	// 上传通配符证书 *.194211.xyz + 194211.xyz
-	certPEM, keyPEM := makeTestWildcardCertPEM(t, []string{"*.194211.xyz", "194211.xyz"})
+	// 上传通配符证书 *.example.net + example.net
+	certPEM, keyPEM := makeTestWildcardCertPEM(t, []string{"*.example.net", "example.net"})
 	rr = doJSON(http.MethodPost, "/api/certificates/upload", map[string]any{
-		"name":     "194211.xyz",
+		"name":     "example.net",
 		"cert_pem": certPEM,
 		"key_pem":  keyPEM,
 	})
@@ -105,7 +105,7 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 			"security": map[string]any{
 				"type":        "tls",
 				"cert_id":     certID,
-				"server_name": "HK.194211.XYZ.",
+				"server_name": "HK.EXAMPLE.NET.",
 			},
 		},
 	})
@@ -117,17 +117,17 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 		Settings json.RawMessage `json:"settings"`
 	}
 	_ = json.Unmarshal(rr.Body.Bytes(), &created)
-	if !strings.Contains(string(created.Settings), `"server_name":"hk.194211.xyz"`) {
+	if !strings.Contains(string(created.Settings), `"server_name":"hk.example.net"`) {
 		t.Fatalf("expected normalized server_name in create response, got %s", string(created.Settings))
 	}
 
 	rr = doJSON(http.MethodGet, fmt.Sprintf("/api/inbounds/%d", created.ID), nil)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"server_name":"hk.194211.xyz"`) {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"server_name":"hk.example.net"`) {
 		t.Fatalf("expected server_name echoed in GET inbound, got %d %s", rr.Code, rr.Body.String())
 	}
 
 	// 2. 多级子域、未覆盖域名、IP 格式均应返回 400 中文错误
-	for _, bad := range []string{"a.b.194211.xyz", "other.example.com", "203.0.113.10", "*.194211.xyz"} {
+	for _, bad := range []string{"a.b.example.net", "other.example.com", "203.0.113.10", "*.example.net"} {
 		rr = doJSON(http.MethodPut, fmt.Sprintf("/api/inbounds/%d", created.ID), map[string]any{
 			"tag":      "vless-wc",
 			"protocol": "vless",
@@ -155,11 +155,11 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 		"port":     18444,
 		"settings": map[string]any{
 			"cert_id":     certID,
-			"server_name": "sg.194211.xyz",
+			"server_name": "sg.example.net",
 			"udp":         true,
 		},
 	})
-	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"server_name":"sg.194211.xyz"`) {
+	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"server_name":"sg.example.net"`) {
 		t.Fatalf("create hysteria2 with server_name: %d %s", rr.Code, rr.Body.String())
 	}
 

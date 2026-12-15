@@ -142,10 +142,12 @@ echo "[4/7] Restarting master with test-only ZPROXY_EXTSUB_TEST_ALLOW_CIDR=${MOC
 remote "docker stop $DEV_MASTER >/dev/null && docker rm $DEV_MASTER >/dev/null"
 remote "docker run -d --name $MASTER2_NAME --network $DEV_NET -p 127.0.0.1:${MASTER_PORT}:8080 \
   -e ZPROXY_EXTSUB_TEST_ALLOW_CIDR=${MOCK_IP}/32 \
-  -v $REMOTE_DIR/$DEV_BIN/zproxy-master-linux-amd64:/usr/local/bin/zproxy-master:ro \
+  -v $REMOTE_DIR/$ZPROXY_BIN_DIR/zproxy-master-linux-amd64:/usr/local/bin/zproxy-master:ro \
   -v $REMOTE_DIR/$DEVDATA/master:/var/lib/zproxy \
+  -e ZPROXY_WEB_DIR=/usr/share/zproxy/web \
+  -v $REMOTE_DIR/deploy/dev/master.yaml:/etc/zproxy/config.yaml:ro \
   -v $REMOTE_DIR/web/dist:/usr/share/zproxy/web:ro \
-  debian:bookworm-slim /usr/local/bin/zproxy-master -data /var/lib/zproxy -listen :8080 -web /usr/share/zproxy/web >/dev/null"
+  debian:bookworm-slim /usr/local/bin/zproxy-master -c /etc/zproxy/config.yaml >/dev/null"
 wait_health "$BASE_URL" || fail "master2 did not become healthy"
 
 # 重新登录管理员与门户用户
@@ -286,10 +288,10 @@ printf '%s' "$SUB_OVERRIDE" | python3 -c 'import sys; assert "[新前缀] Mock-V
 # SUBORDER: 混排 ZProxy 节点与外部节点 -> 校验 uri/clash/singbox 输出顺序 -> 外部来源刷新后保持 -> 恢复默认
 NODE_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"name\":\"SubOrder-JP\",\"address\":\"198.51.100.55\"}' $BASE_URL/api/nodes")"
-NODE_ID="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+NODE_ID="$(printf '%s' "$NODE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["node"]["id"])')"
 INB_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"node_id\":'$NODE_ID',\"tag\":\"s5-ord\",\"name\":\"ZP-Ord\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":19555,\"settings_json\":\"{\\\"udp\\\":true}\",\"enabled\":true}' \
-  $BASE_URL/api/inbounds")"
+  -d '{\"tag\":\"s5-ord\",\"name\":\"ZP-Ord\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":19555,\"settings\":{\"udp\":true},\"enabled\":true}' \
+  $BASE_URL/api/nodes/$NODE_ID/inbounds")"
 INB_ID="$(printf '%s' "$INB_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 SN_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/sub-nodes'" | python3 -c "
 import json, sys
@@ -300,11 +302,11 @@ for sn in items:
         print(sn['id']); break
 ")"
 PLAN_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"name\":\"suborder-plan\",\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1,\"sub_node_ids\":['$SN_ID']}' \
+  -d '{\"name\":\"suborder-plan\",\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1,\"sub_node_ids\":[$SN_ID]}' \
   $BASE_URL/api/plans")"
 PLAN_ID="$(printf '%s' "$PLAN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
-  -d '{\"plan_id\":'$PLAN_ID'}' $BASE_URL/api/users/$ALICE_ID/plans >/dev/null"
+  -d '{\"plan_id\":$PLAN_ID}' $BASE_URL/api/users/$ALICE_ID/plans >/dev/null"
 
 ORDER_BEFORE="$(remote "curl -fsS -b $DEVDATA/extsub1/alice.cookies $BASE_URL/api/portal/sub-order")"
 INTERLEAVED_BODY="$(printf '%s' "$ORDER_BEFORE" | python3 -c '

@@ -14,6 +14,8 @@ import {
   type SecurityId,
   type TransportId,
 } from '@/lib/protocols'
+import type { RandomPortNetwork } from '@/lib/inboundOrder'
+import { DEFAULT_CREATE_ACCESS_LOG, DEFAULT_CREATE_SNELL_IPV6 } from './inboundDefaults'
 
 export interface InboundFormValues {
   nodeId: number
@@ -123,9 +125,19 @@ export interface SectionContext {
   isEdit: boolean
 }
 
+export interface RandomRangeRequest {
+  network: RandomPortNetwork
+  startField: 'snell.portRangeStart' | 'ss2022.portRangeStart'
+  endField: 'snell.portRangeEnd' | 'ss2022.portRangeEnd'
+  defaultCount?: number
+}
+
 export interface SectionProps {
   form: UseFormReturn<InboundFormValues>
   isEdit: boolean
+  nodeId?: number
+  randomPortBusy?: boolean
+  onRequestRandomRange?: (req: RandomRangeRequest) => void
 }
 
 export interface InboundSectionAdapter {
@@ -167,7 +179,7 @@ export function createDefaultInboundFormValues(
     listen: '::',
     port: '443',
     publicPort: '',
-    accessLog: false,
+    accessLog: DEFAULT_CREATE_ACCESS_LOG,
     enabled: true,
     socks5: {
       udp: true,
@@ -213,7 +225,7 @@ export function createDefaultInboundFormValues(
       version: 6,
       mode: 'default',
       obfs: 'off',
-      ipv6: false,
+      ipv6: DEFAULT_CREATE_SNELL_IPV6,
       portRangeStart: '30000',
       portRangeEnd: '30100',
     },

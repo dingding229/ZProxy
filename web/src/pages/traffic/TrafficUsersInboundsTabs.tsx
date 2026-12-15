@@ -14,6 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip } from '@/components/ui/tooltip'
 import { BarChart } from '@/components/charts/BarChart'
+import { CategoryBarChart, type CategoryBarItem } from '@/components/charts/CategoryBarChart'
 import { buildDailyBar } from './trafficHelpers'
 
 export function TrafficUsersTab({
@@ -29,6 +30,16 @@ export function TrafficUsersTab({
   const usersBar = useMemo(
     () => buildDailyBar(usersDetailQ.data?.daily ?? []),
     [usersDetailQ.data?.daily],
+  )
+  const userCategoryItems = useMemo<CategoryBarItem[]>(
+    () =>
+      (usersDetailQ.data?.users ?? []).map((u) => ({
+        key: String(u.user_id),
+        label: u.user_name,
+        up: u.up,
+        down: u.down,
+      })),
+    [usersDetailQ.data?.users],
   )
 
   if (usersDetailQ.isLoading && !usersDetailQ.data) {
@@ -46,14 +57,28 @@ export function TrafficUsersTab({
 
   return (
     <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>每日用户流量趋势</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <BarChart data={usersBar.data} unit={usersBar.unit} emptyText="所选区间暂无用户流量" />
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>每日用户流量趋势</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <BarChart data={usersBar.data} unit={usersBar.unit} emptyText="所选区间暂无用户流量" />
+          </CardContent>
+        </Card>
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>按用户流量分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CategoryBarChart
+              items={userCategoryItems}
+              ariaLabel="按用户流量分布"
+              emptyText="所选区间暂无用户流量"
+            />
+          </CardContent>
+        </Card>
+      </div>
       <Card>
         <CardHeader>
           <CardTitle>按用户汇总（点击展开入站拆分）</CardTitle>
@@ -117,7 +142,7 @@ export function TrafficUsersTab({
                                     <div className="flex min-w-0 flex-col">
                                       <span
                                         className="truncate font-semibold"
-                                        title={`${inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}（${ib.inbound_tag}）`}
+                                        title={inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
                                       >
                                         {inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
                                       </span>
@@ -159,6 +184,17 @@ export function TrafficInboundsTab({
     () => buildDailyBar(inboundsDetailQ.data?.daily ?? []),
     [inboundsDetailQ.data?.daily],
   )
+  const inboundCategoryItems = useMemo<CategoryBarItem[]>(
+    () =>
+      (inboundsDetailQ.data?.inbounds ?? []).map((ib) => ({
+        key: String(ib.inbound_id),
+        label: inboundNameMap.get(ib.inbound_id) || ib.inbound_tag,
+        sublabel: ib.node_name || undefined,
+        up: ib.up,
+        down: ib.down,
+      })),
+    [inboundsDetailQ.data?.inbounds, inboundNameMap],
+  )
 
   if (inboundsDetailQ.isLoading && !inboundsDetailQ.data) {
     return <Skeleton className="h-72 w-full" />
@@ -175,14 +211,28 @@ export function TrafficInboundsTab({
 
   return (
     <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>每日入站流量趋势</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <BarChart data={inboundsBar.data} unit={inboundsBar.unit} emptyText="所选区间暂无入站流量" />
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>每日入站流量趋势</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <BarChart data={inboundsBar.data} unit={inboundsBar.unit} emptyText="所选区间暂无入站流量" />
+          </CardContent>
+        </Card>
+        <Card className="h-full">
+          <CardHeader>
+            <CardTitle>按入站流量分布</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <CategoryBarChart
+              items={inboundCategoryItems}
+              ariaLabel="按入站流量分布"
+              emptyText="所选区间暂无入站流量"
+            />
+          </CardContent>
+        </Card>
+      </div>
       <Card>
         <CardHeader>
           <CardTitle>按入站汇总（点击展开用户排行）</CardTitle>
@@ -222,7 +272,7 @@ export function TrafficInboundsTab({
                         <TableCell>
                           <div
                             className="font-semibold"
-                            title={`${inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}（${ib.inbound_tag}）`}
+                            title={inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
                           >
                             {inboundNameMap.get(ib.inbound_id) || ib.inbound_tag}
                             {ib.port > 0 ? (
@@ -231,12 +281,6 @@ export function TrafficInboundsTab({
                               </span>
                             ) : null}
                           </div>
-                          {inboundNameMap.get(ib.inbound_id) &&
-                            inboundNameMap.get(ib.inbound_id) !== ib.inbound_tag && (
-                              <div className="tabular-mono text-[11px] text-muted-foreground">
-                                {ib.inbound_tag}
-                              </div>
-                            )}
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5">

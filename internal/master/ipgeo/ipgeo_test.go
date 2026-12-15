@@ -371,7 +371,7 @@ func TestBM02_LazyLoadInitializesLRUCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupBatch: %v", err)
 	}
-	if res["114.114.114.114"].Country != "中国" {
+	if res["114.114.114.114"].CountryCode != "CN" || res["114.114.114.114"].Country != "中国大陆" {
 		t.Fatalf("unexpected lookup result: %+v", res["114.114.114.114"])
 	}
 	if got := svc.Info().CacheSize; got != 1 {

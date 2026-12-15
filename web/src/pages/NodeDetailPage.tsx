@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { ErrorState } from '@/components/ui/error-state'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -113,7 +114,9 @@ export function NodeDetailPage({
     }
   }
 
-  const nodeQ = useNode(nodeId)
+  const nodeQ = useNode(nodeId, {
+    refetchInterval: resetResult !== null ? 3_000 : 10_000,
+  })
   const statusQ = useNodeStatus(nodeId)
   const metricsQ = useNodeMetrics(nodeId, 60, { enabled: activeTab === 'overview' })
   const inboundsQ = useNodeInbounds(nodeId)
@@ -178,6 +181,7 @@ export function NodeDetailPage({
           ))}
         </div>
         <Skeleton className="h-56 w-full" />
+        <SlowLoadHint loading={nodeQ.isLoading} onRetry={() => void nodeQ.refetch()} />
       </div>
     )
   }
@@ -299,6 +303,7 @@ export function NodeDetailPage({
         onResync={() => void handleResync()}
         onResetToken={() => setConfirmReset(true)}
         onDelete={() => setConfirmDelete(true)}
+        onOpenInstall={() => switchTab('settings', 'node-install-card')}
       />
 
       <PortGuardPendingBanner nodeId={node.id} portGuardState={node.port_guard_state} />
@@ -449,7 +454,12 @@ export function NodeDetailPage({
             installCommand={resetResult.install_command}
             installCommandInsecure={resetResult.install_command_insecure}
             uninstallCommand={resetResult.uninstall_command}
+            installCommandOpenWrt={resetResult.install_command_openwrt}
+            installCommandOpenWrtInsecure={resetResult.install_command_openwrt_insecure}
+            uninstallCommandOpenWrt={resetResult.uninstall_command_openwrt}
+            nodeOs={node.sysinfo?.os}
             masterUrlConfigured={resetResult.master_url_configured}
+            nodeOnline={node.online}
           />
         )}
       </Dialog>

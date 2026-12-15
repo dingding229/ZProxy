@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 )
@@ -16,16 +17,40 @@ type AuditLog struct {
 	CreatedAt  int64
 }
 
-func (s *Store) CreateAuditLog(ctx context.Context, actor, action, target string, detail any, ip string) error {
-	detailJSON := "{}"
-	if detail != nil {
-		b, err := json.Marshal(detail)
-		if err != nil {
-			return fmt.Errorf("store: marshal audit detail: %w", err)
-		}
-		detailJSON = string(b)
+func marshalAuditDetail(detail any) (string, error) {
+	if detail == nil {
+		return "{}", nil
 	}
-	_, err := s.DB.ExecContext(ctx,
+	b, err := json.Marshal(detail)
+	if err != nil {
+		return "", fmt.Errorf("store: marshal audit detail: %w", err)
+	}
+	return string(b), nil
+}
+
+// CreateAuditLogTx 在已有事务内写入一条审计日志，避免业务写与审计写分多次抢写锁。
+func CreateAuditLogTx(ctx context.Context, tx *sql.Tx, actor, action, target string, detail any, ip string) error {
+	detailJSON, err := marshalAuditDetail(detail)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO audit_logs (actor, action, target, detail_json, ip, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		actor, action, target, detailJSON, ip, Now(),
+	)
+	if err != nil {
+		return fmt.Errorf("store: create audit log %s: %w", action, err)
+	}
+	return nil
+}
+
+func (s *Store) CreateAuditLog(ctx context.Context, actor, action, target string, detail any, ip string) error {
+	detailJSON, err := marshalAuditDetail(detail)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx,
 		`INSERT INTO audit_logs (actor, action, target, detail_json, ip, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		actor, action, target, detailJSON, ip, Now(),

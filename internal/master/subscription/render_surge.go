@@ -117,6 +117,7 @@ func sanitizeNodeForSurge(n Node) Node {
 	n.SnellPSK = sanitizeSurgeValue(n.SnellPSK)
 	n.SnellMode = sanitizeSurgeValue(n.SnellMode)
 	n.SnellObfs = sanitizeSurgeValue(n.SnellObfs)
+	n.SnellObfsHost = sanitizeSurgeValue(n.SnellObfsHost)
 	if n.ShadowTLS != nil {
 		cp := *n.ShadowTLS
 		cp.SNI = sanitizeSurgeValue(cp.SNI)

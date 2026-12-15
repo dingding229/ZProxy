@@ -81,6 +81,8 @@ export const portalSubTargetSchema = z.object({
 export const portalSubscriptionSchema = z.object({
   url: z.string(),
   sub_entries: z.string().default('both'),
+  socks_user: z.string().optional().default(''),
+  socks_pass: z.string().optional().default(''),
   targets: z
     .array(portalSubTargetSchema)
     .nullish()

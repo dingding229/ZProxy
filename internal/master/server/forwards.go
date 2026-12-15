@@ -40,6 +40,7 @@ type forwardDTO struct {
 	Error             string                  `json:"error,omitempty"`
 	Warnings          []string                `json:"warnings,omitempty"`
 	Health            []wire.TargetHealth     `json:"health,omitempty"`
+	NoAssignedUsers   bool                    `json:"no_assigned_users,omitempty"`
 	TodayUp        int64                   `json:"today_up"`
 	TodayDown      int64                   `json:"today_down"`
 	MonthUp        int64                   `json:"month_up"`
@@ -144,6 +145,7 @@ func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forwa
 		}
 	}
 	out := make([]forwardDTO, 0, len(list))
+	userPortsByNode := make(map[int64]map[int64]map[int64]int)
 	for _, f := range list {
 		var chPtr *store.ForwardChain
 		if chains != nil {
@@ -167,6 +169,22 @@ func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forwa
 				} else {
 					dto.SendThroughStatus = "stripped"
 				}
+			}
+		}
+		// 端口段转发未分配任何用户时，configbuild 不会下发具体监听/探测端口，标记供前端准确提示。
+		if dto.PortEnd > dto.Port && dto.RelayInbound != nil && dto.RelayInbound.NodeID > 0 && dto.RelayInbound.ID > 0 {
+			landingNID := dto.RelayInbound.NodeID
+			nodePorts, loaded := userPortsByNode[landingNID]
+			if !loaded {
+				if m, perr := s.store.ListUserPortsByNode(ctx, landingNID); perr == nil {
+					nodePorts = m
+				} else {
+					nodePorts = map[int64]map[int64]int{}
+				}
+				userPortsByNode[landingNID] = nodePorts
+			}
+			if len(nodePorts[dto.RelayInbound.ID]) == 0 {
+				dto.NoAssignedUsers = true
 			}
 		}
 		out = append(out, dto)
@@ -320,18 +338,47 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			RelayTargetHost: relayTargetHost,
 			Name:            strings.TrimSpace(req.Name),
 			Network:         strings.TrimSpace(req.Network),
+			Enabled:         req.Enabled,
 		}
 		var (
-			created       []store.Forward
-			affectedNodes []int64
-			err           error
-			refID         int64
+			created           []store.Forward
+			affectedNodes     []int64
+			err               error
+			refID             int64
+			portCheckWarnings []string
 		)
 		if req.RelayInboundID != nil {
 			refID = *req.RelayInboundID
+			span, defNet := 1, wire.ForwardNetTCPUDP
+			if refInb, ierr := s.store.GetInbound(ctx, refID); ierr == nil {
+				spec := inboundLivePortSpec(refInb.Protocol, refInb.Listen, refInb.Port, refInb.SettingsJSON)
+				defNet = spec.Network
+				if len(spec.Ranges) > 0 {
+					span = spec.Ranges[0].End - spec.Ranges[0].Start + 1
+				}
+			}
+			if cMsg, warns := s.checkRelayItemsLiveBeforeCreate(ctx, []store.RelayCreateItem{item}, defNet, span); cMsg != "" {
+				writeError(w, http.StatusConflict, "port_in_use", cMsg)
+				return
+			} else {
+				portCheckWarnings = warns
+			}
 			created, affectedNodes, err = s.store.CreateRelayForwards(ctx, refID, []store.RelayCreateItem{item})
 		} else {
 			refID = *req.RelayForwardID
+			span, defNet := 1, wire.ForwardNetTCPUDP
+			if upFwd, ferr := s.store.GetForward(ctx, refID); ferr == nil {
+				defNet = upFwd.Network
+				if upFwd.PortEnd() > upFwd.Port {
+					span = upFwd.PortEnd() - upFwd.Port + 1
+				}
+			}
+			if cMsg, warns := s.checkRelayItemsLiveBeforeCreate(ctx, []store.RelayCreateItem{item}, defNet, span); cMsg != "" {
+				writeError(w, http.StatusConflict, "port_in_use", cMsg)
+				return
+			} else {
+				portCheckWarnings = warns
+			}
 			created, affectedNodes, err = s.store.CreateChainedRelayForwards(ctx, refID, []store.RelayCreateItem{item})
 		}
 		if err != nil {
@@ -350,6 +397,9 @@ func (s *Server) handleCreateForward(w http.ResponseWriter, r *http.Request) {
 			dtos[0].Warnings = append(checkForwardLocalAddrWarnings(relayNode, dtos[0].Listen, dtos[0].SendThrough), relayHostWarnings...)
 		} else if len(relayHostWarnings) > 0 {
 			dtos[0].Warnings = relayHostWarnings
+		}
+		if len(portCheckWarnings) > 0 {
+			dtos[0].Warnings = append(dtos[0].Warnings, portCheckWarnings...)
 		}
 		s.audit(ctx, admin.Username, "relay.create", dtos[0].Name, map[string]any{
 			"node_id":          dtos[0].NodeID,

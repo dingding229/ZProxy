@@ -23,10 +23,12 @@ SNELL_RELAY_START=42000
 RL2_DIR="$DEVDATA/rl2"
 SB_CONT="zproxy-rl2-singbox${SLOT_SUFFIX}"
 MH_CONT="zproxy-rl2-mihomo${SLOT_SUFFIX}"
+MH_DIR_CONT="zproxy-rl2-mihomo-dir${SLOT_SUFFIX}"
+DL_DIR_CONT="zproxy-rl2-dl-dir${SLOT_SUFFIX}"
 TESTER_CONT="zproxy-rl2-tester${SLOT_SUFFIX}"
 
 cleanup_rl2() {
-  remote "docker rm -f $SB_CONT $MH_CONT $TESTER_CONT $DEV_AGENT2 >/dev/null 2>&1 || true"
+  remote "docker rm -f $SB_CONT $MH_CONT $MH_DIR_CONT $DL_DIR_CONT $TESTER_CONT $DEV_AGENT2 >/dev/null 2>&1 || true"
 }
 trap cleanup_rl2 EXIT
 
@@ -227,7 +229,7 @@ cleanup_rl2
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $DEVDATA/cookies.txt $RL2_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/agent2 $DEVDATA/agent2-data $RL2_DIR"
 "$(dirname "$0")/build.sh" e2e-rl2 >/dev/null
-"$(dirname "$0")/up.sh" "$DEV_MASTER"
+ZPROXY_TRAFFIC_INTERVAL_SEC=5 ZPROXY_ONLINE_USER_TIMEOUT_SEC=15 "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -264,7 +266,7 @@ log:
   level: info
 EOF"
 
-"$(dirname "$0")/up.sh" "$DEV_AGENT" "$DEV_AGENT2"
+ZPROXY_TRAFFIC_INTERVAL_SEC=5 ZPROXY_ONLINE_USER_TIMEOUT_SEC=15 ZPROXY_ONLINE_IP_REPORT_SEC=2 "$(dirname "$0")/up.sh" "$DEV_AGENT" "$DEV_AGENT2"
 wait_online "$LAND_ID" || fail "landing agent did not come online"
 wait_online "$RELAY_ID" || fail "relay agent2 did not come online"
 
@@ -335,6 +337,73 @@ start_mihomo_snell "$UA_SN_RELAY" "$UA_PSK" "$UB_SN_RELAY" "$UB_PSK"
 check_http_via_socks "$MH_CONT" 10801 || fail "Snell userA TCP via relay failed"
 check_http_via_socks "$MH_CONT" 10802 || fail "Snell userB TCP via relay failed"
 echo "  Snell v6 userA & userB TCP via relay OK"
+
+echo "[4b/6] Verifying Snell via ZProxy relay does not count or block relay node IP under max_online_ips=1 reject..."
+RELAY_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $DEV_AGENT2")"
+[ -n "$RELAY_IP" ] || fail "failed to get relay agent2 IP"
+remote "cat > $RL2_DIR/mihomo-direct.yaml <<EOF
+log-level: warning
+allow-lan: true
+listeners:
+  - name: in-dir
+    type: socks
+    port: 10803
+    listen: 0.0.0.0
+    proxy: out-dir
+proxies:
+  - name: out-dir
+    type: snell
+    server: $DEV_AGENT
+    port: ${UA_SN_LAND}
+    psk: \"${UA_PSK}\"
+    version: 6
+EOF
+docker run -d --name $MH_DIR_CONT --network $DEV_NET \
+  -v \"\$(pwd)/$RL2_DIR/mihomo-direct.yaml:/root/.config/mihomo/config.yaml:ro\" \
+  $MIHOMO_IMAGE -d /root/.config/mihomo >/dev/null"
+sleep 2
+MH_DIR_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $MH_DIR_CONT")"
+[ -n "$MH_DIR_IP" ] || fail "failed to get direct mihomo IP"
+
+# Set userA max_online_ips=1 + reject
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"max_online_ips\":1,\"online_ip_action\":\"reject\"}' $BASE_URL/api/users/$UA_ID >/dev/null"
+
+# Hold a direct Snell connection from MH_DIR_CONT so MH_DIR_IP occupies userA's 1-IP quota and triggers reject mode
+remote "docker run -d --name $DL_DIR_CONT --network $DEV_NET curlimages/curl:8.11.1 \
+  -fsS --max-time 120 --limit-rate 100k --socks5-hostname ${MH_DIR_CONT}:10803 \
+  -o /dev/null 'https://speed.cloudflare.com/__down?bytes=20000000' >/dev/null"
+
+# Also send traffic through the relay path so the landing node sees RELAY_IP
+check_http_via_socks "$MH_CONT" 10801 || fail "Snell userA via relay failed before policy push"
+
+RL_IP_OK=0
+RL_IP_LIST=""
+for _i in $(seq 1 20); do
+  RL_IP_LIST="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$UA_ID/online-ips'" || true)"
+  if printf '%s' "$RL_IP_LIST" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d.get('effective_max_online_ips') == 1
+assert d.get('effective_online_ip_action') == 'reject'
+ips = [x['ip'] for x in d.get('ips', [])]
+assert '$MH_DIR_IP' in ips, f'direct ip missing: {ips}'
+assert '$RELAY_IP' not in ips, f'relay node IP $RELAY_IP must NOT be counted as user device: {ips}'
+" 2>/dev/null; then
+    RL_IP_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$RL_IP_OK" = "1" ] || fail "relay online-ip exclusion check failed: $RL_IP_LIST"
+sleep 2
+
+# Under reject mode with quota already full (MH_DIR_IP), relay path via $DEV_AGENT2 MUST NOT be blocked
+check_http_via_socks "$MH_CONT" 10801 || fail "Snell userA via ZProxy relay ($RELAY_IP) was blocked under max_online_ips=1 reject!"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"max_online_ips\":0,\"online_ip_action\":\"alert\"}' $BASE_URL/api/users/$UA_ID >/dev/null"
+remote "docker rm -f $DL_DIR_CONT $MH_DIR_CONT >/dev/null 2>&1 || true"
+echo "  Snell via relay node ($RELAY_IP) excluded from device count and allowed under reject mode OK"
 
 echo "[5/6] Adding userC (verifying auto relay port appears & works), then deleting userC (verifying port disappears)..."
 REV_BEFORE="$(get_node_rev "$RELAY_ID")"

@@ -134,11 +134,12 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/nodes` | 列出全部节点（含在线状态、心跳摘要、转发数、升级状态、额度摘要 `quota`、`route_set_id`、`capabilities`、`local_addrs`（Agent 上报的本机可用出口 IPv4/IPv6 列表，含 `ip`/`iface`/`family`/`scope`）、`warp_statuses`、中转地址 `relay_address`、手工出口 IP `egress_ips`、检测到的出口 IP `reported_ipv4`/`reported_ipv6`、手动地区 `country_code` 与只读生效地区 `effective_country_code`）。 |
-| `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，逐项校验合法性并自动规范化去重排序，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`。 |
-| `GET /api/nodes/{id}` | 获取单个节点详情（含 `relay_address`、`egress_ips`、`local_addrs`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
+| `POST /api/nodes` | 创建节点（`201 Created`），可选 `egress_ips`（逗号/换行分隔 IPv4/IPv6，逐项校验合法性并自动规范化去重排序，非法返回 `400 invalid_egress_ips`）、`country_code`（空串=自动按 IP 归属地，否则为两位 ISO 3166-1 alpha-2 代码，大小写不敏感存大写，非法返回 `400 invalid_country_code`）；返回节点详情及**一次性明文** `token`、`install_command`、`install_command_insecure`、`uninstall_command`、`install_command_openwrt`、`install_command_openwrt_insecure`、`uninstall_command_openwrt`。 |
+| `GET /api/nodes/{id}` | 获取单个节点详情（含 `install_command*` / `install_command_openwrt*` / `uninstall_command*`、`relay_address`、`egress_ips`、`local_addrs`、`reported_ipv4`/`reported_ipv6`、`country_code` 与只读 `effective_country_code`：手动优先，否则按 IP 归属地，查不到为空）。 |
+| `PUT /api/nodes/reorder` | 批量调整全部服务器节点的面板显示顺序（`{"ids":[3,1,2]}`）。`ids` 必须为当前全部节点 ID 的排列（空、重复、非正数返回 `400`；期间节点集合已变化返回 `409`，不写入数据）；单事务仅更新 `sort` 变化行（`1..N`），不动 `revision`/`applied_rev`，不下发配置，不写逐节点配置历史，有变更时写一条 `node.reorder` 审计日志（含 `count`）；不影响订阅内容与订阅节点顺序。 |
 | `PUT /api/nodes/{id}` | 更新节点名称、地址、`relay_address`、`egress_ips`（支持逗号/换行分隔的多个 IPv4/IPv6，自动去重排序，非法返回 `400 invalid_egress_ips`；变更后自动向全节点推送更新后的 IP 封禁白名单）、备注、`country_code`（空串恢复自动，两位 ISO 3166-1 alpha-2 覆盖地区；非法返回 `400 invalid_country_code`；变更地区或节点名时同事务自动更新该节点下仍为自动格式的入站名称并记录配置历史）、启用状态、额度配置、续费信息、`route_set_id`（`null` 解绑；旧 Agent 返回 `409 agent_upgrade_required`；成环返回 `400 outbound_loop`）。 |
 | `DELETE /api/nodes/{id}` | 删除节点（级联清理入站、转发与状态，并断开在线 Agent）。 |
-| `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与安装命令，并踢出旧连接。 |
+| `POST /api/nodes/{id}/token` | 重置节点令牌，返回新的一次性明文 `token` 与 Linux / OpenWrt 安装及卸载命令，并踢出旧连接。 |
 | `GET /api/nodes/{id}/status` | 获取节点最近一次心跳与 `config.result` 应用结果。 |
 | `GET /api/nodes/{id}/metrics` | 获取节点最近 60 分钟心跳指标序列（CPU、内存、连接数、网卡速率）。 |
 | `POST /api/nodes/{id}/resync` | 强制递增 `revision` 并立即向在线节点重新下发配置。 |
@@ -213,9 +214,13 @@
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/inbounds` | 列出全部节点的入站（附带中转摘要 `relays`、XHTTP 分离绑定 `xhttp_split`、证书信息）。 |
-| `GET /api/nodes/{id}/inbounds` | 列出指定节点的入站。 |
-| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`）。可选 `public_port`（对外映射端口，`0` 表示与监听端口相同，`1–65535` 用于 IPLC/NAT 端口映射，订阅与未配置 `relay_address` 的上游中转使用该端口，Agent 仍监听 `port`）、`name`（显示名称，去首尾空白最长 64 字符，允许 emoji/空格/`|`；不传或为空时按 `<国旗> <节点名> \| <协议显示名>` 自动生成，同节点自动重名依次追加 ` 2`、` 3`…）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
+| `GET /api/nodes/{id}/inbounds` | 列出指定节点的入站（按 `sort ASC, id ASC` 排序）。 |
+| `GET /api/nodes/{id}/random-port` | 只读接口：在该节点上随机查找一段连续可用端口（范围 `10000–32767`，避开常见服务端口、已用入站/用户端口/Hysteria2 跳跃段/转发端口），并经在线节点实时确认真正空闲（最多 5 轮、总超时 8 秒）。查询参数：`network`（`tcp`\|`udp`\|`tcp+udp`，默认 `tcp`）、`listen`（监听地址，可选）、`count`（`1–1000`，默认 `1`）、`exclude_inbound_id` / `exclude_forward_id`（编辑时排除自身占用）。返回 `{"port": 18234, "end_port": 18234, "count": 1, "network": "tcp", "checked": "bind"|"scan"|"none", "warning"?: "..."}`；无可用区间返回 `409`。 |
+| `GET /api/nodes/{id}/check-port` | 只读接口：检查指定端口（或区间 `port`..`end_port`，最多 1000 个）在数据库与目标节点上是否真正空闲。查询参数：`network`、`listen`、`port`、`end_port`、`exclude_inbound_id`、`exclude_forward_id`。返回 `{"available": bool, "checked": "bind"|"scan"|"none"|"db", "message": "...", "warning"?: "...", "conflicts": [...]}`。 |
+| `PUT /api/inbounds/reorder` | 调整指定节点下入站的保存顺序。请求体 `{"node_id": 1, "ids": [3, 1, 2]}`（`ids` 须为该节点全部入站 ID 的一个排列；参数无效 `400`，入站集合已变化 `409`）。单事务写入 `sort = 1..N`，顺序未变时不写库；记录审计 `inbound.reorder`，不递增节点 `revision`、不触发配置下发与监听重启。 |
+| `POST /api/nodes/{id}/inbounds` | 在指定节点创建入站（`201 Created`，默认 `sort` 取该节点内 `max+1` 排到末尾）。可选 `public_port`（对外映射端口，`0` 表示与监听端口相同，`1–65535` 用于 IPLC/NAT 端口映射，订阅与未配置 `relay_address` 的上游中转使用该端口，Agent 仍监听 `port`）、`name`（显示名称，去首尾空白最长 64 字符，允许 emoji/空格/`|`；不传或为空时按 `<国旗> <节点名> \| <协议显示名>` 自动生成，同节点自动重名依次追加 ` 2`、` 3`…）。端口与同节点其他入站、转发或用户独享端口范围冲突时返回 `409 port_conflict`。 |
 | `GET /api/inbounds/{id}` | 获取单个入站详情（含 `port`、`public_port`、显示名称 `name` 与内部标识 `tag`；私钥脱敏，REALITY 自动附带推导的 `public_key`）。 |
+| `GET /api/inbounds/{id}/socks-accounts` | 列出指定 Socks5 入站下当前有权使用的用户及其 Socks5 账号（`accounts: [{user_id, user_name, enabled, socks_user, socks_pass}]`）；非 Socks5 入站返回 `400`。 |
 | `PUT /api/inbounds/{id}` | 更新入站（支持更新 `public_port`、`name`，传空字符串将重新自动生成；未提交新私钥时保留原值），成功后递增节点 `revision` 并下发配置（同时自动同步指向该入站的中转目标）。 |
 | `DELETE /api/inbounds/{id}` | 删除入站。若被中转、XHTTP 分离或出站引用，返回 `409 inbound_in_use`（含引用详情）。 |
 | `POST /api/inbounds/reality-keypair` | 生成一对 x25519 REALITY 密钥：`{"private_key": "...", "public_key": "..."}`。 |
@@ -266,14 +271,14 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | `DELETE /api/forwards/{id}` | 删除转发规则并推送配置；若被下游多层转发引用返回 `409 forward_in_use`（`error.details.downstreams` 列出引用它的下游转发 `id` / `name` / `node_id` / `node_name`）。 |
 | `POST /api/forwards/{id}/enable` | 启用转发规则并级联恢复下游转发下发。 |
 | `POST /api/forwards/{id}/disable` | 停用转发规则并级联暂停下游转发下发。 |
-| `POST /api/forwards/{id}/relays` | 批量创建指向该上游转发的下游多层中转入口（`201 Created`；校验相邻不同节点、无环、总跳数 ≤ 5、`network` 子集、端口段同跨度）。 |
+| `POST /api/forwards/{id}/relays` | 批量创建指向该上游转发的下游多层中转入口（`201 Created`；校验相邻不同节点、无环、总跳数 ≤ 5、`network` 子集、端口段同跨度）。每项支持可选 `name`（留空自动生成，≤100 字）、`port`、`public_port`、`listen`、`send_through`、`relay_target_host`、`network`、`health_check`（默认 `true`）、`conn_log`（默认 `false`）、`enabled`（默认 `true`；为 `false` 时创建后不下发且不进订阅）、`remark`。 |
 | `GET /api/forwards/{id}/relays/port-suggest` | 为指向该上游转发的多层中转建议空闲端口/端口块（`?node_ids=3,4&network=tcp`）。 |
 | `POST /api/forwards/{id}/convert-to-relay` | 将独立转发转换为指定落地入站的中转入口：`{"inbound_id": 5}`（仅单端口入站）。 |
 | `GET /api/forwards/{id}/traffic` | 查询单条转发的历史流量（`?from=&to=&granularity=hour|day`）。 |
 | `GET /api/forwards/{id}/conn-logs` | 查询单条转发的连接日志，支持 `?limit=50&before_id=<id>`。 |
 | `GET /api/forward-conn-logs` | 全局转发连接日志，支持 `?node_id=&forward_id=&ip=&limit=&before_id=`。 |
 | `GET /api/inbounds/{id}/relays` | 列出指向该落地入站的全部中转入口（含 `port_end`）。 |
-| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）；支持单端口入站及端口范围类入站（Snell、SS2022 ChaCha20）。每项支持可选 `network`（`tcp` \| `tcp_udp` \| `tcp+udp` \| `udp`；默认 `tcp`，Hysteria2 落地强制且默认为 `udp`，其余协议仅允许 `tcp` 或 `tcp_udp`/`tcp+udp`；响应规范化为 `tcp`/`tcp+udp`/`udp`）。范围类入站的 `port` 表示块起点 `B`（为空时优先取落地起点 `S`，冲突时自动顺延至第一段连续空闲块），返回含 `port_end`。 |
+| `POST /api/inbounds/{id}/relays` | 批量为落地入站创建中转入口（`201 Created`）；支持单端口入站及端口范围类入站（Snell、SS2022 ChaCha20）。每项支持可选 `name`（留空自动生成，≤100 字）、`port`、`public_port`、`listen`、`send_through`、`network`（`tcp` \| `tcp_udp` \| `tcp+udp` \| `udp`；默认 `tcp`，Hysteria2 落地强制且默认为 `udp`，其余协议仅允许 `tcp` 或 `tcp_udp`/`tcp+udp`；响应规范化为 `tcp`/`tcp+udp`/`udp`）、`health_check`（默认 `true`）、`conn_log`（默认 `false`）、`enabled`（默认 `true`；为 `false` 时创建后不下发且不进订阅）、`remark`。范围类入站的 `port` 表示块起点 `B`（为空时优先取落地起点 `S`，冲突时自动顺延至第一段连续空闲块），返回含 `port_end`。 |
 | `GET /api/inbounds/{id}/relays/port-suggest` | 为指定中转节点建议空闲端口/端口块（`?node_ids=2,3&network=tcp`），返回 `port` 与 `port_end` 及 `conflict_avoided`。 |
 
 > **说明（端口范围中转）**：当落地入站修改端口范围（`PUT /api/inbounds/{id}`）导致关联中转节点端口块发生冲突或越界时，接口返回 `409 relay_port_conflict` 并附带冲突的中转节点与端口区间。入站详情的 `relays` 摘要与节点详情的 `relays_hosted` / `relays_inbound` 均包含 `port_end`。
@@ -285,11 +290,12 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/users` | 列出全部用户（含总流量、在线连接数、最近活跃时间、套餐摘要 `plans`、订阅令牌）。 |
-| `POST /api/users` | 创建用户（`201 Created`），自动生成全套协议凭据（UUID、密码、SS2022/Snell 密钥）与订阅令牌。 |
+| `POST /api/users` | 创建用户（`201 Created`），自动生成全套协议凭据（UUID、密码、SS2022/Snell 密钥）与订阅令牌；支持可选 `socks_user` / `socks_pass` 自定义 Socks5 账号（留空自动生成，用户名全局不区分大小写唯一）。 |
 | `GET /api/users/{id}` | 获取用户详情（含 `plans` 与授权入站信息）。 |
 | `PUT /api/users/{id}` | 更新用户名称、备注、启用状态（停用时对关联节点下发 `conn.kill`）。 |
 | `DELETE /api/users/{id}` | 删除用户，向所有关联节点推送配置并断开其在线连接。 |
-| `POST /api/users/{id}/reset-credentials` | 重置用户全部协议凭据并推送配置，同时断开旧连接。 |
+| `PUT /api/users/{id}/socks-credentials` | 自定义用户的 Socks5 用户名和密码（`{"username"?, "password"?}`，省略任一项保持不变）。用户名 1–64 位 `[A-Za-z0-9._@-]` 且全局不区分大小写唯一（冲突返回 `409 socks_user_conflict`）；密码 8–128 位可见 ASCII（不含空白、逗号、引号、反斜杠，拒绝弱口令及与用户名相同）。单事务更新，仅递增并下发该用户有权使用且已启用 Socks5 入站的节点；值未变化时不写库不下发。审计日志与服务端日志不记录明文。 |
+| `POST /api/users/{id}/reset-credentials` | 重置用户全部协议凭据（含自定义的 Socks5 用户名和密码）并推送配置，同时断开旧连接。 |
 | `POST /api/users/{id}/reset-sub-token` | 更换用户的 `sub_token`，旧订阅链接立即失效。 |
 
 创建用户示例（`POST /api/users`）：
@@ -335,6 +341,7 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | `PUT /api/sub-nodes/{id}` | 更新单个订阅节点的显示开关 `visible`、排序值 `sort` 和/或自定义名称 `name`（自动去首尾空白，上限 64 字符，禁止换行与控制字符，空字符串表示恢复默认模板；支持与命名模板相同的占位符；返回包含 `default_name` 与 `display_name`；`visible=false` 对所有用户隐藏订阅输出，但只要套餐包含该入站任一订阅节点，落地节点仍保留用户凭据）。 |
 | `PUT /api/sub-nodes/reorder` | 批量更新订阅节点排序：`{"items": [{"id": 1, "sort": 10}, ...]}`。 |
 | `PUT /api/sub-nodes/batch-visible` | 批量设置订阅节点显示开关：`{"ids": [1, 2], "visible": false}`。 |
+| `POST /api/sub-nodes/regenerate-names` | 一键重新生成订阅节点名称：`{"dry_run": true}` 返回全部订阅节点的变更预览（`items` 含 `id, kind, inbound_id, old_name, new_name, changed, custom, inbound_name_custom` 及 `changed_count / custom_count / inbound_custom_count`）；`{"dry_run": false, "ids": [...]}` 在单个事务内清空所选节点的自定义 `sub_nodes.name` 并按当前节点生效地区、节点名与协议重生成自动格式的 `inbounds.name`（自定义入站名永不改；同入站多节点连带变化列于 `cascaded_items`；空数组/重复/不存在 ID 返回 `400` 且不做部分修改；不触发节点配置下发）。 |
 | `GET /api/users/{id}/sub-nodes` | 列出指定用户所有 `active` 套餐勾选的订阅节点并集（含 `name`、`default_name`、`display_name` 与全局隐藏状态，供管理端详情展示）。 |
 
 ### 8.2 用户套餐 `/api/users/{id}/plans` & `/api/user-plans/{id}`
@@ -492,7 +499,8 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/conns` | 汇总全部在线节点的活跃连接列表（支持 `?node_id=&user_id=`）。 |
-| `GET /api/stats/overview` | 仪表盘总览（在线节点数、用户数、今日/本月流量、实时总速率等）。 |
+| `GET /api/stats/overview` | 仪表盘总览（在线节点数、用户数、今日/本月流量、实时总速率；含 `yesterday_same_time`、`last_month_same_time` 同期对比与 `today_peak_bps` 今日峰值速率）。 |
+| `GET /api/stats/sub-nodes` | 订阅节点维度去重流量排行：`?range=today\|7d\|month`。中转节点扣除指向自身的下跳中转流量，直连节点扣除直接指向该入站的中转流量（结果截断为 ≥0）；发生扣减的条目以 `estimated: true` 标记，有用量的已隐藏/已停用节点亦会返回并标记 `visible`/`disabled`。 |
 | `GET /api/stats/traffic` | 通用流量时间序列查询：`?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day`。 |
 
 ### 12.2 多维度流量明细 `/api/traffic/*`
@@ -516,15 +524,17 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | 方法与路径 | 说明 |
 |---|---|
 | `POST /api/nodes/{id}/probe/reality` | 让指定在线节点对目标域名执行 TLS/REALITY 握手探测（`{"targets": ["www.microsoft.com:443"]}`）。 |
+| `POST /api/nodes/{id}/relay-address/detect` | 自动识别节点的中转专用地址（需管理员权限及 Agent 1.0.4+ `probe.relay_path.v1` 能力）。可选入参 `{"from_node_ids":[...],"extra_addresses":["..."]}`（`extra_addresses` 最多 3 个）；主控先令落地节点启动临时 HMAC-SHA256 挑战应答监听，再由转发节点（默认指向本节点的启用转发所在节点，无转发则取其余在线节点，最多 16 个）直连实测各候选地址（≤16 个），返回候选状态（`verified`/`partial`/`reachable`/`mismatch`/`unreachable`）、各来源节点延迟与错误分类及推荐结论 `recommended`（含 `leave_empty`）。同一节点并发检测返回 `409 Conflict`；写 `node.relay_address_detect` 审计日志（不含 nonce），不自动保存配置。 |
 | `GET /api/probe/reality-candidates` | 获取内置 REALITY 伪装目标推荐列表。 |
-| `GET /api/probe-targets` | 列出全局定时延迟探测目标。 |
-| `POST /api/probe-targets` | 新增探测目标（`201 Created`，支持自定义 TCP 地址或引用其他节点），并推送全部节点。 |
+| `GET /api/probe-targets` | 列出全局定时延迟探测目标（每项附 `self_node_ids` 标明匹配自身地址而被跳过的节点 ID）。 |
+| `POST /api/probe-targets` | 新增单条探测目标（`201 Created`，兼容 `custom` 与旧版 `node` 类型），并推送全部节点。 |
+| `POST /api/probe-targets/batch` | 批量新增自定义 TCPing 探测目标（`{"targets":[{"name","addr"}],"enabled":true}`，单次 1–64 条，单事务全成功或全回滚，校验行内/库内重复与启用总数上限 `64`，仅触发一次全局下发与一条审计，`201 Created`）。 |
 | `PUT /api/probe-targets/{id}` | 更新探测目标。 |
 | `DELETE /api/probe-targets/{id}` | 删除探测目标。 |
 | `GET /api/probe-settings` | 获取探测周期 `interval_sec` 与单次发包数 `count`。 |
 | `PUT /api/probe-settings` | 更新探测全局配置并推送全部节点。 |
 | `GET /api/nodes/{id}/probes` | 查询单个节点对各目标的延迟历史序列（支持 `?from=&to=`）。 |
-| `GET /api/probe-matrix` | 返回所有节点 × 所有探测目标的最新延迟与丢包率矩阵。 |
+| `GET /api/probe-matrix` | 返回所有节点 × 所有探测目标的最新延迟与丢包率矩阵（`targets[].self_node_ids` 与下发口径一致，自定义目标命中节点配置/上报 IP 时标为自身跳过、域名不解析照常探测）。 |
 
 ---
 
@@ -558,9 +568,9 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `POST /api/ipgeo/lookup` | 批量查询 IP 归属地与 ASN：`{"ips": ["1.1.1.1", "8.8.8.8"]}`。 |
-| `GET /api/ipgeo/info` | 查看本地 IP 归属地库版本、加载状态与自动更新开关。 |
-| `POST /api/ipgeo/update` | 立即在线更新本地 IP 归属地库。 |
+| `POST /api/ipgeo/lookup` | 批量查询 IP 归属地与 ASN：`{"ips": ["1.1.1.1", "8.8.8.8"]}`。国家归属以 DB-IP Country Lite 为准（未命中时回退 ip2region），仅当 ip2region 国家码一致时保留其省/市/运营商；ASN 来自 DB-IP IP to ASN Lite。 |
+| `GET /api/ipgeo/info` | 查看本地 IP 归属地库版本、数据源列表（`dbip_country` DB-IP Country Lite、`ip2region`、`dbip_asn` DB-IP IP to ASN Lite）、加载状态与自动更新开关。 |
+| `POST /api/ipgeo/update` | 立即在线更新本地 IP 归属地库（同步拉取 ip2region v4/v6 与同 commit 的 DB-IP Country/ASN v4/v6）。 |
 
 ---
 

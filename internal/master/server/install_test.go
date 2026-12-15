@@ -64,11 +64,14 @@ func TestNodeInstallCommandFieldsAndMasterURLConfigured(t *testing.T) {
 	}
 
 	type installFields struct {
-		Token                  string `json:"token"`
-		InstallCommand         string `json:"install_command"`
-		InstallCommandInsecure string `json:"install_command_insecure"`
-		UninstallCommand       string `json:"uninstall_command"`
-		MasterURLConfigured    *bool  `json:"master_url_configured"`
+		Token                         string `json:"token"`
+		InstallCommand                string `json:"install_command"`
+		InstallCommandInsecure        string `json:"install_command_insecure"`
+		UninstallCommand              string `json:"uninstall_command"`
+		InstallCommandOpenWrt         string `json:"install_command_openwrt"`
+		InstallCommandOpenWrtInsecure string `json:"install_command_openwrt_insecure"`
+		UninstallCommandOpenWrt       string `json:"uninstall_command_openwrt"`
+		MasterURLConfigured           *bool  `json:"master_url_configured"`
 	}
 
 	checkFields := func(t *testing.T, label string, f installFields, wantConfigured bool, wantHost, wantToken string) {
@@ -79,14 +82,28 @@ func TestNodeInstallCommandFieldsAndMasterURLConfigured(t *testing.T) {
 		if *f.MasterURLConfigured != wantConfigured {
 			t.Fatalf("%s: master_url_configured = %v, want %v", label, *f.MasterURLConfigured, wantConfigured)
 		}
-		if !strings.Contains(f.InstallCommand, "'"+wantHost+"/dl/install-agent.sh'") || !strings.Contains(f.InstallCommand, "--token '"+wantToken+"'") {
+		wantURL := "'" + wantHost + "/dl/install-agent.sh'"
+		wantTok := "--token '" + wantToken + "'"
+		if !strings.Contains(f.InstallCommand, wantURL) || !strings.Contains(f.InstallCommand, wantTok) {
 			t.Fatalf("%s: unexpected install_command: %q", label, f.InstallCommand)
 		}
-		if !strings.Contains(f.InstallCommandInsecure, "--insecure") || !strings.Contains(f.InstallCommandInsecure, "--token '"+wantToken+"'") {
+		if !strings.Contains(f.InstallCommandInsecure, "--insecure") || !strings.Contains(f.InstallCommandInsecure, wantTok) {
 			t.Fatalf("%s: unexpected install_command_insecure: %q", label, f.InstallCommandInsecure)
 		}
-		if !strings.Contains(f.UninstallCommand, "'"+wantHost+"/dl/install-agent.sh' | sh -s -- uninstall --purge") {
+		if !strings.Contains(f.UninstallCommand, wantURL+" | sh -s -- uninstall --purge") {
 			t.Fatalf("%s: unexpected uninstall_command: %q", label, f.UninstallCommand)
+		}
+		wantOwrt := "wget -O - " + wantURL + " | sh -s -- " + wantTok
+		if f.InstallCommandOpenWrt != wantOwrt {
+			t.Fatalf("%s: install_command_openwrt = %q, want %q", label, f.InstallCommandOpenWrt, wantOwrt)
+		}
+		wantOwrtIns := "wget -O - --no-check-certificate " + wantURL + " | sh -s -- " + wantTok + " --insecure"
+		if f.InstallCommandOpenWrtInsecure != wantOwrtIns {
+			t.Fatalf("%s: install_command_openwrt_insecure = %q, want %q", label, f.InstallCommandOpenWrtInsecure, wantOwrtIns)
+		}
+		wantOwrtUn := "wget -O - " + wantURL + " | sh -s -- uninstall --purge"
+		if f.UninstallCommandOpenWrt != wantOwrtUn {
+			t.Fatalf("%s: uninstall_command_openwrt = %q, want %q", label, f.UninstallCommandOpenWrt, wantOwrtUn)
 		}
 	}
 

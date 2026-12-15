@@ -99,8 +99,8 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 	if dto.Listen != "203.0.113.10" || dto.SendThrough != "203.0.113.11" || dto.SendThroughStatus != "applied" {
 		t.Fatalf("unexpected created dto: %+v", dto)
 	}
-	if len(dto.Warnings) != 0 {
-		t.Fatalf("expected no warnings for known local_addrs, got %v", dto.Warnings)
+	if len(addrWarnings(dto.Warnings)) != 0 {
+		t.Fatalf("expected no warnings for known local_addrs, got %v", addrWarnings(dto.Warnings))
 	}
 
 	// 3. 更新为不在 local_addrs 中的 IP：允许保存（200）并返回 warnings
@@ -116,8 +116,8 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 	if updDTO.Listen != "203.0.113.98" || updDTO.SendThrough != "203.0.113.99" {
 		t.Fatalf("unexpected updated listen/send_through: %+v", updDTO)
 	}
-	if len(updDTO.Warnings) != 2 {
-		t.Fatalf("expected 2 warnings (listen + send_through), got %v", updDTO.Warnings)
+	if len(addrWarnings(updDTO.Warnings)) != 2 {
+		t.Fatalf("expected 2 warnings (listen + send_through), got %v", addrWarnings(updDTO.Warnings))
 	}
 
 	// 4. 旧 Agent（无 forward.send_through.v1）：send_through_status="stripped"
@@ -136,8 +136,8 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 	if len(batchResp.Relays) != 1 || batchResp.Relays[0].SendThroughStatus != "stripped" {
 		t.Fatalf("expected send_through_status=stripped for old agent, got %+v", batchResp.Relays)
 	}
-	if len(batchResp.Warnings) != 1 || !strings.Contains(batchResp.Warnings[0], "203.0.113.21") {
-		t.Fatalf("expected warning for unknown send_through 203.0.113.21, got %v", batchResp.Warnings)
+	if len(addrWarnings(batchResp.Warnings)) != 1 || !strings.Contains(addrWarnings(batchResp.Warnings)[0], "203.0.113.21") {
+		t.Fatalf("expected warning for unknown send_through 203.0.113.21, got %v", addrWarnings(batchResp.Warnings))
 	}
 
 	// 5. 节点 egress_ips 保存时校验并去重排序

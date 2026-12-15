@@ -13,7 +13,7 @@ import (
 	"zproxy/internal/master/store"
 )
 
-func toProbeTargetDTO(t store.ProbeTarget, nodeNames map[int64]string) probeTargetDTO {
+func toProbeTargetDTO(t store.ProbeTarget, nodes []store.Node, nodeNames map[int64]string) probeTargetDTO {
 	dto := probeTargetDTO{
 		ID:        t.ID,
 		Name:      t.Name,
@@ -29,6 +29,11 @@ func toProbeTargetDTO(t store.ProbeTarget, nodeNames map[int64]string) probeTarg
 	if _, portStr, err := net.SplitHostPort(t.Addr); err == nil {
 		if p, err := strconv.Atoi(portStr); err == nil {
 			dto.Port = p
+		}
+	}
+	for _, n := range nodes {
+		if store.IsProbeTargetSelf(n, t) {
+			dto.SelfNodeIDs = append(dto.SelfNodeIDs, n.ID)
 		}
 	}
 	return dto
@@ -68,16 +73,11 @@ func (s *Server) resolveProbeTargetInput(ctx context.Context, kind string, nodeI
 		if nodeID != nil && *nodeID != 0 {
 			return nil, "", "node_id must not be set when kind=custom", http.StatusBadRequest, nil
 		}
-		addr = strings.TrimSpace(addr)
-		host, portStr, err := net.SplitHostPort(addr)
-		if err != nil || strings.TrimSpace(host) == "" {
-			return nil, "", "addr must be host:port", http.StatusBadRequest, nil
+		canon, err := store.CanonicalProbeAddr(addr)
+		if err != nil {
+			return nil, "", err.Error(), http.StatusBadRequest, nil
 		}
-		p, err := strconv.Atoi(portStr)
-		if err != nil || p < 1 || p > 65535 {
-			return nil, "", "addr port must be between 1 and 65535", http.StatusBadRequest, nil
-		}
-		return nil, net.JoinHostPort(strings.TrimSpace(host), strconv.Itoa(p)), "", 0, nil
+		return nil, canon, "", 0, nil
 
 	default:
 		return nil, "", "kind must be 'node' or 'custom'", http.StatusBadRequest, nil
@@ -97,9 +97,106 @@ func (s *Server) handleListProbeTargets(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]probeTargetDTO, 0, len(targets))
 	for _, t := range targets {
-		out = append(out, toProbeTargetDTO(t, nodeNames))
+		out = append(out, toProbeTargetDTO(t, nodes, nodeNames))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"targets": out})
+}
+
+func (s *Server) handleCreateProbeTargetsBatch(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	var req struct {
+		Targets []struct {
+			Name string `json:"name"`
+			Addr string `json:"addr"`
+		} `json:"targets"`
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
+		return
+	}
+	if len(req.Targets) < 1 || len(req.Targets) > store.MaxProbeTargets {
+		writeError(w, http.StatusBadRequest, "bad_request",
+			fmt.Sprintf("单次批量添加的目标数量须为 1–%d 个", store.MaxProbeTargets))
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	batchItems := make([]store.ProbeBatchItem, 0, len(req.Targets))
+	for i, item := range req.Targets {
+		_, resolvedAddr, errMsg, status, ierr := s.resolveProbeTargetInput(r.Context(), store.ProbeKindCustom, nil, item.Addr, 0)
+		if status != 0 {
+			if status == http.StatusInternalServerError {
+				s.serverError(w, r, "handleCreateProbeTargetsBatch", ierr)
+				return
+			}
+			writeError(w, status, "bad_request", fmt.Sprintf("第 %d 行：%s", i+1, errMsg))
+			return
+		}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			if host, _, err := net.SplitHostPort(resolvedAddr); err == nil && host != "" {
+				name = host
+			} else {
+				name = resolvedAddr
+			}
+		}
+		if len(name) > 128 {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("第 %d 行：名称长度不能超过 128 个字符", i+1))
+			return
+		}
+		batchItems = append(batchItems, store.ProbeBatchItem{
+			Name: name,
+			Addr: resolvedAddr,
+		})
+	}
+
+	created, err := s.store.CreateProbeTargetsBatch(r.Context(), batchItems, enabled)
+	if err != nil {
+		var be *store.ProbeBatchError
+		if errors.As(err, &be) {
+			switch be.Code {
+			case "duplicate_existing":
+				writeError(w, http.StatusConflict, "conflict", be.Error())
+			case "limit_exceeded":
+				writeError(w, http.StatusBadRequest, "limit_exceeded", be.Error())
+			default:
+				writeError(w, http.StatusBadRequest, "bad_request", be.Error())
+			}
+			return
+		}
+		s.serverError(w, r, "handleCreateProbeTargetsBatch", err)
+		return
+	}
+
+	s.applyChangeAll(r.Context())
+
+	ids := make([]int64, 0, len(created))
+	addrs := make([]string, 0, len(created))
+	for _, t := range created {
+		ids = append(ids, t.ID)
+		addrs = append(addrs, t.Addr)
+	}
+	s.audit(r.Context(), admin.Username, "probe_target.batch_create", fmt.Sprintf("%d targets", len(created)), map[string]any{
+		"count":      len(created),
+		"enabled":    enabled,
+		"target_ids": ids,
+		"addrs":      addrs,
+	}, clientIPString(r))
+
+	nodes, _ := s.store.ListNodes(r.Context())
+	nodeNames := make(map[int64]string, len(nodes))
+	for _, n := range nodes {
+		nodeNames[n.ID] = n.Name
+	}
+	out := make([]probeTargetDTO, 0, len(created))
+	for _, t := range created {
+		out = append(out, toProbeTargetDTO(t, nodes, nodeNames))
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"targets": out})
 }
 
 func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request) {
@@ -168,13 +265,12 @@ func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request)
 		"enabled":   created.Enabled,
 	}, clientIPString(r))
 
-	nodeNames := map[int64]string{}
-	if created.NodeID != nil {
-		if n, err := s.store.GetNode(r.Context(), *created.NodeID); err == nil {
-			nodeNames[n.ID] = n.Name
-		}
+	nodes, _ := s.store.ListNodes(r.Context())
+	nodeNames := make(map[int64]string, len(nodes))
+	for _, n := range nodes {
+		nodeNames[n.ID] = n.Name
 	}
-	writeJSON(w, http.StatusCreated, toProbeTargetDTO(created, nodeNames))
+	writeJSON(w, http.StatusCreated, toProbeTargetDTO(created, nodes, nodeNames))
 }
 
 func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request) {
@@ -289,13 +385,12 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 		"enabled":   updated.Enabled,
 	}, clientIPString(r))
 
-	nodeNames := map[int64]string{}
-	if updated.NodeID != nil {
-		if n, err := s.store.GetNode(r.Context(), *updated.NodeID); err == nil {
-			nodeNames[n.ID] = n.Name
-		}
+	nodes, _ := s.store.ListNodes(r.Context())
+	nodeNames := make(map[int64]string, len(nodes))
+	for _, n := range nodes {
+		nodeNames[n.ID] = n.Name
 	}
-	writeJSON(w, http.StatusOK, toProbeTargetDTO(updated, nodeNames))
+	writeJSON(w, http.StatusOK, toProbeTargetDTO(updated, nodes, nodeNames))
 }
 
 func (s *Server) handleDeleteProbeTarget(w http.ResponseWriter, r *http.Request) {

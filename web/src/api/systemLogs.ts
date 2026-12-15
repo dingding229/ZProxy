@@ -24,12 +24,14 @@ export interface ErrorLogsResponse {
   items: ErrorLogItem[]
   total: number
   unresolved_errors: number
+  unresolved_warnings?: number
   filtered_unresolved?: number
   count_error?: boolean
 }
 
 export interface ErrorLogsSummaryResponse {
   unresolved_errors: number
+  unresolved_warnings?: number
 }
 
 export interface MasterLogLine {

@@ -26,9 +26,13 @@ import (
 var bundledChecksums string
 
 const (
-	DefaultBundledDir = "/usr/share/zproxy/ipgeo"
-	DefaultCacheSize  = 10000
-	maxDatasetBytes   = 64 << 20 // 64 MiB 安全上限
+	DefaultBundledDir    = "/usr/share/zproxy/ipgeo"
+	DefaultCacheSize     = 10000
+	maxDatasetBytes      = 64 << 20 // 64 MiB 安全上限
+	bundledIP2RegionVer  = "2026-11-24"
+	bundledIP2RegionDate = "2026-11-24"
+	bundledDBIPVer       = "2026-11"
+	bundledDBIPDate      = "2026-11-01"
 )
 
 var (
@@ -72,6 +76,7 @@ type InfoResponse struct {
 type dataset struct {
 	v4            *xdbSearcher
 	v6            *xdbSearcher
+	country       *countryTable
 	asn           *asnTable
 	version       string
 	sources       []SourceInfo
@@ -126,7 +131,7 @@ func (d *dataset) release() {
 }
 
 func (d *dataset) available() bool {
-	return d != nil && (d.v4 != nil || d.v6 != nil || (d.asn != nil && (len(d.asn.v4) > 0 || len(d.asn.v6) > 0)))
+	return d != nil && (d.v4 != nil || d.v6 != nil || d.country.HasData() || (d.asn != nil && (len(d.asn.v4) > 0 || len(d.asn.v6) > 0)))
 }
 
 type lruItem struct {
@@ -400,6 +405,22 @@ func (s *Service) nowTime() time.Time {
 	return time.Now()
 }
 
+// IsLoaded 返回 IP 归属地数据集是否已就绪，不触发同步磁盘加载。
+func (s *Service) IsLoaded() bool {
+	if s == nil || s.closed.Load() {
+		return false
+	}
+	if s.staticRecords != nil {
+		return true
+	}
+	return s.loaded.Load()
+}
+
+// Warmup 预加载本地 IP 归属地数据集，供主控启动后在后台协程调用，避免首个请求同步解压卡顿。
+func (s *Service) Warmup() {
+	s.ensureLoaded()
+}
+
 // ensureLoaded 线程安全地按需懒加载数据集：
 // - 首次并发调用仅串行化本地磁盘读取（loadMu），不与远端 Update 共用锁，更新下载期间查询与 Close 不会被阻塞
 // - 加载成功置 loaded=true，后续热路径仅一次原子读
@@ -452,7 +473,7 @@ func (s *Service) loadInitial() bool {
 	if s.bundledDir == "" {
 		return false
 	}
-	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", "2026-11-24", "2026-11-24", "2026-11", "2026-11-01", parseChecksums(bundledChecksums), false, s.dataDir)
+	ds, err := loadDatasetFromDir(s.bundledDir, "bundled", bundledIP2RegionVer, bundledIP2RegionDate, bundledDBIPVer, bundledDBIPDate, bundledDBIPVer, bundledDBIPDate, parseChecksums(bundledChecksums), false, s.dataDir)
 	if err != nil {
 		if s.log != nil {
 			s.log.Warn("ipgeo dataset unavailable", "dir", s.bundledDir, "err", err)
@@ -672,17 +693,88 @@ func (s *Service) LookupBatch(rawIPs []string) (map[string]LookupResult, error) 
 	return results, nil
 }
 
+// DataSignature 返回当前已加载数据集的稳定指纹，供 IP 名单等模块检测数据变化并重编译。
+func (s *Service) DataSignature() string {
+	if s == nil {
+		return ""
+	}
+	info := s.Info()
+	if !info.Available {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(info.Version)
+	for _, src := range info.Sources {
+		b.WriteByte('|')
+		b.WriteString(src.Key)
+		b.WriteByte(':')
+		b.WriteString(src.Origin)
+		b.WriteByte(':')
+		b.WriteString(src.Version)
+		b.WriteByte(':')
+		b.WriteString(src.Date)
+		b.WriteByte(':')
+		fmt.Fprintf(&b, "%d", src.SizeBytes)
+	}
+	return b.String()
+}
+
+func cleanSubdivisionForCountry(code, region string) string {
+	r := strings.TrimSpace(region)
+	if r == "" {
+		return ""
+	}
+	switch code {
+	case "HK", "MO", "TW":
+		if ResolveCountryCode(r, "") == code {
+			return ""
+		}
+	}
+	return r
+}
+
 func lookupInDataset(d *dataset, ip netip.Addr) LookupResult {
 	var res LookupResult
+	var rCountry, rRegion, rCity, rISP, rCode string
+	var rOK bool
 	if ip.Is4() && d.v4 != nil {
 		if raw, ok := d.v4.Search(ip); ok {
-			res.Country, res.Region, res.City, res.ISP, res.CountryCode = ParseRegionStringWithCode(raw)
+			rCountry, rRegion, rCity, rISP, rCode = ParseRegionStringWithCode(raw)
+			rOK = true
 		}
 	} else if ip.Is6() && d.v6 != nil {
 		if raw, ok := d.v6.Search(ip); ok {
-			res.Country, res.Region, res.City, res.ISP, res.CountryCode = ParseRegionStringWithCode(raw)
+			rCountry, rRegion, rCity, rISP, rCode = ParseRegionStringWithCode(raw)
+			rOK = true
 		}
 	}
+
+	if dbipCode, ok := d.country.Search(ip); ok && dbipCode != "" {
+		res.CountryCode = dbipCode
+		if name := CountryNameByCode(dbipCode); name != "" {
+			res.Country = name
+		} else {
+			res.Country = dbipCode
+		}
+		// 仅当 ip2region 国家码（经港澳台细分后）与 DB-IP 一致时保留省/市/运营商；不一致则丢弃，避免出现「德国 · 圣何塞」。
+		if rOK && rCode == dbipCode {
+			res.Region = cleanSubdivisionForCountry(dbipCode, rRegion)
+			res.City = rCity
+			res.ISP = rISP
+		}
+	} else if rOK {
+		// DB-IP 未命中时回退到 ip2region 国家。
+		res.CountryCode = rCode
+		if name := CountryNameByCode(rCode); name != "" {
+			res.Country = name
+		} else {
+			res.Country = rCountry
+		}
+		res.Region = cleanSubdivisionForCountry(rCode, rRegion)
+		res.City = rCity
+		res.ISP = rISP
+	}
+
 	if d.asn != nil {
 		if asn, org, ok := d.asn.Search(ip); ok {
 			res.ASN = asn
@@ -711,6 +803,11 @@ func (s *Service) ListCountries() []CountryItem {
 		found := make(map[string]string, len(countryCodeToName)+64)
 		for code, name := range countryCodeToName {
 			found[code] = name
+		}
+		for _, code := range d.country.Codes() {
+			if _, exists := found[code]; !exists {
+				found[code] = code
+			}
 		}
 		collect := func(region string) {
 			country, _, _, _, code := ParseRegionStringWithCode(region)
@@ -844,8 +941,12 @@ func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2]
 	}
 	s.mu.RUnlock()
 	defer d.release()
-	if d.v4 == nil && d.v6 == nil {
+	if !d.country.HasData() && d.v4 == nil && d.v6 == nil {
 		return nil, nil, ErrUnavailable
+	}
+
+	if d.country.HasData() {
+		v4, v6 = d.country.ExtractRanges(want)
 	}
 
 	// 缓存每个原始 region 字符串对应的国家码，避免重复解析
@@ -863,7 +964,13 @@ func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2]
 	if d.v4 != nil {
 		if err := d.v4.IterateV4(func(first, last uint32, region string) bool {
 			if matchRegion(region) {
-				v4 = append(v4, [2]uint32{first, last})
+				if d.country.HasData() {
+					d.country.ClipUncoveredV4(first, last, func(a, b uint32) {
+						v4 = append(v4, [2]uint32{a, b})
+					})
+				} else {
+					v4 = append(v4, [2]uint32{first, last})
+				}
 			}
 			return true
 		}); err != nil {
@@ -873,7 +980,13 @@ func (s *Service) ExtractCountryRanges(codes []string) (v4 [][2]uint32, v6 [][2]
 	if d.v6 != nil {
 		if err := d.v6.IterateV6(func(first, last [16]byte, region string) bool {
 			if matchRegion(region) {
-				v6 = append(v6, [2][16]byte{first, last})
+				if d.country.HasData() {
+					d.country.ClipUncoveredV6(first, last, func(a, b [16]byte) {
+						v6 = append(v6, [2][16]byte{a, b})
+					})
+				} else {
+					v6 = append(v6, [2][16]byte{first, last})
+				}
 			}
 			return true
 		}); err != nil {
@@ -916,6 +1029,13 @@ func (s *Service) ExtractASNRanges(asns []uint32) (v4 [][2]uint32, v6 [][2][16]b
 
 func defaultUnavailableSources() []SourceInfo {
 	return []SourceInfo{
+		{
+			Key:     "dbip_country",
+			Name:    "DB-IP Country Lite",
+			License: "CC BY 4.0",
+			URL:     "https://db-ip.com/",
+			Origin:  "unavailable",
+		},
 		{
 			Key:     "ip2region",
 			Name:    "ip2region",
@@ -983,8 +1103,52 @@ func openMaybeGzip(dir, name string) (io.Reader, int64, func(), error) {
 	}, nil
 }
 
+func loadCountryFromDir(dir string, expectedHashes map[string]string, strictHash bool) (*countryTable, int64, []error) {
+	tbl := newCountryTable()
+	var totalSize int64
+	var errs []error
+	for _, fname := range []string{"dbip-country-ipv4.csv", "dbip-country-ipv6.csv", "dbip-country-lite.csv"} {
+		r, sz, closer, err := openMaybeGzip(dir, fname)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		h := sha256.New()
+		limited := &io.LimitedReader{R: r, N: maxDatasetBytes + 1}
+		tr := io.TeeReader(limited, h)
+		perr := tbl.appendCSV(tr)
+		if perr == nil {
+			_, _ = io.Copy(io.Discard, tr)
+		}
+		closer()
+		if perr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", fname, perr))
+			continue
+		}
+		if limited.N == 0 {
+			errs = append(errs, fmt.Errorf("%s exceeds max size", fname))
+			continue
+		}
+		if want := expectedHashes[fname]; want != "" {
+			got := fmt.Sprintf("%x", h.Sum(nil))
+			if got != want && strictHash {
+				errs = append(errs, fmt.Errorf("%s sha256 mismatch", fname))
+				continue
+			}
+		}
+		totalSize += sz
+	}
+	if len(tbl.rawV4) > 0 || len(tbl.rawV6) > 0 {
+		tbl.finalize()
+		return tbl, totalSize, errs
+	}
+	return nil, 0, errs
+}
+
 func loadDatasetFromDir(
-	dir, origin, ip2rVer, ip2rDate, asnVer, asnDate string,
+	dir, origin, ip2rVer, ip2rDate, countryVer, countryDate, asnVer, asnDate string,
 	expectedHashes map[string]string,
 	strictHash bool,
 	fallbackTempDir ...string,
@@ -994,7 +1158,7 @@ func loadDatasetFromDir(
 	}
 
 	ds := &dataset{version: ip2rVer}
-	var regionSize, asnSize int64
+	var regionSize, countrySize, asnSize int64
 	var loadErrs []error
 
 	if r, sz, closer, err := openMaybeGzip(dir, "ip2region_v4.xdb"); err == nil {
@@ -1021,6 +1185,15 @@ func loadDatasetFromDir(
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		loadErrs = append(loadErrs, err)
+	}
+
+	countryTbl, cSize, cErrs := loadCountryFromDir(dir, expectedHashes, strictHash)
+	if len(cErrs) > 0 {
+		loadErrs = append(loadErrs, cErrs...)
+	}
+	if countryTbl != nil {
+		ds.country = countryTbl
+		countrySize = cSize
 	}
 
 	asnTbl := &asnTable{}
@@ -1070,6 +1243,10 @@ func loadDatasetFromDir(
 		return nil, os.ErrNotExist
 	}
 
+	countryOrigin := origin
+	if !ds.country.HasData() {
+		countryOrigin = "unavailable"
+	}
 	regionOrigin := origin
 	if ds.v4 == nil && ds.v6 == nil {
 		regionOrigin = "unavailable"
@@ -1080,6 +1257,16 @@ func loadDatasetFromDir(
 	}
 
 	ds.sources = []SourceInfo{
+		{
+			Key:       "dbip_country",
+			Name:      "DB-IP Country Lite",
+			Version:   countryVer,
+			Date:      countryDate,
+			License:   "CC BY 4.0",
+			URL:       "https://db-ip.com/",
+			Origin:    countryOrigin,
+			SizeBytes: countrySize,
+		},
 		{
 			Key:       "ip2region",
 			Name:      "ip2region",

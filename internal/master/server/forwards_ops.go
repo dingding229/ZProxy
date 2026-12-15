@@ -222,6 +222,26 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var portCheckWarnings []string
+	if enabled {
+		newPortEnd := 0
+		if existing.PortEnd() > existing.Port && v.Port > 0 {
+			newPortEnd = v.Port + (existing.PortEnd() - existing.Port)
+		}
+		oldSpec := forwardLivePortSpec(existing.Network, existing.Listen, existing.Port, existing.PortEnd())
+		newSpec := forwardLivePortSpec(v.Network, v.Listen, v.Port, newPortEnd)
+		if needCheck, checkReq := buildDeltaPortCheckReq(existing.Enabled, oldSpec, newSpec); needCheck {
+			res := s.checkNodePortsLive(ctx, node, checkReq)
+			if len(res.Conflicts) > 0 {
+				writeError(w, http.StatusConflict, "port_in_use", formatPortConflictMessage(node.Name, res.Conflicts, newSpec.IsRange))
+				return
+			}
+			if res.Warning != "" {
+				portCheckWarnings = append(portCheckWarnings, res.Warning)
+			}
+		}
+	}
+
 	updated, affectedDownstream, err := s.store.UpdateForwardWithCascade(ctx, store.Forward{
 		ID:              existing.ID,
 		NodeID:          existing.NodeID,
@@ -291,6 +311,9 @@ func (s *Server) handleUpdateForward(w http.ResponseWriter, r *http.Request) {
 	dtos := s.toForwardDTOsWithChains(ctx, []store.Forward{updated}, todayMap, monthMap)
 	if len(dtos) > 0 {
 		dtos[0].Warnings = append(checkForwardLocalAddrWarnings(node, updated.Listen, updated.SendThrough), relayHostWarnings...)
+		if len(portCheckWarnings) > 0 {
+			dtos[0].Warnings = append(dtos[0].Warnings, portCheckWarnings...)
+		}
 	}
 	writeJSON(w, http.StatusOK, dtos[0])
 }
@@ -358,6 +381,28 @@ func (s *Server) handleSetForwardEnabled(enabled bool) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "bad_request", "invalid forward id")
 			return
 		}
+		var portCheckWarnings []string
+		if enabled {
+			if existing, gerr := s.store.GetForward(ctx, id); gerr == nil && !existing.Enabled {
+				if nodeObj, nerr := s.store.GetNode(ctx, existing.NodeID); nerr == nil {
+					spec := forwardLivePortSpec(existing.Network, existing.Listen, existing.Port, existing.PortEnd())
+					res := s.checkNodePortsLive(ctx, nodeObj, wire.PortCheckReq{
+						Network: spec.Network,
+						Listen:  spec.Listen,
+						Ports:   spec.Ports,
+						Ranges:  spec.Ranges,
+					})
+					if len(res.Conflicts) > 0 {
+						writeError(w, http.StatusConflict, "port_in_use", formatPortConflictMessage(nodeObj.Name, res.Conflicts, spec.IsRange))
+						return
+					}
+					if res.Warning != "" {
+						portCheckWarnings = append(portCheckWarnings, res.Warning)
+					}
+				}
+			}
+		}
+
 		updated, downNodes, err := s.store.SetForwardEnabledWithCascade(ctx, id, enabled)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -385,7 +430,11 @@ func (s *Server) handleSetForwardEnabled(enabled bool) http.HandlerFunc {
 		loc := s.store.LoadTimezone(ctx)
 		now := store.Now()
 		todayMap, monthMap, _ := s.store.ForwardTrafficTotals(ctx, store.DayStartUnix(now, loc), store.MonthStartUnix(now, loc))
-		writeJSON(w, http.StatusOK, s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID]))
+		dto := s.toForwardDTO(updated, todayMap[updated.ID], monthMap[updated.ID])
+		if len(portCheckWarnings) > 0 {
+			dto.Warnings = append(dto.Warnings, portCheckWarnings...)
+		}
+		writeJSON(w, http.StatusOK, dto)
 	}
 }
 

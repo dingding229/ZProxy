@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, GitFork, RefreshCw, Search, ShieldBan } from 'lucide-react'
+import { AlertTriangle, GitFork, Info, RefreshCw, Search, ShieldBan } from 'lucide-react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
@@ -9,6 +10,7 @@ import { connKeys, EMPTY_CONN_DEST_HINT, killNodeConns, useAllConns } from '@/ap
 import { ApiError } from '@/api/http'
 import type { AggregatedConn } from '@/api/types'
 import { fmtBytes, fmtDuration } from '@/lib/format'
+import { formatConnUserDisplay, FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
 import { extractIPHost } from '@/lib/ipBlockUtils'
 import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
@@ -19,9 +21,11 @@ import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { Tooltip } from '@/components/ui/tooltip'
 import { IpWithGeo } from '@/components/IpWithGeo'
 import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
@@ -39,6 +43,8 @@ export function ConnectionsPage() {
   const qc = useQueryClient()
   const [filterNode, setFilterNode] = useUrlParam('node', 'all')
   const [filterUser, setFilterUser] = useUrlParam('user', 'all')
+  const [hideFwdParam, setHideFwdParam] = useUrlParam('hide_fwd', '0')
+  const hideFwd = hideFwdParam === '1'
   const [search, setSearch, searchIme] = useUrlSearchParam('q')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -117,12 +123,19 @@ export function ConnectionsPage() {
   const allConns = useMemo<DisplayConn[]>(() => {
     const list = connsQ.data?.conns ?? []
     return list.map((c) => {
-      const meta = inboundMetaMap.get(`${c.node_id}:${c.inbound_tag}`)
-      const protocol = meta?.protocol ?? (c.id.startsWith('snell-') ? 'snell' : undefined)
+      const meta = c.is_forward ? undefined : inboundMetaMap.get(`${c.node_id}:${c.inbound_tag}`)
+      const protocol = c.is_forward
+        ? undefined
+        : meta?.protocol ?? (c.id.startsWith('snell-') ? 'snell' : undefined)
+      const inboundName = c.is_forward
+        ? c.forward_deleted
+          ? '已删除的转发'
+          : c.forward_name || `转发 #${c.forward_id ?? ''}`
+        : meta?.name ?? c.inbound_tag
       return {
         ...c,
         nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
-        inboundName: meta?.name ?? c.inbound_tag,
+        inboundName,
         protocol,
         key: `${c.node_id}:${c.id}`,
       }
@@ -130,15 +143,17 @@ export function ConnectionsPage() {
   }, [connsQ.data?.conns, nodeNameMap, inboundMetaMap])
 
   const filtered = useMemo(() => {
+    const base = hideFwd ? allConns.filter((c) => !c.is_forward) : allConns
     const q = search.trim().toLowerCase()
-    if (!q) return allConns
-    return allConns.filter((c) => {
-      const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : ''
-      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.nodeName} ${c.protocol ?? ''} ${protoLabel}`
+    if (!q) return base
+    return base.filter((c) => {
+      const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : c.is_forward ? '转发' : ''
+      const userLabel = formatConnUserDisplay(c, userNameMap)
+      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.forward_name ?? ''} ${c.nodeName} ${userLabel} ${c.protocol ?? ''} ${protoLabel}`
         .toLowerCase()
         .includes(q)
     })
-  }, [allConns, search])
+  }, [allConns, hideFwd, search, userNameMap])
 
   const filteredKeySet = useMemo(() => new Set(filtered.map((c) => c.key)), [filtered])
   const validSelected = useMemo(() => {
@@ -151,7 +166,7 @@ export function ConnectionsPage() {
 
   useEffect(() => {
     setPage(1)
-  }, [search, filterNode, filterUser])
+  }, [search, filterNode, filterUser, hideFwd])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / CONN_PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
@@ -268,7 +283,7 @@ export function ConnectionsPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">实时连接</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            并发汇总 {onlineNodes.length} 台在线节点的活跃代理会话，支持单条与批量强制断开
+            并发汇总 {nodesQ.data !== undefined ? onlineNodes.length : '—'} 台在线节点的活跃代理会话，支持单条与批量强制断开
           </p>
         </div>
         <Button
@@ -291,6 +306,13 @@ export function ConnectionsPage() {
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="h-11 w-full" />
             ))}
+            <SlowLoadHint
+              loading={isLoading}
+              onRetry={() => {
+                void nodesQ.refetch()
+                void connsQ.refetch()
+              }}
+            />
           </CardContent>
         </Card>
       ) : nodesQ.isError || connsQ.isError ? (
@@ -311,7 +333,9 @@ export function ConnectionsPage() {
           {partialNodeNames.length > 0 && (
             <div className="flex items-center gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[13px] text-warning">
               <AlertTriangle className="size-4 shrink-0" />
-              <span>部分节点未响应：{partialNodeNames.join('、')}</span>
+              <span>
+                {partialNodeNames.length} 个节点响应较慢，暂未包含：{partialNodeNames.join('、')}（下一轮刷新将自动补上）
+              </span>
             </div>
           )}
 
@@ -346,6 +370,14 @@ export function ConnectionsPage() {
                 ]}
                 ariaLabel="按用户筛选"
               />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-card px-2.5 py-1.5 text-[12px] text-foreground-secondary hover:bg-accent/50">
+                <Checkbox
+                  ariaLabel="隐藏转发连接"
+                  checked={hideFwd}
+                  onChange={(checked) => setHideFwdParam(checked ? '1' : '0')}
+                />
+                <span>隐藏转发连接</span>
+              </label>
             </div>
             <span className="tabular-mono text-[12px] text-muted-foreground">
               显示 {filtered.length} 条
@@ -394,7 +426,20 @@ export function ConnectionsPage() {
                       <TableHead className="w-[14%]">用户 / 节点</TableHead>
                       <TableHead className="w-[19%]">入站 / 协议</TableHead>
                       <TableHead className="w-[18%]">来源地址</TableHead>
-                      <TableHead className="w-[18%]">目标地址</TableHead>
+                      <TableHead className="w-[18%]">
+                        <span className="inline-flex items-center gap-1">
+                          <span>目标地址</span>
+                          <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
+                            <span
+                              tabIndex={0}
+                              aria-label={EMPTY_CONN_DEST_HINT}
+                              className="inline-flex cursor-help items-center text-muted-subtle hover:text-foreground"
+                            >
+                              <Info className="size-3.5" />
+                            </span>
+                          </Tooltip>
+                        </span>
+                      </TableHead>
                       <TableHead className="w-[12%] whitespace-nowrap text-right">已传输流量</TableHead>
                       <TableHead className="w-[9%] whitespace-nowrap text-right">时长</TableHead>
                       <TableHead className="w-[8%] whitespace-nowrap text-right">操作</TableHead>
@@ -412,19 +457,37 @@ export function ConnectionsPage() {
                         </TableCell>
                         <TableCell>
                           <div className="truncate font-semibold text-foreground">
-                            {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}
+                            {formatConnUserDisplay(c, userNameMap)}
                           </div>
                           <div className="truncate text-[11px] text-muted-foreground">{c.nodeName}</div>
                         </TableCell>
                         <TableCell>
                           <div
                             className="truncate text-[12px] font-medium text-foreground"
-                            title={`${c.inboundName}（${c.inbound_tag}）`}
+                            title={c.inboundName}
                           >
-                            {c.inboundName}
+                            {c.is_forward && c.forward_id && !c.forward_deleted ? (
+                              <Link
+                                to="/forwards/$forwardId"
+                                params={{ forwardId: String(c.forward_id) }}
+                                className="text-primary-ink hover:underline"
+                              >
+                                {c.inboundName}
+                              </Link>
+                            ) : (
+                              c.inboundName
+                            )}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                            {c.protocol && <ProtocolBadge protocol={c.protocol} />}
+                            {c.is_forward ? (
+                              <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                                <Badge variant="info" className="cursor-help text-[11px]">
+                                  转发
+                                </Badge>
+                              </Tooltip>
+                            ) : (
+                              c.protocol && <ProtocolBadge protocol={c.protocol} />
+                            )}
                             <Badge className="text-[11px]">{c.network.toUpperCase()}</Badge>
                           </div>
                         </TableCell>
@@ -447,12 +510,15 @@ export function ConnectionsPage() {
                           {c.destination ? (
                             <EllipsisCell text={c.destination} className="tabular-mono" />
                           ) : (
-                            <span
-                              className="cursor-help text-muted-foreground"
-                              title={EMPTY_CONN_DEST_HINT}
-                            >
-                              —
-                            </span>
+                            <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
+                              <span
+                                tabIndex={0}
+                                title={EMPTY_CONN_DEST_HINT}
+                                className="inline-flex cursor-help items-center gap-1 border-b border-dotted border-muted-foreground/60 text-muted-foreground"
+                              >
+                                —
+                              </span>
+                            </Tooltip>
                           )}
                         </TableCell>
                         <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">
@@ -482,13 +548,31 @@ export function ConnectionsPage() {
                   <div key={c.key} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                     <div className="flex items-center justify-between gap-2">
                       <strong className="min-w-0 truncate text-[13px]">
-                        {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`} · {c.nodeName}
+                        {formatConnUserDisplay(c, userNameMap)} · {c.nodeName}
                       </strong>
                       <div className="flex shrink-0 items-center gap-1">
-                        {c.protocol && <ProtocolBadge protocol={c.protocol} />}
-                        <Badge className="max-w-[140px] truncate">
-                          {c.network.toUpperCase()} · {c.inboundName}
-                        </Badge>
+                        {c.is_forward ? (
+                          <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                            <Badge variant="info" className="cursor-help text-[11px]">
+                              转发
+                            </Badge>
+                          </Tooltip>
+                        ) : (
+                          c.protocol && <ProtocolBadge protocol={c.protocol} />
+                        )}
+                        {c.is_forward && c.forward_id && !c.forward_deleted ? (
+                          <Link
+                            to="/forwards/$forwardId"
+                            params={{ forwardId: String(c.forward_id) }}
+                            className="max-w-[140px] truncate text-[12px] font-medium text-primary-ink hover:underline"
+                          >
+                            {c.inboundName}
+                          </Link>
+                        ) : (
+                          <Badge className="max-w-[140px] truncate">
+                            {c.network.toUpperCase()} · {c.inboundName}
+                          </Badge>
+                        )}
                       </div>
                     </div>
                     {c.destination ? (
@@ -496,12 +580,15 @@ export function ConnectionsPage() {
                         {c.destination}
                       </div>
                     ) : (
-                      <div
-                        className="cursor-help text-[12px] text-muted-foreground"
-                        title={EMPTY_CONN_DEST_HINT}
-                      >
-                        —
-                      </div>
+                      <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
+                        <span
+                          tabIndex={0}
+                          className="inline-flex cursor-help items-center gap-1 text-[12px] text-muted-foreground"
+                        >
+                          <span className="border-b border-dotted border-muted-foreground/60">—</span>
+                          <span className="text-[11px] opacity-80">（Snell 可在访问记录查看）</span>
+                        </span>
+                      </Tooltip>
                     )}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
                       <IpWithGeo ip={c.source} inline />

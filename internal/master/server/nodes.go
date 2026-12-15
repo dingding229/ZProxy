@@ -131,48 +131,53 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokenEnc := s.encryptNodeToken(token)
-	node, err := s.store.CreateNodeWithRegionAndEgress(r.Context(), req.Name, req.Address, egressIPs, countryCode, auth.HashToken(token), tokenEnc)
+
+	ctx := r.Context()
+	var quotaPtr *store.NodeQuotaConfig
+	var loc *time.Location
+	if req.nodeQuotaPatch.hasAny() {
+		quotaPtr = &quotaCfg
+		loc = s.store.LoadTimezone(ctx)
+	}
+	node, err := s.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{
+		Name:        req.Name,
+		Address:     req.Address,
+		EgressIPs:   egressIPs,
+		CountryCode: countryCode,
+		TokenHash:   auth.HashToken(token),
+		TokenEnc:    tokenEnc,
+		Quota:       quotaPtr,
+		Location:    loc,
+		AuditActor:  admin.Username,
+		AuditIP:     clientIPString(r),
+	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "node name already exists")
 			return
 		}
-		s.serverError(w, r, "handleCreateNode", err)
-		return
-	}
-	if req.nodeQuotaPatch.hasAny() {
-		updated, qerr := s.store.UpdateNodeQuota(r.Context(), node.ID, quotaCfg)
-		if qerr != nil {
-			s.serverError(w, r, "handleCreateNode", qerr)
+		if errors.Is(err, store.ErrLimitExceeded) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		node = updated
-		loc := s.store.LoadTimezone(r.Context())
-		if _, err := s.store.EvaluateNodeQuota(r.Context(), node.ID, time.Unix(store.Now(), 0), loc); err == nil {
-			if refreshed, rerr := s.store.GetNode(r.Context(), node.ID); rerr == nil {
-				node = refreshed
-			}
-		}
+		s.serverError(w, r, "handleCreateNode", err)
+		return
 	}
 
 	if (node.Address != "" || node.EgressIPs != "") && s.ipBlock != nil {
 		s.ipBlock.SchedulePushAll()
 	}
 
-	s.audit(r.Context(), admin.Username, "node.create", node.Name, map[string]any{
-		"node_id":      node.ID,
-		"address":      node.Address,
-		"egress_ips":   node.EgressIPs,
-		"country_code": node.CountryCode,
-	}, clientIPString(r))
-
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"node":                     s.toNodeDTO(r.Context(), node),
-		"token":                    token,
-		"install_command":          s.installCommand(r, token),
-		"install_command_insecure": s.installCommandInsecure(r, token),
-		"uninstall_command":        s.uninstallCommand(r),
-		"master_url_configured":    s.masterURLConfigured(r),
+		"node":                             s.toNodeDTO(ctx, node),
+		"token":                            token,
+		"install_command":                  s.installCommand(r, token),
+		"install_command_insecure":         s.installCommandInsecure(r, token),
+		"uninstall_command":                s.uninstallCommand(r),
+		"install_command_openwrt":          s.installCommandOpenWrt(r, token),
+		"install_command_openwrt_insecure": s.installCommandOpenWrtInsecure(r, token),
+		"uninstall_command_openwrt":        s.uninstallCommandOpenWrt(r),
+		"master_url_configured":            s.masterURLConfigured(r),
 	})
 }
 
@@ -243,6 +248,9 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	dto.InstallCommand = s.installCommand(r, cmdToken)
 	dto.InstallCommandInsecure = s.installCommandInsecure(r, cmdToken)
 	dto.UninstallCommand = s.uninstallCommand(r)
+	dto.InstallCommandOpenWrt = s.installCommandOpenWrt(r, cmdToken)
+	dto.InstallCommandOpenWrtInsecure = s.installCommandOpenWrtInsecure(r, cmdToken)
+	dto.UninstallCommandOpenWrt = s.uninstallCommandOpenWrt(r)
 	dto.MasterURLConfigured = &configured
 	writeJSON(w, http.StatusOK, dto)
 }

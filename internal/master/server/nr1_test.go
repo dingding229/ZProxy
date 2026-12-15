@@ -100,7 +100,7 @@ func TestNR1NodeRegionOverrideValidationAutoRenameAndRollback(t *testing.T) {
 
 	// 2. Create node with empty country_code (auto -> NL from static ipgeo)
 	rr := doJSON(http.MethodPost, "/api/nodes", map[string]any{
-		"name":    "V.PS JP",
+		"name":    "Demo JP",
 		"address": "45.76.100.10",
 	})
 	if rr.Code != http.StatusCreated {
@@ -153,7 +153,7 @@ func TestNR1NodeRegionOverrideValidationAutoRenameAndRollback(t *testing.T) {
 	ib1, _ := st.GetInbound(ctx, ib1ID)
 	ib2, _ := st.GetInbound(ctx, ib2ID)
 	ib3, _ := st.GetInbound(ctx, ib3ID)
-	if ib1.Name != "🇳🇱 V.PS JP | Snell" || ib2.Name != "🇳🇱 V.PS JP | Snell 2" || ib3.Name != "我的自定义专线" {
+	if ib1.Name != "🇳🇱 Demo JP | Snell" || ib2.Name != "🇳🇱 Demo JP | Snell 2" || ib3.Name != "我的自定义专线" {
 		t.Fatalf("unexpected initial inbound names: %q, %q, %q", ib1.Name, ib2.Name, ib3.Name)
 	}
 
@@ -186,7 +186,7 @@ func TestNR1NodeRegionOverrideValidationAutoRenameAndRollback(t *testing.T) {
 	ib1, _ = st.GetInbound(ctx, ib1ID)
 	ib2, _ = st.GetInbound(ctx, ib2ID)
 	ib3, _ = st.GetInbound(ctx, ib3ID)
-	if ib1.Name != "🇯🇵 V.PS JP | Snell" || ib2.Name != "🇯🇵 V.PS JP | Snell 2" || ib3.Name != "我的自定义专线" {
+	if ib1.Name != "🇯🇵 Demo JP | Snell" || ib2.Name != "🇯🇵 Demo JP | Snell 2" || ib3.Name != "我的自定义专线" {
 		t.Fatalf("unexpected inbound names after JP override: %q, %q, %q", ib1.Name, ib2.Name, ib3.Name)
 	}
 
@@ -208,7 +208,7 @@ func TestNR1NodeRegionOverrideValidationAutoRenameAndRollback(t *testing.T) {
 	ib1, _ = st.GetInbound(ctx, ib1ID)
 	ib2, _ = st.GetInbound(ctx, ib2ID)
 	ib3, _ = st.GetInbound(ctx, ib3ID)
-	if ib1.Name != "🇳🇱 V.PS JP | Snell" || ib2.Name != "🇳🇱 V.PS JP | Snell 2" || ib3.Name != "我的自定义专线" {
+	if ib1.Name != "🇳🇱 Demo JP | Snell" || ib2.Name != "🇳🇱 Demo JP | Snell 2" || ib3.Name != "我的自定义专线" {
 		t.Fatalf("unexpected inbound names after rollback: %q, %q, %q", ib1.Name, ib2.Name, ib3.Name)
 	}
 
@@ -218,17 +218,17 @@ func TestNR1NodeRegionOverrideValidationAutoRenameAndRollback(t *testing.T) {
 		t.Fatalf("PUT SG failed: %d %s", rr.Code, rr.Body.String())
 	}
 	ib1, _ = st.GetInbound(ctx, ib1ID)
-	if ib1.Name != "🇸🇬 V.PS JP | Snell" {
+	if ib1.Name != "🇸🇬 Demo JP | Snell" {
 		t.Fatalf("expected SG flag, got %q", ib1.Name)
 	}
-	rr = doJSON(http.MethodPut, fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"country_code": "", "name": "V.PS NL"})
+	rr = doJSON(http.MethodPut, fmt.Sprintf("/api/nodes/%d", nodeID), map[string]any{"country_code": "", "name": "Demo NL"})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("PUT clear region + rename failed: %d %s", rr.Code, rr.Body.String())
 	}
 	ib1, _ = st.GetInbound(ctx, ib1ID)
 	ib2, _ = st.GetInbound(ctx, ib2ID)
 	ib3, _ = st.GetInbound(ctx, ib3ID)
-	if ib1.Name != "🇳🇱 V.PS NL | Snell" || ib2.Name != "🇳🇱 V.PS NL | Snell 2" || ib3.Name != "我的自定义专线" {
+	if ib1.Name != "🇳🇱 Demo NL | Snell" || ib2.Name != "🇳🇱 Demo NL | Snell 2" || ib3.Name != "我的自定义专线" {
 		t.Fatalf("unexpected names after clear+rename: %q, %q, %q", ib1.Name, ib2.Name, ib3.Name)
 	}
 }

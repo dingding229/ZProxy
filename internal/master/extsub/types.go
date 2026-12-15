@@ -170,6 +170,7 @@ func ValidateOptions(opts Options) error {
 
 // SkippedNode 记录解析阶段因协议不支持或字段无效而被跳过的节点。
 type SkippedNode struct {
+	Line   int    `json:"line,omitempty"`
 	Name   string `json:"name"`
 	Type   string `json:"type"`
 	Server string `json:"server"`
@@ -184,8 +185,9 @@ type ParsedBundle struct {
 }
 
 // PreviewNodeDTO 对应第 7 节接口契约：
-// [{name,type,server,port,supported_targets[],skipped_reason?}]
+// [{name,type,server,port,supported_targets[],skipped_reason?,line?}]
 type PreviewNodeDTO struct {
+	Line             int      `json:"line,omitempty"`
 	Name             string   `json:"name"`
 	Type             string   `json:"type"`
 	Server           string   `json:"server"`
@@ -212,6 +214,7 @@ func BuildPreviewDTOs(b ParsedBundle) []PreviewNodeDTO {
 	}
 	for _, sk := range b.Skipped {
 		out = append(out, PreviewNodeDTO{
+			Line:             sk.Line,
 			Name:             sk.Name,
 			Type:             sk.Type,
 			Server:           sk.Server,

@@ -7,6 +7,7 @@ import { useForwards } from '@/api/forwards'
 import { EMPTY_CONN_DEST_HINT, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
 import { fmtBytes, fmtDuration } from '@/lib/format'
+import { formatConnUserDisplay, FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
 import {
   formatInboundListen,
   getInboundDisplayName,
@@ -67,6 +68,18 @@ export function NodeInboundsTab({
     for (const f of hostedRelays) if (!m.has(f.id)) m.set(f.id, f)
     return m
   }, [allForwardsMap, nodeFwds, hostedRelays])
+  const connInboundLabelMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const ib of inbounds) {
+      const label = getInboundDisplayName(ib)
+      m.set(ib.tag, ib.port > 0 ? `${label} :${ib.port}` : label)
+    }
+    for (const f of nodeFwds) {
+      const tag = `fwd-${f.id}`
+      if (!m.has(tag)) m.set(tag, f.name || tag)
+    }
+    return m
+  }, [inbounds, nodeFwds])
   const conns = connsQ.data?.conns ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -90,7 +103,7 @@ export function NodeInboundsTab({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>入站标识</TableHead>
+                    <TableHead>入站名称</TableHead>
                     <TableHead>协议</TableHead>
                     <TableHead>端口 / 监听</TableHead>
                     <TableHead>关键参数</TableHead>
@@ -110,15 +123,10 @@ export function NodeInboundsTab({
                             to="/inbounds/$inboundId"
                             params={{ inboundId: String(ib.id) }}
                             className="block truncate font-semibold text-foreground hover:text-primary-ink hover:underline"
-                            title={`${getInboundDisplayName(ib)}（${ib.tag}）`}
+                            title={getInboundDisplayName(ib)}
                           >
                             {getInboundDisplayName(ib)}
                           </Link>
-                          {ib.name && ib.name.trim() !== ib.tag && (
-                            <div className="tabular-mono truncate text-[11px] text-muted-foreground">
-                              {ib.tag}
-                            </div>
-                          )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
@@ -177,11 +185,6 @@ export function NodeInboundsTab({
                         <strong className="block truncate text-[13px] text-foreground">
                           {getInboundDisplayName(ib)}
                         </strong>
-                        {ib.name && ib.name.trim() !== ib.tag && (
-                          <span className="tabular-mono text-[11px] text-muted-foreground">
-                            {ib.tag}
-                          </span>
-                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         <ProtocolBadge protocol={ib.protocol} />
@@ -246,9 +249,32 @@ export function NodeInboundsTab({
                   {conns.map((c) => (
                     <TableRow key={c.id}>
                       <TableCell className="whitespace-nowrap font-semibold">
-                        {userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}
+                        {formatConnUserDisplay(c, userNameMap)}
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap">{c.inbound_tag}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {c.is_forward ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            {c.forward_id && !c.forward_deleted ? (
+                              <Link
+                                to="/forwards/$forwardId"
+                                params={{ forwardId: String(c.forward_id) }}
+                                className="font-medium text-primary-ink hover:underline"
+                              >
+                                {c.forward_name || `转发 #${c.forward_id}`}
+                              </Link>
+                            ) : (
+                              <span className="text-muted-foreground">已删除的转发</span>
+                            )}
+                            <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                              <Badge variant="info" className="cursor-help text-[10.5px]">
+                                转发
+                              </Badge>
+                            </Tooltip>
+                          </div>
+                        ) : (
+                          connInboundLabelMap.get(c.inbound_tag) ?? c.inbound_tag
+                        )}
+                      </TableCell>
                       <TableCell>
                         {c.destination ? (
                           <EllipsisCell text={c.destination} className="tabular-mono" />
@@ -285,8 +311,31 @@ export function NodeInboundsTab({
               {conns.map((c) => (
                 <div key={c.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <strong className="text-[13px]">{userNameMap.get(c.user_id) ?? `用户 #${c.user_id}`}</strong>
-                    <span className="tabular-mono text-[12px] text-muted-foreground">{c.inbound_tag}</span>
+                    <strong className="text-[13px]">{formatConnUserDisplay(c, userNameMap)}</strong>
+                    {c.is_forward ? (
+                      <span className="inline-flex items-center gap-1 text-[12px]">
+                        {c.forward_id && !c.forward_deleted ? (
+                          <Link
+                            to="/forwards/$forwardId"
+                            params={{ forwardId: String(c.forward_id) }}
+                            className="truncate font-medium text-primary-ink hover:underline"
+                          >
+                            {c.forward_name || `转发 #${c.forward_id}`}
+                          </Link>
+                        ) : (
+                          <span className="text-muted-foreground">已删除的转发</span>
+                        )}
+                        <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                          <Badge variant="info" className="cursor-help text-[10px]">
+                            转发
+                          </Badge>
+                        </Tooltip>
+                      </span>
+                    ) : (
+                      <span className="truncate text-[12px] text-muted-foreground">
+                        {connInboundLabelMap.get(c.inbound_tag) ?? c.inbound_tag}
+                      </span>
+                    )}
                   </div>
                   {c.destination ? (
                     <div className="tabular-mono truncate text-[12px]" title={c.destination}>

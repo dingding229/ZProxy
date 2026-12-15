@@ -92,7 +92,7 @@ export function ForwardTargetHealthCard({
                     {!fwd.health_check ? (
                       <Badge>未开启</Badge>
                     ) : !h ? (
-                      <Badge>等待探测</Badge>
+                      <Badge>{fwd.no_assigned_users ? '未分配用户，暂不探测' : '等待探测'}</Badge>
                     ) : h.ok ? (
                       <Badge variant="success">
                         <StatusDot variant="success" />
@@ -148,7 +148,7 @@ export function ForwardTargetHealthCard({
                 {!fwd.health_check ? (
                   <Badge>未开启</Badge>
                 ) : !h ? (
-                  <Badge>等待探测</Badge>
+                  <Badge>{fwd.no_assigned_users ? '未分配用户，暂不探测' : '等待探测'}</Badge>
                 ) : h.ok ? (
                   isUdpOnly ? (
                     <Badge>仅 DNS 检查</Badge>

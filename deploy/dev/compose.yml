@@ -60,6 +60,7 @@ services:
       - NET_ADMIN
     environment:
       - ZPROXY_AGENT_TEST_ERROR=${ZPROXY_AGENT_TEST_ERROR:-}
+      - ZPROXY_ONLINE_IP_REPORT_SEC=${ZPROXY_ONLINE_IP_REPORT_SEC:-}
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master
@@ -84,6 +85,7 @@ services:
       - NET_ADMIN
     environment:
       - ZPROXY_AGENT_TEST_ERROR=${ZPROXY_AGENT_TEST_ERROR:-}
+      - ZPROXY_ONLINE_IP_REPORT_SEC=${ZPROXY_ONLINE_IP_REPORT_SEC:-}
     command: ["/usr/local/bin/zproxy-agent", "-c", "/etc/zproxy-agent/config.yaml"]
     depends_on:
       - zproxy-dev-master

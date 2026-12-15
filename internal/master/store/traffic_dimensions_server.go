@@ -350,7 +350,7 @@ func (s *Store) QueryServerTraffic(ctx context.Context, fromDay, toDay, nodeID, 
 		summary.OutboundTotal = saturatingAddInt64(summary.OutboundTotal, it.OutboundTotal)
 		summary.Other = saturatingAddInt64(summary.Other, it.Other)
 	}
-	sort.Slice(servers, func(i, j int) bool {
+	sort.SliceStable(servers, func(i, j int) bool {
 		ti := servers[i].NICTotal
 		if servers[i].ProxyTotal+servers[i].ForwardTotal > ti {
 			ti = servers[i].ProxyTotal + servers[i].ForwardTotal
@@ -359,10 +359,7 @@ func (s *Store) QueryServerTraffic(ctx context.Context, fromDay, toDay, nodeID, 
 		if servers[j].ProxyTotal+servers[j].ForwardTotal > tj {
 			tj = servers[j].ProxyTotal + servers[j].ForwardTotal
 		}
-		if ti != tj {
-			return ti > tj
-		}
-		return servers[i].NodeID < servers[j].NodeID
+		return ti > tj
 	})
 
 	// 每日序列：先按 (node, day) 算 other 再跨节点求和，确保每节点下限 0 不会互相抵消

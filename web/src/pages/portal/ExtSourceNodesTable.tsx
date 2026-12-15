@@ -60,7 +60,10 @@ export function ExtSourceNodesTable({
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="font-medium text-foreground">
+            识别 {summary.valid} 个，跳过 {summary.skipped} 行
+          </span>
           <Badge variant="success">有效 {summary.valid}</Badge>
           {summary.skipped > 0 && (
             <button
@@ -109,7 +112,7 @@ export function ExtSourceNodesTable({
               filtered.map((n, idx) => (
                 <TableRow key={`${n.name}-${n.server}-${n.port}-${idx}`}>
                   <TableCell className="max-w-[220px] truncate font-medium text-foreground" title={n.name}>
-                    {n.name || '未命名节点'}
+                    {n.name || (n.line > 0 ? `第 ${n.line} 行` : '未命名节点')}
                   </TableCell>
                   <TableCell className="w-[1%] whitespace-nowrap">
                     <Badge variant="info" className="uppercase">

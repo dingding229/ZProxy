@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { Toaster } from 'sonner'
 import { ThemeProvider, useTheme } from '@/lib/theme'
-import { ApiError, getInjectedAppMeta } from '@/api/http'
+import { getInjectedAppMeta } from '@/api/http'
 import { installGlobalErrorHandlers } from '@/lib/errorReporter'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { router } from '@/router'
@@ -17,12 +17,8 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 10_000,
-      retry: (failureCount, error) => {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-          return false
-        }
-        return failureCount < 1
-      },
+      // GET 超时与退避重试已统一在 api/http.ts 内处理（10s 超时 + 最多重试 2 次），避免叠加放大。
+      retry: false,
       refetchOnWindowFocus: false,
       refetchIntervalInBackground: false,
     },

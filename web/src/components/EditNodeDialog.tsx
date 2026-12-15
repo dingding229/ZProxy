@@ -24,6 +24,7 @@ import {
 } from './nodes/nodeQuotaForm'
 import { NodeRegionSelect } from './nodes/NodeRegionSelect'
 import { NodeEgressIPPicker } from './nodes/NodeEgressIPPicker'
+import { RelayAddressDetect } from './nodes/RelayAddressDetect'
 
 const schema = z.object({
   name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
@@ -227,16 +228,22 @@ export function EditNodeDialog({
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="edit-node-relay-addr">中转专用地址（可选）</Label>
-            <Input
-              id="edit-node-relay-addr"
-              className="tabular-mono"
-              placeholder="例如：10.10.0.1 或专线域名（留空则使用公网地址）"
-              autoComplete="off"
-              data-1p-ignore
-              data-lpignore="true"
-              spellCheck={false}
-              {...register('relay_address')}
-            />
+            <RelayAddressDetect
+              node={node}
+              currentValue={watch('relay_address')}
+              onSelect={(addr) => setValue('relay_address', addr, { shouldDirty: true, shouldValidate: true })}
+            >
+              <Input
+                id="edit-node-relay-addr"
+                className="tabular-mono min-w-0 flex-1"
+                placeholder="例如：10.10.0.1 或专线域名（留空则使用公网地址）"
+                autoComplete="off"
+                data-1p-ignore
+                data-lpignore="true"
+                spellCheck={false}
+                {...register('relay_address')}
+              />
+            </RelayAddressDetect>
             {errors.relay_address ? (
               <p className="m-0 text-[11.5px] text-destructive">{errors.relay_address.message}</p>
             ) : (

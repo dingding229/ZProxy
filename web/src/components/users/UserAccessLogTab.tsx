@@ -9,6 +9,7 @@ import {
   Search,
   ShieldBan,
 } from 'lucide-react'
+import { useForwards } from '@/api/forwards'
 import type { NodeItem } from '@/api/nodes'
 import { getUserAccessExportURL, useUserAccess } from '@/api/users'
 import type { Inbound, UserAccessGroupBy } from '@/api/types'
@@ -28,11 +29,14 @@ import { AccessStatsPanel } from '@/components/access/AccessStatsPanel'
 import { IPBlockAddDialog } from '@/components/ipblocks/IPBlockAddDialog'
 import { AccessDomainView, AccessEntriesTable } from './UserAccessLogTable'
 import {
+  buildRelayIPByTargetNode,
   copyAccessField,
   fmtAccessTime,
   fmtDurationMs,
+  normalizeAccessIP,
   parseDatetimeLocal,
   parseSourceAddress,
+  SNELL_EMPTY_SOURCE_HINT,
   toDatetimeLocalValue,
 } from './userAccessLogUtils'
 
@@ -71,6 +75,12 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
     for (const n of nodes) m.set(n.id, n.name)
     return m
   }, [nodes])
+
+  const forwardsQ = useForwards()
+  const relayIPByTargetNode = useMemo(
+    () => buildRelayIPByTargetNode(nodes, forwardsQ.data?.forwards ?? []),
+    [nodes, forwardsQ.data?.forwards],
+  )
 
   const inboundNameMap = useMemo(() => {
     const m = new Map<string, string>()
@@ -373,6 +383,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
             toSec={toSec}
             selectedNodeId={selectedNodeId}
             nodeNameMap={nodeNameMap}
+            relayIPByTargetNode={relayIPByTargetNode}
             inboundNameMap={inboundNameMap}
             inboundProtoMap={inboundProtoMap}
             onBlockSourceIP={setBlockSourceIP}
@@ -391,6 +402,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
               <AccessEntriesTable
                 rows={entries}
                 nodeNameMap={nodeNameMap}
+                relayIPByTargetNode={relayIPByTargetNode}
                 inboundNameMap={inboundNameMap}
                 inboundProtoMap={inboundProtoMap}
                 onBlockSourceIP={setBlockSourceIP}
@@ -407,6 +419,9 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                   e.inbound.toLowerCase().includes('snell') ||
                   inboundLabel.toLowerCase().includes('snell')
                 const parsedSource = parseSourceAddress(e.source || '')
+                const relayNodeName = parsedSource.host
+                  ? relayIPByTargetNode.get(e.node_id)?.get(normalizeAccessIP(parsedSource.host))
+                  : undefined
                 const destDisplay = e.destination || e.dest_ip || '—'
                 const destCopyValue = e.destination || e.dest_ip || ''
                 return (
@@ -451,24 +466,34 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                       <div>
                         <span>来源：</span>
                         {parsedSource.host ? (
-                          <button
-                            type="button"
-                            onClick={() => copyAccessField(e.source, '来源地址')}
-                            className="tabular-mono break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
-                          >
-                            {parsedSource.host}
-                            {parsedSource.port ? ` · ${parsedSource.port}` : ''}
-                          </button>
+                          relayNodeName ? (
+                            <button
+                              type="button"
+                              onClick={() => copyAccessField(e.source, '来源地址')}
+                              className="break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
+                            >
+                              经 {relayNodeName} 转发（{parsedSource.host}）
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => copyAccessField(e.source, '来源地址')}
+                              className="tabular-mono break-all [overflow-wrap:anywhere] text-left text-foreground underline-offset-2 hover:underline"
+                            >
+                              {parsedSource.host}
+                              {parsedSource.port ? ` · ${parsedSource.port}` : ''}
+                            </button>
+                          )
                         ) : (
                           <span
                             className="tabular-mono"
-                            title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
+                            title={isSnell ? SNELL_EMPTY_SOURCE_HINT : undefined}
                           >
-                            —{isSnell ? '（Snell 无来源地址）' : ''}
+                            —{isSnell ? '（多来源或旧记录）' : ''}
                           </span>
                         )}
                       </div>
-                      {parsedSource.host && (
+                      {parsedSource.host && !relayNodeName && (
                         <button
                           type="button"
                           onClick={() => setBlockSourceIP(parsedSource.host)}

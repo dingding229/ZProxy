@@ -12,6 +12,7 @@ import {
   type ProbeTarget,
 } from '@/api/probes'
 import { ApiError } from '@/api/http'
+import { canonicalizeProbeAddr } from '@/lib/probeTargets'
 import { useUnsavedGuard } from '@/lib/useDirtyForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -135,12 +136,12 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
 
   const targets = useMemo(() => targetsQ.data?.targets ?? [], [targetsQ.data?.targets])
   const existingAddrSet = useMemo(
-    () => new Set(targets.map((t) => t.addr.trim().toLowerCase())),
+    () => new Set(targets.map((t) => canonicalizeProbeAddr(t.addr))),
     [targets],
   )
 
   const handleQuickAddPreset = async (preset: (typeof COMMON_PROBE_PRESETS)[number]) => {
-    if (existingAddrSet.has(preset.addr.toLowerCase())) {
+    if (existingAddrSet.has(canonicalizeProbeAddr(preset.addr))) {
       toast.info(`已存在目标 ${preset.addr}`)
       return
     }
@@ -169,7 +170,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
             {isDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
-            管理周期性 TCP 延迟探测目标与采样参数（历史保留 30 天）
+            管理周期性 TCPing 探测地址与采样参数（历史保留 30 天）
           </CardDescription>
         </div>
         {!hideAddButton && (
@@ -194,7 +195,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
             <span className="text-muted-foreground">一键添加常用目标：</span>
             {COMMON_PROBE_PRESETS.map((preset) => {
-              const exists = existingAddrSet.has(preset.addr.toLowerCase())
+              const exists = existingAddrSet.has(canonicalizeProbeAddr(preset.addr))
               const busy = creatingAddr === preset.addr
               return (
                 <Button
@@ -297,7 +298,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
                   {targets.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                        暂无延迟探测目标，点击右上角「添加目标」开始监控线路质量
+                        暂无 TCPing 探测目标，点击「添加探测目标」开始监控线路质量
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -358,7 +359,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
             <div className="flex flex-col gap-2 md:hidden">
               {targets.length === 0 ? (
                 <div className="rounded-[8px] border border-dashed border-border py-6 text-center text-[13px] text-muted-foreground">
-                  暂无延迟探测目标
+                  暂无 TCPing 探测目标
                 </div>
               ) : (
                 targets.map((t) => (

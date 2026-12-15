@@ -188,6 +188,7 @@ func (c *AuditController) buildDNSHooks(b auditUserBinding) userDNSHooks {
 					Time:        now.Format(time.RFC3339),
 					Inbound:     b.Tag,
 					UserID:      b.UserID,
+					Source:      c.resolveSource(b.Tag, b.UserID, now),
 					Destination: qname,
 					Network:     "dns",
 					RuleID:      rule.ID,

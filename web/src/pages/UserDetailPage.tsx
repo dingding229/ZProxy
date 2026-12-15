@@ -21,6 +21,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { CopyButton } from '@/components/ui/copy-button'
 import { DetailPageHeader } from '@/components/ui/detail-page-header'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -127,6 +128,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
           <Card><CardContent><Skeleton className="h-[240px] w-full" /></CardContent></Card>
           <Card><CardContent><Skeleton className="h-[240px] w-full" /></CardContent></Card>
         </div>
+        <SlowLoadHint loading={userQ.isLoading} onRetry={() => void userQ.refetch()} />
       </div>
     )
   }
@@ -377,7 +379,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
         open={resetCredOpen}
         onOpenChange={setResetCredOpen}
         title="重置所有协议凭据"
-        description={`将重新生成「${user.name}」的 VLESS UUID、SS2022 密钥、AnyTLS 密码、Socks5 密码、Snell PSK 与 ShadowTLS v3 密码。客户端必须重新导入配置或刷新订阅，现有连接将立即断开。`}
+        description={`将重新生成「${user.name}」的全部协议凭据（包括自定义设置的 Socks5 用户名和密码），以及 VLESS UUID、SS2022 密钥、AnyTLS 密码、Snell PSK 与 ShadowTLS v3 密码。客户端必须重新导入配置或刷新订阅，现有连接将立即断开。`}
         confirmLabel="确认重置"
         destructive
         loading={resetCredMut.isPending}

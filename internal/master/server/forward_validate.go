@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
@@ -208,7 +209,7 @@ func validForwardRemote(v string) bool {
 
 func validateForward(in forwardInput, nodeAddress string) (validatedForward, string, string) {
 	name := strings.TrimSpace(in.Name)
-	if name == "" || len(name) > 100 {
+	if name == "" || utf8.RuneCountInString(name) > 100 {
 		return validatedForward{}, "bad_request", "name is required and must be at most 100 characters"
 	}
 

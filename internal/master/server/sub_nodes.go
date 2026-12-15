@@ -16,6 +16,7 @@ func (s *Server) registerSubNodeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sub-nodes", s.handleListSubNodes)
 	mux.HandleFunc("PUT /api/sub-nodes/reorder", s.handleReorderSubNodes)
 	mux.HandleFunc("PUT /api/sub-nodes/batch-visible", s.handleBatchSubNodesVisible)
+	mux.HandleFunc("POST /api/sub-nodes/regenerate-names", s.handleRegenerateSubNodeNames)
 	mux.HandleFunc("PUT /api/sub-nodes/{id}", s.handleUpdateSubNode)
 	mux.HandleFunc("GET /api/users/{id}/sub-nodes", s.handleListUserSubNodes)
 }
@@ -69,14 +70,19 @@ func (s *Server) handleListSubNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sub_nodes": items})
 }
 
+func (s *Server) nodeCountryResolver() subscription.NodeCountryResolver {
+	return subscription.NewCachedNodeCountryResolver(s.ipgeo)
+}
+
 func (s *Server) populateSubNodeNames(ctx context.Context, items []store.SubNode) {
 	if len(items) == 0 {
 		return
 	}
 	directTmpl, _ := s.store.GetSetting(ctx, subscription.SettingNameTemplateDirect)
 	relayTmpl, _ := s.store.GetSetting(ctx, subscription.SettingNameTemplateRelay)
+	resolver := s.nodeCountryResolver()
 	for i := range items {
-		items[i].DefaultName, items[i].DisplayName = subscription.RenderSubNodeNames(items[i], directTmpl, relayTmpl)
+		items[i].DefaultName, items[i].DisplayName = subscription.RenderSubNodeNamesWithResolver(items[i], directTmpl, relayTmpl, resolver)
 	}
 }
 

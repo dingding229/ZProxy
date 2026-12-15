@@ -134,14 +134,20 @@ export function NodeSettingsTab({
       <NodeUpgradeCard node={node} />
 
       {/* 6. 安装与卸载命令（节点在线时默认折叠，令牌默认打码） */}
-      <NodeInstallCard
-        token={node.token}
-        installCommand={node.install_command}
-        installCommandInsecure={node.install_command_insecure}
-        uninstallCommand={node.uninstall_command}
-        masterUrlConfigured={node.master_url_configured}
-        nodeOnline={node.online}
-      />
+      <div id="node-install-card">
+        <NodeInstallCard
+          token={node.token}
+          installCommand={node.install_command}
+          installCommandInsecure={node.install_command_insecure}
+          uninstallCommand={node.uninstall_command}
+          installCommandOpenWrt={node.install_command_openwrt}
+          installCommandOpenWrtInsecure={node.install_command_openwrt_insecure}
+          uninstallCommandOpenWrt={node.uninstall_command_openwrt}
+          nodeOs={node.sysinfo?.os}
+          masterUrlConfigured={node.master_url_configured}
+          nodeOnline={node.online}
+        />
+      </div>
     </div>
   )
 }

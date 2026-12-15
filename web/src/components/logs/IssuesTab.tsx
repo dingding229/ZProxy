@@ -11,6 +11,7 @@ import {
 } from '@/api/systemLogs'
 import { copyText } from '@/lib/clipboard'
 import { fmtTime } from '@/lib/format'
+import { formatIssueDisplay } from '@/lib/issueFormat'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { buttonVariants } from '@/components/ui/button-variants'
@@ -278,9 +279,27 @@ export function IssuesTab() {
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
             <span className="text-[13px] font-medium text-foreground">
-              共 {total} 条聚合问题（显示最近 {items.length} 条）
+              {(() => {
+                const isDefaultUnresolvedAll =
+                  resolved === 'unresolved' &&
+                  level === 'all' &&
+                  source === 'all' &&
+                  nodeIdFilter === 'all' &&
+                  !debouncedQuery.trim()
+                if (isDefaultUnresolvedAll && data?.unresolved_warnings !== undefined) {
+                  return `共 ${total} 条聚合问题（${data.unresolved_errors} 个错误 · ${data.unresolved_warnings} 个警告，显示最近 ${items.length} 条）`
+                }
+                const pageErrors = items.filter((i) => i.level === 'error').length
+                const pageWarnings = items.length - pageErrors
+                if (items.length === total && level === 'all') {
+                  return `共 ${total} 条聚合问题（${pageErrors} 个错误 · ${pageWarnings} 个警告）`
+                }
+                return `共 ${total} 条聚合问题（显示最近 ${items.length} 条）`
+              })()}
             </span>
-            <span className="text-[12px] text-muted-foreground">点击任意行查看详情、堆栈与请求编号</span>
+            <span className="text-[12px] text-muted-foreground">
+              红点徽章仅统计未解决错误 · 点击行查看详情
+            </span>
           </div>
 
           <div className="hidden md:block">
@@ -310,9 +329,17 @@ export function IssuesTab() {
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-0.5">
-                        <span className="line-clamp-2 font-medium text-foreground break-all">
-                          {item.message}
-                        </span>
+                        {(() => {
+                          const disp = formatIssueDisplay(item.message, item.detail)
+                          return (
+                            <span
+                              className="line-clamp-2 font-medium text-foreground break-words [overflow-wrap:anywhere]"
+                              title={disp.isFriendly ? disp.rawMessage : undefined}
+                            >
+                              {disp.title}
+                            </span>
+                          )
+                        })()}
                         <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
                           {item.component && <span className="font-mono">{item.component}</span>}
                           {item.last_request_id && (
@@ -370,8 +397,8 @@ export function IssuesTab() {
                     </Badge>
                   </div>
                 </div>
-                <div className="mt-2 line-clamp-2 text-[13px] font-medium text-foreground break-all">
-                  {item.message}
+                <div className="mt-2 line-clamp-2 text-[13px] font-medium text-foreground break-words [overflow-wrap:anywhere]">
+                  {formatIssueDisplay(item.message, item.detail).title}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-muted-foreground">
                   <div className="flex items-center gap-1.5">
@@ -449,12 +476,29 @@ export function IssuesTab() {
               <span className="text-xs text-muted-foreground">累计发生 {selected.count} 次</span>
             </div>
 
-            <div>
-              <div className="mb-1 text-xs font-medium text-muted-foreground">问题摘要</div>
-              <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs break-all">
-                {selected.message}
-              </div>
-            </div>
+            {(() => {
+              const disp = formatIssueDisplay(selected.message, selected.detail)
+              return (
+                <>
+                  {disp.isFriendly && (
+                    <div>
+                      <div className="mb-1 text-xs font-medium text-muted-foreground">说明</div>
+                      <div className="rounded-md border border-border bg-muted/40 p-3 text-[13px] font-medium text-foreground">
+                        {disp.title}
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">
+                      {disp.isFriendly ? '原始消息' : '问题摘要'}
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/40 p-3 font-mono text-xs break-words [overflow-wrap:anywhere]">
+                      {selected.message}
+                    </div>
+                  </div>
+                </>
+              )
+            })()}
 
             <div className="grid grid-cols-2 gap-3 rounded-md border border-border p-3 text-xs">
               <div>
@@ -500,7 +544,7 @@ export function IssuesTab() {
 
             <div>
               <div className="mb-1 text-xs font-medium text-muted-foreground">详情与堆栈</div>
-              <pre className="max-h-[380px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 p-3 font-mono text-[11.5px] leading-relaxed">
+              <pre className="max-h-[380px] overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-md border border-border bg-muted/40 p-3 font-mono text-[11.5px] leading-relaxed">
                 {selected.detail || '（无附加详情）'}
               </pre>
             </div>

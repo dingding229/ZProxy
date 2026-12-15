@@ -4,6 +4,7 @@ import { ApiError, requestJSON } from '@/api/http'
 
 export const ipGeoResultSchema = z.object({
   country: z.string().optional().default(''),
+  country_code: z.string().optional(),
   region: z.string().optional().default(''),
   city: z.string().optional().default(''),
   isp: z.string().optional().default(''),
@@ -75,12 +76,17 @@ export function extractIp(raw: string | null | undefined): string {
 
 const COUNTRY_NAME_TO_ISO: Record<string, string> = {
   中国: 'CN',
+  中国大陆: 'CN',
   中国香港: 'HK',
   香港: 'HK',
+  香港特别行政区: 'HK',
   中国台湾: 'TW',
+  中国台湾省: 'TW',
   台湾: 'TW',
+  台湾省: 'TW',
   中国澳门: 'MO',
   澳门: 'MO',
+  澳门特别行政区: 'MO',
   日本: 'JP',
   美国: 'US',
   新加坡: 'SG',
@@ -117,8 +123,12 @@ const COUNTRY_NAME_TO_ISO: Record<string, string> = {
   南非: 'ZA',
   China: 'CN',
   'Hong Kong': 'HK',
+  'Hong Kong SAR': 'HK',
   Taiwan: 'TW',
+  'Taiwan, Province of China': 'TW',
   Macao: 'MO',
+  Macau: 'MO',
+  'Macao SAR': 'MO',
   Japan: 'JP',
   'United States': 'US',
   Singapore: 'SG',

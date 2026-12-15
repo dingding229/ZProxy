@@ -25,11 +25,11 @@ func TestSubSort_CrossServerReorderAndHiddenPlanValidation(t *testing.T) {
 	srv, st, cookie := newAudit4Server(t)
 	ctx := context.Background()
 
-	hkNode, err := st.CreateNode(ctx, "RFCHOST HK", "10.10.1.1", "tok-subsort-hk")
+	hkNode, err := st.CreateNode(ctx, "Demo HK", "10.10.1.1", "tok-subsort-hk")
 	if err != nil {
 		t.Fatalf("create hk node: %v", err)
 	}
-	jpNode, err := st.CreateNode(ctx, "V.PS JP", "10.10.2.2", "tok-subsort-jp")
+	jpNode, err := st.CreateNode(ctx, "Demo JP", "10.10.2.2", "tok-subsort-jp")
 	if err != nil {
 		t.Fatalf("create jp node: %v", err)
 	}

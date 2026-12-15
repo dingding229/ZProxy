@@ -110,6 +110,7 @@ export const extSourceDetailSchema = extSourceItemSchema.extend({
 export type ExtSourceDetail = z.infer<typeof extSourceDetailSchema>
 
 export const extNodePreviewItemSchema = z.object({
+  line: z.number().int().optional().default(0),
   name: z.string(),
   type: z.string(),
   server: z.string().optional().default(''),

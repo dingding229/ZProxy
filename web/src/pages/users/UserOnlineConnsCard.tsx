@@ -2,9 +2,14 @@ import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { AlertTriangle, RefreshCw, Server, Unplug } from 'lucide-react'
 import { EMPTY_CONN_DEST_HINT, useAllConns } from '@/api/conns'
+import { useForwards } from '@/api/forwards'
+import { useAllInbounds } from '@/api/inbounds'
 import type { AggregatedConn, UserDetail } from '@/api/types'
 import { fmtBytes, fmtDuration } from '@/lib/format'
+import { FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
+import { getInboundDisplayName } from '@/lib/protocols'
 import { Badge } from '@/components/ui/badge'
+import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
@@ -68,6 +73,20 @@ export function UserOnlineConnsCard({
   onKillConn: (conn: AggregatedConn) => void
 }) {
   const connsQ = useAllConns({ user_id: userId }, { enabled: true })
+  const inboundsQ = useAllInbounds()
+  const forwardsQ = useForwards()
+  const inboundLabelMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const ib of inboundsQ.data?.inbounds ?? []) {
+      const label = getInboundDisplayName(ib)
+      m.set(`${ib.node_id}:${ib.tag}`, ib.port > 0 ? `${label} :${ib.port}` : label)
+    }
+    for (const f of forwardsQ.data?.forwards ?? []) {
+      const key = `${f.node_id}:fwd-${f.id}`
+      if (!m.has(key)) m.set(key, f.name || `fwd-${f.id}`)
+    }
+    return m
+  }, [inboundsQ.data?.inbounds, forwardsQ.data?.forwards])
   const conns = useMemo(() => connsQ.data?.conns ?? [], [connsQ.data?.conns])
   const partialNodes = connsQ.data?.partial_nodes ?? []
   const nowSec = Math.floor(Date.now() / 1000)
@@ -151,8 +170,29 @@ export function UserOnlineConnsCard({
                         <div className="font-medium text-foreground">
                           {nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`}
                         </div>
-                        <div className="tabular-mono text-[11px] text-muted-foreground">
-                          {c.inbound_tag}
+                        <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                          {c.is_forward ? (
+                            <>
+                              {c.forward_id && !c.forward_deleted ? (
+                                <Link
+                                  to="/forwards/$forwardId"
+                                  params={{ forwardId: String(c.forward_id) }}
+                                  className="text-primary-ink hover:underline"
+                                >
+                                  {c.forward_name || `转发 #${c.forward_id}`}
+                                </Link>
+                              ) : (
+                                <span>已删除的转发</span>
+                              )}
+                              <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                                <Badge variant="info" className="cursor-help text-[10px]">
+                                  转发
+                                </Badge>
+                              </Tooltip>
+                            </>
+                          ) : (
+                            inboundLabelMap.get(`${c.node_id}:${c.inbound_tag}`) ?? c.inbound_tag
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
@@ -208,8 +248,30 @@ export function UserOnlineConnsCard({
                 className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/30 p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="tabular-mono text-[12px] font-semibold text-foreground">
-                    {nodeNameMap.get(c.node_id) ?? `#${c.node_id}`} / {c.inbound_tag}
+                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-[12px] font-semibold text-foreground">
+                    <span>{nodeNameMap.get(c.node_id) ?? `#${c.node_id}`} /</span>
+                    {c.is_forward ? (
+                      <>
+                        {c.forward_id && !c.forward_deleted ? (
+                          <Link
+                            to="/forwards/$forwardId"
+                            params={{ forwardId: String(c.forward_id) }}
+                            className="truncate text-primary-ink hover:underline"
+                          >
+                            {c.forward_name || `转发 #${c.forward_id}`}
+                          </Link>
+                        ) : (
+                          <span className="text-muted-foreground">已删除的转发</span>
+                        )}
+                        <Badge variant="info" className="shrink-0 text-[10px]">
+                          转发
+                        </Badge>
+                      </>
+                    ) : (
+                      <span className="truncate">
+                        {inboundLabelMap.get(`${c.node_id}:${c.inbound_tag}`) ?? c.inbound_tag}
+                      </span>
+                    )}
                   </span>
                   <Badge variant="default">{c.network.toUpperCase()}</Badge>
                 </div>

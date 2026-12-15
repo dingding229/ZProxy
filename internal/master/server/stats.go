@@ -77,12 +77,126 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 		totalMonth.Down += m.Down
 	}
 
+	comp, err := s.store.OverviewComparisonStats(ctx, now, loc)
+	if err != nil {
+		s.log.Warn("load overview comparison stats failed", "err", err)
+	}
+
+	resp := map[string]any{
+		"today":          totalToday,
+		"month":          totalMonth,
+		"nodes":          nodeToday,
+		"users":          userStats,
+		"online_users":   s.hub.OnlineUserCount(),
+		"today_peak_bps": comp.TodayPeakBps,
+	}
+	if comp.YesterdaySameTime != nil {
+		resp["yesterday_same_time"] = comp.YesterdaySameTime
+	}
+	if comp.LastMonthSameTime != nil {
+		resp["last_month_same_time"] = comp.LastMonthSameTime
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type subNodeTrafficItemDTO struct {
+	ID              int64  `json:"id"`
+	Kind            string `json:"kind"` // direct | relay
+	DisplayName     string `json:"display_name"`
+	Protocol        string `json:"protocol"`
+	InboundID       int64  `json:"inbound_id"`
+	ForwardID       *int64 `json:"forward_id,omitempty"`
+	LandingNodeID   int64  `json:"landing_node_id"`
+	LandingNodeName string `json:"landing_node_name"`
+	RelayNodeID     int64  `json:"relay_node_id,omitempty"`
+	RelayNodeName   string `json:"relay_node_name,omitempty"`
+	Visible         bool   `json:"visible"`
+	Disabled        bool   `json:"disabled"`
+	Up              int64  `json:"up"`
+	Down            int64  `json:"down"`
+	Estimated       bool   `json:"estimated"`
+}
+
+func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rng := strings.TrimSpace(r.URL.Query().Get("range"))
+	if rng == "" {
+		rng = "today"
+	}
+	loc := s.store.LoadTimezone(ctx)
+	now := store.Now()
+	nowT := time.Unix(now, 0).In(loc)
+	todayStartT := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), 0, 0, 0, 0, loc)
+
+	var fromUnix int64
+	switch rng {
+	case "today":
+		fromUnix = todayStartT.Unix()
+	case "7d":
+		fromUnix = todayStartT.AddDate(0, 0, -6).Unix()
+	case "month":
+		fromUnix = store.MonthStartUnix(now, loc)
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "range must be today, 7d, or month")
+		return
+	}
+
+	stats, err := s.store.QuerySubNodeTraffic(ctx, fromUnix, now)
+	if err != nil {
+		s.serverError(w, r, "handleStatsSubNodes", err)
+		return
+	}
+
+	// 按全局命名模板渲染与订阅节点页一致的 display_name
+	snList := make([]store.SubNode, len(stats))
+	for i := range stats {
+		snList[i] = stats[i].SubNode
+	}
+	s.populateSubNodeNames(ctx, snList)
+
+	items := make([]subNodeTrafficItemDTO, 0, len(stats))
+	var totalUp, totalDown int64
+	hasEstimated := false
+	for i, st := range stats {
+		sn := snList[i]
+		disabled := !sn.InboundEnabled || !sn.LandingNodeEnabled ||
+			(sn.Kind == store.SubNodeKindRelay && (!sn.ForwardEnabled || !sn.RelayNodeEnabled))
+		// 已隐藏或已停用的订阅节点仅在有用量时列出并标记
+		if (!sn.Visible || disabled) && st.Up+st.Down == 0 {
+			continue
+		}
+		if st.Estimated {
+			hasEstimated = true
+		}
+		totalUp += st.Up
+		totalDown += st.Down
+		items = append(items, subNodeTrafficItemDTO{
+			ID:              sn.ID,
+			Kind:            sn.Kind,
+			DisplayName:     sn.DisplayName,
+			Protocol:        sn.InboundProtocol,
+			InboundID:       sn.InboundID,
+			ForwardID:       sn.ForwardID,
+			LandingNodeID:   sn.LandingNodeID,
+			LandingNodeName: sn.LandingNodeName,
+			RelayNodeID:     sn.RelayNodeID,
+			RelayNodeName:   sn.RelayNodeName,
+			Visible:         sn.Visible,
+			Disabled:        disabled,
+			Up:              st.Up,
+			Down:            st.Down,
+			Estimated:       st.Estimated,
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"today":        totalToday,
-		"month":        totalMonth,
-		"nodes":        nodeToday,
-		"users":        userStats,
-		"online_users": s.hub.OnlineUserCount(),
+		"range":         rng,
+		"from":          fromUnix,
+		"to":            now,
+		"total_up":      totalUp,
+		"total_down":    totalDown,
+		"has_estimated": hasEstimated,
+		"items":         items,
 	})
 }
 
@@ -196,14 +310,19 @@ func (s *Server) handleStatsTraffic(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	defaultConnListNodeTimeout  = 6 * time.Second
-	defaultConnListTotalTimeout = 10 * time.Second
+	defaultConnListNodeTimeout          = 6 * time.Second
+	defaultConnListAggregateNodeTimeout = 2 * time.Second
+	defaultConnListTotalTimeout         = 10 * time.Second
 )
 
-func (s *Server) connListTimeouts() (perNode, total time.Duration) {
+func (s *Server) connListTimeouts(aggregate bool) (perNode, total time.Duration) {
 	perNode = s.connListNodeTimeout
 	if perNode <= 0 {
-		perNode = defaultConnListNodeTimeout
+		if aggregate {
+			perNode = defaultConnListAggregateNodeTimeout
+		} else {
+			perNode = defaultConnListNodeTimeout
+		}
 		if raw := strings.TrimSpace(os.Getenv("ZPROXY_CONN_LIST_TIMEOUT_SEC")); raw != "" {
 			if sec, err := strconv.Atoi(raw); err == nil && sec >= 1 && sec <= 60 {
 				perNode = time.Duration(sec) * time.Second
@@ -223,6 +342,7 @@ func (s *Server) connListTimeouts() (perNode, total time.Duration) {
 type aggregatedConnDTO struct {
 	NodeID int64 `json:"node_id"`
 	wire.ConnInfo
+	connEnrichment
 }
 
 func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +385,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		targetNodes = s.hub.OnlineNodeIDs()
 	}
 
-	perNodeTimeout, totalTimeout := s.connListTimeouts()
+	perNodeTimeout, totalTimeout := s.connListTimeouts(nodeID == 0)
 	totalCtx, totalCancel := context.WithTimeout(r.Context(), totalTimeout)
 	defer totalCancel()
 
@@ -283,7 +403,9 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 			defer func() { <-sem }()
 			reqCtx, cancel := context.WithTimeout(totalCtx, perNodeTimeout)
 			defer cancel()
-			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: userID})
+			// 按用户筛选时向 Agent 拉取全量连接以便主控解析端口段转发的 resolved_user_id，
+			// 随后在主控侧按 c.UserID == userID || c.ResolvedUserID == userID 过滤。
+			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: 0})
 			if err != nil {
 				if !errors.Is(err, hub.ErrNodeOffline) {
 					s.log.Warn("conn.list rpc failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
@@ -312,6 +434,29 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		}(nid)
 	}
 	wg.Wait()
+
+	// 批量补齐转发连接只读元信息（forward_id / forward_name / resolved_user_id）
+	if len(conns) > 0 {
+		nids := make([]int64, len(conns))
+		rawConns := make([]wire.ConnInfo, len(conns))
+		for i := range conns {
+			nids[i] = conns[i].NodeID
+			rawConns[i] = conns[i].ConnInfo
+		}
+		enriched := s.enrichConnections(r.Context(), nids, rawConns)
+		for i := range conns {
+			conns[i].connEnrichment = enriched[i]
+		}
+		if userID > 0 {
+			filtered := conns[:0]
+			for _, c := range conns {
+				if c.UserID == userID || c.ResolvedUserID == userID {
+					filtered = append(filtered, c)
+				}
+			}
+			conns = filtered
+		}
+	}
 
 	sort.Slice(partialNodes, func(i, j int) bool { return partialNodes[i] < partialNodes[j] })
 	sort.Slice(conns, func(i, j int) bool {
@@ -355,10 +500,10 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 		userID = v
 	}
 
-	perNodeTimeout, _ := s.connListTimeouts()
+	perNodeTimeout, _ := s.connListTimeouts(false)
 	reqCtx, cancel := context.WithTimeout(r.Context(), perNodeTimeout)
 	defer cancel()
-	env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: userID})
+	env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: 0})
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
@@ -377,10 +522,23 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", "invalid response from agent", "handleNodeConns", err)
 		return
 	}
-	if resp.Conns == nil {
-		resp.Conns = []wire.ConnInfo{}
+	nids := make([]int64, len(resp.Conns))
+	for i := range nids {
+		nids[i] = nodeID
 	}
-	writeJSON(w, http.StatusOK, resp)
+	enriched := s.enrichConnections(r.Context(), nids, resp.Conns)
+	outConns := make([]enrichedConnDTO, 0, len(resp.Conns))
+	for i, c := range resp.Conns {
+		e := enriched[i]
+		if userID > 0 && c.UserID != userID && e.ResolvedUserID != userID {
+			continue
+		}
+		outConns = append(outConns, enrichedConnDTO{
+			ConnInfo:       c,
+			connEnrichment: e,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conns": outConns})
 }
 
 func (s *Server) handleNodeConnsKill(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
+import { useNavigate } from '@tanstack/react-router'
 import { AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 import { getBasePath, joinPaths } from '@/api/http'
@@ -53,6 +54,7 @@ export function SettingsBasicFormCard({
   section?: SettingsBasicSection
   currentSession?: SessionItem
 }) {
+  const navigate = useNavigate()
   const [restartNotice, setRestartNotice] = useState(false)
   const [pendingAdminPathSubmit, setPendingAdminPathSubmit] = useState<SettingsFormValues | null>(
     null,
@@ -149,6 +151,10 @@ export function SettingsBasicFormCard({
     const nextAdminPath =
       section === 'access' ? normalizeAdminPath(values.admin_path) : prevAdminPath
     const adminPathChanged = section === 'access' && nextAdminPath !== prevAdminPath
+    const templateChanged =
+      section === 'subscription' &&
+      (values.sub_name_template_direct.trim() !== (srv?.sub_name_template_direct ?? '').trim() ||
+        values.sub_name_template_relay.trim() !== (srv?.sub_name_template_relay ?? '').trim())
 
     const payload =
       section === 'access'
@@ -202,6 +208,14 @@ export function SettingsBasicFormCard({
       if (res.restart_required) {
         setRestartNotice(true)
         toast.warning('设置已保存，部分变更需要重启主控后生效')
+      } else if (templateChanged) {
+        setRestartNotice(false)
+        toast.success('命名模板已保存并立即生效', {
+          action: {
+            label: '重新生成节点名',
+            onClick: () => void navigate({ to: '/sub-nodes', search: { regen: '1' } as never }),
+          },
+        })
       } else {
         setRestartNotice(false)
         toast.success('设置已保存并立即生效')

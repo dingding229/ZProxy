@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/netip"
 	"strconv"
+	"strings"
 
 	"zproxy/internal/wire"
 )
@@ -87,6 +90,248 @@ func scanProbeTarget(scan func(dest ...any) error) (ProbeTarget, error) {
 	}
 	t.Enabled = enabled != 0
 	return t, nil
+}
+
+type ProbeBatchItem struct {
+	Name string
+	Addr string
+}
+
+// ProbeBatchError 表示批量添加探测目标时的业务校验/冲突错误。
+type ProbeBatchError struct {
+	Code    string // duplicate_in_request | duplicate_existing | limit_exceeded
+	Index   int    // 1-based 出错行序号
+	DupOf   int    // 1-based 重复来源行序号（仅 duplicate_in_request）
+	Addr    string
+	Current int
+	Adding  int
+}
+
+func (e *ProbeBatchError) Error() string {
+	switch e.Code {
+	case "duplicate_in_request":
+		return fmt.Sprintf("第 %d 行目标地址与第 %d 行重复（%s）", e.Index, e.DupOf, e.Addr)
+	case "duplicate_existing":
+		return fmt.Sprintf("第 %d 行目标地址已存在（%s）", e.Index, e.Addr)
+	case "limit_exceeded":
+		return fmt.Sprintf("启用的探测目标总数不能超过 %d 个（当前已启用 %d 个，本次新增 %d 个）", MaxProbeTargets, e.Current, e.Adding)
+	default:
+		return fmt.Sprintf("probe batch error: %s", e.Code)
+	}
+}
+
+func parseProbeIPLiteral(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = s[1 : len(s)-1]
+	}
+	if s == "" || strings.Contains(s, "%") {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return ip.Unmap(), true
+}
+
+func isValidProbeHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	if strings.ContainsAny(host, ":/\\?#% \t\r\n") {
+		return false
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	allDigits := true
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			isDigit := c >= '0' && c <= '9'
+			if !isAlpha && !isDigit && c != '-' {
+				return false
+			}
+			if !isDigit {
+				allDigits = false
+			}
+		}
+	}
+	// 纯数字标签（如 999.999.999.999 或 1.2.3）不是合法域名，应按 IPv4 校验失败。
+	if allDigits {
+		return false
+	}
+	return true
+}
+
+// CanonicalProbeAddr 校验并规范化 host:port（域名转小写，IPv6 按 RFC 5952 规范化，端口 1–65535）。
+func CanonicalProbeAddr(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	host, portStr, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return "", errors.New("目标地址格式须为 host:port（IPv6 请使用 [IPv6]:port）")
+	}
+	if host == "" || host != strings.TrimSpace(host) {
+		return "", errors.New("目标地址不能为空且不能包含空格")
+	}
+	if portStr == "" || strings.ContainsAny(portStr, "+- \t\r\n") {
+		return "", errors.New("端口须为 1–65535 之间的整数")
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p < 1 || p > 65535 {
+		return "", errors.New("端口须为 1–65535 之间的整数")
+	}
+	if ip, ok := parseProbeIPLiteral(host); ok {
+		return net.JoinHostPort(ip.String(), strconv.Itoa(p)), nil
+	}
+	if !isValidProbeHostname(host) {
+		return "", errors.New("目标地址不是有效的域名或 IP 地址")
+	}
+	return net.JoinHostPort(strings.ToLower(host), strconv.Itoa(p)), nil
+}
+
+// IsProbeTargetSelf 判断探测目标是否指向该节点自身（下发与矩阵展示共用同一口径）。
+// - kind=node：target.NodeID == node.ID
+// - kind=custom：仅当目标地址为 IP 字面量且等于节点配置地址或上报 IPv4/IPv6 时返回 true；域名不解析，照常探测。
+func IsProbeTargetSelf(node Node, target ProbeTarget) bool {
+	if target.Kind == ProbeKindNode {
+		return target.NodeID != nil && *target.NodeID == node.ID
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(target.Addr))
+	if err != nil {
+		return false
+	}
+	targetIP, ok := parseProbeIPLiteral(host)
+	if !ok {
+		return false
+	}
+	for _, cand := range []string{node.Address, node.ReportedIPv4, node.ReportedIPv6} {
+		if nodeIP, ok := parseProbeIPLiteral(cand); ok && nodeIP == targetIP {
+			return true
+		}
+	}
+	return false
+}
+
+// CreateProbeTargetsBatch 在单个写事务内批量创建自定义探测目标：
+// 校验请求内重复、与已有目标重复以及启用数量上限；任一失败则整体回滚。
+func (s *Store) CreateProbeTargetsBatch(ctx context.Context, items []ProbeBatchItem, enabled bool) ([]ProbeTarget, error) {
+	if len(items) == 0 || len(items) > MaxProbeTargets {
+		return nil, fmt.Errorf("store: batch size must be 1-%d", MaxProbeTargets)
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin batch create probe targets: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT addr, enabled FROM probe_targets`)
+	if err != nil {
+		return nil, fmt.Errorf("store: query existing probe targets: %w", err)
+	}
+	existingAddrs := make(map[string]bool)
+	enabledCount := 0
+	for rows.Next() {
+		var addr string
+		var en int
+		if err := rows.Scan(&addr, &en); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: scan existing probe target: %w", err)
+		}
+		if canon, cerr := CanonicalProbeAddr(addr); cerr == nil {
+			existingAddrs[canon] = true
+		} else {
+			existingAddrs[strings.ToLower(strings.TrimSpace(addr))] = true
+		}
+		if en != 0 {
+			enabledCount++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("store: iterate existing probe targets: %w", err)
+	}
+	rows.Close()
+
+	seenInReq := make(map[string]int, len(items))
+	canonItems := make([]ProbeBatchItem, len(items))
+	for i, item := range items {
+		canon, cerr := CanonicalProbeAddr(item.Addr)
+		if cerr != nil {
+			return nil, fmt.Errorf("第 %d 行：%w", i+1, cerr)
+		}
+		if prevIdx, dup := seenInReq[canon]; dup {
+			return nil, &ProbeBatchError{
+				Code:  "duplicate_in_request",
+				Index: i + 1,
+				DupOf: prevIdx,
+				Addr:  canon,
+			}
+		}
+		seenInReq[canon] = i + 1
+		if existingAddrs[canon] {
+			return nil, &ProbeBatchError{
+				Code:  "duplicate_existing",
+				Index: i + 1,
+				Addr:  canon,
+			}
+		}
+		canonItems[i] = ProbeBatchItem{
+			Name: item.Name,
+			Addr: canon,
+		}
+	}
+
+	if enabled && enabledCount+len(canonItems) > MaxProbeTargets {
+		return nil, &ProbeBatchError{
+			Code:    "limit_exceeded",
+			Current: enabledCount,
+			Adding:  len(canonItems),
+		}
+	}
+
+	now := Now()
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO probe_targets (name, kind, node_id, addr, enabled, created_at) VALUES (?, ?, NULL, ?, ?, ?)`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: prepare batch insert probe targets: %w", err)
+	}
+	defer stmt.Close()
+
+	created := make([]ProbeTarget, 0, len(canonItems))
+	for _, item := range canonItems {
+		res, err := stmt.ExecContext(ctx, item.Name, ProbeKindCustom, item.Addr, boolToInt(enabled), now)
+		if err != nil {
+			return nil, fmt.Errorf("store: batch insert probe target %q: %w", item.Name, err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return nil, fmt.Errorf("store: batch insert probe target last insert id: %w", err)
+		}
+		created = append(created, ProbeTarget{
+			ID:        id,
+			Name:      item.Name,
+			Kind:      ProbeKindCustom,
+			Addr:      item.Addr,
+			Enabled:   enabled,
+			CreatedAt: now,
+		})
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: commit batch create probe targets: %w", err)
+	}
+	return created, nil
 }
 
 func (s *Store) CreateProbeTarget(ctx context.Context, name, kind string, nodeID *int64, addr string, enabled bool) (ProbeTarget, error) {

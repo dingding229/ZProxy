@@ -24,7 +24,7 @@ export function AgentLogsTab() {
   const sortedNodes = useMemo(() => {
     return [...nodes].sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1
-      return a.id - b.id
+      return 0
     })
   }, [nodes])
 

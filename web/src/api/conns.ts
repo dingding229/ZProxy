@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import {
   allConnsResponseSchema,
@@ -10,7 +10,7 @@ import {
   type OkResponse,
 } from '@/api/types'
 
-export const EMPTY_CONN_DEST_HINT = 'Snell 由官方 snell-server 承载，无法获取目标地址'
+export const EMPTY_CONN_DEST_HINT = 'Snell 连接不提供实时目标，可在访问记录查看'
 
 export interface ListAllConnsParams {
   node_id?: number
@@ -66,6 +66,7 @@ export function useAllConns(
     queryFn: ({ signal }) => listAllConns(params, signal),
     enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? 5_000,
+    placeholderData: keepPreviousData,
   })
 }
 

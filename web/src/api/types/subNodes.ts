@@ -106,3 +106,40 @@ export interface SubNodeSortItem {
   id: number
   sort: number
 }
+
+export const regenerateSubNodeItemSchema = z.object({
+  id: z.number().int(),
+  kind: subNodeKindSchema,
+  inbound_id: z.number().int().optional().default(0),
+  old_name: z.string().default(''),
+  new_name: z.string().default(''),
+  changed: z.boolean().default(false),
+  custom: z.boolean().default(false),
+  inbound_name_custom: z.boolean().optional().default(false),
+  cascaded: z.boolean().optional().default(false),
+})
+export type RegenerateSubNodeItem = z.infer<typeof regenerateSubNodeItemSchema>
+
+export const regenerateSubNodeNamesResponseSchema = z.object({
+  dry_run: z.boolean().default(false),
+  items: z
+    .array(regenerateSubNodeItemSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  cascaded_items: z
+    .array(regenerateSubNodeItemSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+  changed_count: z.number().int().optional().default(0),
+  custom_count: z.number().int().optional().default(0),
+  inbound_custom_count: z.number().int().optional().default(0),
+  updated_count: z.number().int().optional().default(0),
+  updated_sub_nodes: z.number().int().optional().default(0),
+  updated_inbounds: z.number().int().optional().default(0),
+})
+export type RegenerateSubNodeNamesResponse = z.infer<typeof regenerateSubNodeNamesResponseSchema>
+
+export interface RegenerateSubNodeNamesInput {
+  dry_run: boolean
+  ids?: number[]
+}

@@ -19,6 +19,7 @@ import {
   ProbeSettingsSection,
   ProbeTargetDialog,
 } from '@/components/settings/ProbeSettingsSection'
+import { canonicalizeProbeAddr } from '@/lib/probeTargets'
 import { cn } from '@/lib/utils'
 
 function cellTone(cell: ProbeMatrixCell | undefined): {
@@ -73,7 +74,7 @@ export function ProbeMatrixPage() {
   const allTargets = useMemo(() => data?.targets ?? [], [data?.targets])
   const targets = useMemo(() => allTargets.filter((t) => t.enabled), [allTargets])
   const existingAddrSet = useMemo(
-    () => new Set(allTargets.map((t) => t.addr.trim().toLowerCase())),
+    () => new Set(allTargets.map((t) => canonicalizeProbeAddr(t.addr))),
     [allTargets],
   )
   const cellMap = useMemo(() => {
@@ -87,7 +88,7 @@ export function ProbeMatrixPage() {
   const windowMin = Math.round((data?.window_sec ?? 900) / 60)
 
   const handleQuickAddPreset = async (preset: (typeof COMMON_PROBE_PRESETS)[number]) => {
-    if (existingAddrSet.has(preset.addr.toLowerCase())) {
+    if (existingAddrSet.has(canonicalizeProbeAddr(preset.addr))) {
       toast.info(`已存在目标 ${preset.addr}`)
       return
     }
@@ -173,7 +174,7 @@ export function ProbeMatrixPage() {
             <EmptyState
               icon={<Gauge />}
               title="还没有启用的探测目标"
-              description="添加节点目标或常用自定义目标后，在线 Agent 将自动周期上报延迟与丢包。"
+              description="添加 TCPing 探测地址或常用目标后，所有在线节点将定期探测并上报延迟与丢包。"
               action={
                 <div className="flex flex-col items-center gap-3">
                   <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
@@ -183,7 +184,7 @@ export function ProbeMatrixPage() {
                   <div className="flex flex-wrap items-center justify-center gap-1.5 text-[12px]">
                     <span className="text-muted-foreground">一键添加常用目标：</span>
                     {COMMON_PROBE_PRESETS.map((preset) => {
-                      const exists = existingAddrSet.has(preset.addr.toLowerCase())
+                      const exists = existingAddrSet.has(canonicalizeProbeAddr(preset.addr))
                       const busy = creatingAddr === preset.addr
                       return (
                         <Button
@@ -221,7 +222,7 @@ export function ProbeMatrixPage() {
               <table className="w-full min-w-max border-collapse text-[13px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
-                    <th className="w-[150px] min-w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
+                    <th className="sticky left-0 z-10 w-[150px] min-w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
                       源节点 \ 目标
                     </th>
                     {targets.map((t) => (
@@ -240,7 +241,7 @@ export function ProbeMatrixPage() {
                 <tbody>
                   {nodes.map((node) => (
                     <tr key={node.id} className="border-b border-border last:border-b-0">
-                      <td className="border-r border-border bg-card px-3 py-2.5">
+                      <td className="sticky left-0 z-10 border-r border-border bg-card px-3 py-2.5">
                         <Link
                           to="/nodes/$nodeId"
                           params={{ nodeId: String(node.id) }}
@@ -251,7 +252,7 @@ export function ProbeMatrixPage() {
                         </Link>
                       </td>
                       {targets.map((t) => {
-                        const isSelf = t.kind === 'node' && t.node_id === node.id
+                        const isSelf = t.self_node_ids.includes(node.id)
                         if (isSelf) {
                           return (
                             <td
@@ -317,7 +318,7 @@ export function ProbeMatrixPage() {
                   </Link>
                   <div className="mt-2 flex flex-col gap-1.5">
                     {targets.map((t) => {
-                      const isSelf = t.kind === 'node' && t.node_id === node.id
+                      const isSelf = t.self_node_ids.includes(node.id)
                       if (isSelf) return null
                       const cell = cellMap.get(`${node.id}:${t.id}`)
                       const tone = cellTone(cell)

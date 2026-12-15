@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { clampTooltipLeft, formatChartValue, niceTicks } from './nice-ticks'
+import { ChartTooltip } from './ChartTooltip'
+import {
+  computeYAxisPadLeft,
+  formatChartValue,
+  niceTicks,
+  selectXAxisTicks,
+} from './nice-ticks'
 
 export interface SeriesPoint {
   label: string
@@ -11,16 +17,19 @@ export function AreaChart({
   data,
   unit = 'GiB',
   height = 224,
+  fillHeight = false,
   emptyText = '暂无数据',
 }: {
   data: SeriesPoint[]
   unit?: string
   height?: number
+  fillHeight?: boolean
   emptyText?: string
 }) {
   const uid = useId().replace(/:/g, '')
   const wrapRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(640)
+  const [measuredHeight, setMeasuredHeight] = useState(height)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const isEmpty = data.length === 0
@@ -28,33 +37,45 @@ export function AreaChart({
   useEffect(() => {
     const el = wrapRef.current
     if (!el) return
-    const update = () => setWidth(Math.max(260, Math.floor(el.clientWidth || 640)))
+    const update = () => {
+      setWidth(Math.max(260, Math.floor(el.clientWidth || 640)))
+      if (fillHeight) {
+        const h = Math.floor(el.clientHeight || 0)
+        if (h >= height) setMeasuredHeight(h)
+      }
+    }
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [isEmpty])
+  }, [isEmpty, fillHeight, height])
+
+  const effectiveHeight = fillHeight ? Math.max(height, measuredHeight) : height
 
   if (!data.length) {
     return (
       <div
         ref={wrapRef}
-        style={{ height }}
-        className="flex w-full min-w-0 items-center justify-center overflow-hidden text-[13px] text-muted-foreground"
+        style={fillHeight ? { minHeight: height } : { height }}
+        className={
+          fillHeight
+            ? 'flex h-full w-full min-w-0 flex-1 items-center justify-center overflow-hidden text-[13px] text-muted-foreground'
+            : 'flex w-full min-w-0 items-center justify-center overflow-hidden text-[13px] text-muted-foreground'
+        }
       >
         {emptyText}
       </div>
     )
   }
 
-  const padL = 58
-  const padR = 14
+  const rawMax = Math.max(...data.map((d) => d.up + d.down), 0.1)
+  const { max: maxV, ticks } = niceTicks(rawMax, 4)
+  const padL = computeYAxisPadLeft(ticks, unit, 58)
+  const padR = 16
   const padT = 26
   const padB = 30
   const cw = Math.max(100, width - padL - padR)
-  const ch = height - padT - padB
-  const rawMax = Math.max(...data.map((d) => d.up + d.down), 0.1)
-  const { max: maxV, ticks } = niceTicks(rawMax, 4)
+  const ch = effectiveHeight - padT - padB
 
   const x = (i: number) => padL + (data.length > 1 ? (i / (data.length - 1)) * cw : cw / 2)
   const y = (v: number) => padT + ch - (v / maxV) * ch
@@ -66,22 +87,25 @@ export function AreaChart({
   const areaPath = (pts: readonly (readonly [number, number])[]) =>
     `${linePath(pts)} L${pts[pts.length - 1][0].toFixed(1)},${(padT + ch).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + ch).toFixed(1)} Z`
 
-  const maxXTicks = Math.max(3, Math.floor(cw / 78))
-  const step = Math.max(1, Math.ceil(data.length / maxXTicks))
+  const xTicks = selectXAxisTicks(
+    data.map((d) => d.label),
+    data.map((_, i) => x(i)),
+    56,
+  )
   const hovered = hoverIdx != null ? data[hoverIdx] : null
   const hoverX = hoverIdx != null ? x(hoverIdx) : 0
 
   return (
     <div
       ref={wrapRef}
-      className="relative w-full min-w-0 overflow-hidden"
+      className={fillHeight ? 'relative h-full w-full min-w-0 flex-1 overflow-hidden' : 'relative w-full min-w-0 overflow-hidden'}
       style={{ minHeight: height }}
       onMouseLeave={() => setHoverIdx(null)}
     >
       <svg
         width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
+        height={effectiveHeight}
+        viewBox={`0 0 ${width} ${effectiveHeight}`}
         className="block max-w-full overflow-visible"
         role="img"
         aria-label="流量趋势面积图"
@@ -167,21 +191,29 @@ export function AreaChart({
           </>
         )}
 
-        {data.map((d, i) =>
-          i % step === 0 || i === data.length - 1 ? (
+        {xTicks.map((t) => {
+          const anchor =
+            data.length <= 1
+              ? 'middle'
+              : t.index === 0
+                ? 'start'
+                : t.index === data.length - 1
+                  ? 'end'
+                  : 'middle'
+          return (
             <text
-              key={`${d.label}-${i}`}
-              x={x(i)}
-              y={height - 8}
-              textAnchor="middle"
+              key={`${t.label}-${t.index}`}
+              x={t.x}
+              y={effectiveHeight - 8}
+              textAnchor={anchor}
               fill="var(--muted-subtle)"
               fontSize="11"
               fontFamily="var(--font-mono)"
             >
-              {d.label}
+              {t.label}
             </text>
-          ) : null,
-        )}
+          )
+        })}
 
         {data.map((d, i) => {
           const bw = cw / Math.max(1, data.length)
@@ -202,24 +234,21 @@ export function AreaChart({
       </svg>
 
       {hovered && (
-        <div
-          className="pointer-events-none absolute top-4 z-20 whitespace-nowrap rounded-[8px] bg-foreground px-3 py-2 text-[12px] text-card shadow-[var(--shadow-popover)]"
-          style={{ left: clampTooltipLeft(hoverX, width, 156) }}
-        >
-          <div className="tabular-mono mb-1 font-semibold opacity-85">{hovered.label}</div>
+        <ChartTooltip anchorX={hoverX} containerWidth={width}>
+          <div className="tabular-mono mb-1 font-semibold opacity-85 break-words">{hovered.label}</div>
           <div className="flex items-center justify-between gap-4">
             <span>下行</span>
-            <span className="tabular-mono">{formatChartValue(hovered.down, unit)}</span>
+            <span className="tabular-mono shrink-0">{formatChartValue(hovered.down, unit)}</span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span>上行</span>
-            <span className="tabular-mono">{formatChartValue(hovered.up, unit)}</span>
+            <span className="tabular-mono shrink-0">{formatChartValue(hovered.up, unit)}</span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-4 border-t border-white/20 pt-1">
             <span>合计</span>
-            <span className="tabular-mono">{formatChartValue(hovered.up + hovered.down, unit)}</span>
+            <span className="tabular-mono shrink-0">{formatChartValue(hovered.up + hovered.down, unit)}</span>
           </div>
-        </div>
+        </ChartTooltip>
       )}
     </div>
   )

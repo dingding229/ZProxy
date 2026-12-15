@@ -176,6 +176,26 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		validName = s.allocateAutoInboundName(r.Context(), node, req.Protocol, errMsgOrSettings, 0)
 	}
 
+	var portCheckWarnings []string
+	if enabled {
+		spec := inboundLivePortSpec(req.Protocol, listen, port, errMsgOrSettings)
+		if len(spec.Ports) > 0 || len(spec.Ranges) > 0 {
+			res := s.checkNodePortsLive(r.Context(), node, wire.PortCheckReq{
+				Network: spec.Network,
+				Listen:  spec.Listen,
+				Ports:   spec.Ports,
+				Ranges:  spec.Ranges,
+			})
+			if len(res.Conflicts) > 0 {
+				writeError(w, http.StatusConflict, "port_in_use", formatPortConflictMessage(node.Name, res.Conflicts, spec.IsRange))
+				return
+			}
+			if res.Warning != "" {
+				portCheckWarnings = append(portCheckWarnings, res.Warning)
+			}
+		}
+	}
+
 	created, err := s.store.CreateInboundWithSplit(r.Context(), store.Inbound{
 		NodeID:       nodeID,
 		Tag:          tag,
@@ -232,6 +252,9 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(created, true)
 	s.enrichInboundCertRef(r.Context(), &dto, created)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, &node)
+	if len(portCheckWarnings) > 0 {
+		dto.Warnings = append(dto.Warnings, portCheckWarnings...)
+	}
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusCreated, dtos[0])
@@ -352,6 +375,24 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var portCheckWarnings []string
+	if enabled {
+		oldSpec := inboundLivePortSpec(existing.Protocol, existing.Listen, existing.Port, existing.SettingsJSON)
+		newSpec := inboundLivePortSpec(protocol, validListen, validPort, errMsgOrSettings)
+		if needCheck, checkReq := buildDeltaPortCheckReq(existing.Enabled, oldSpec, newSpec); needCheck {
+			if nodeObj, nerr := s.store.GetNode(r.Context(), existing.NodeID); nerr == nil {
+				res := s.checkNodePortsLive(r.Context(), nodeObj, checkReq)
+				if len(res.Conflicts) > 0 {
+					writeError(w, http.StatusConflict, "port_in_use", formatPortConflictMessage(nodeObj.Name, res.Conflicts, newSpec.IsRange))
+					return
+				}
+				if res.Warning != "" {
+					portCheckWarnings = append(portCheckWarnings, res.Warning)
+				}
+			}
+		}
+	}
+
 	updated, affectedRelayNodes, err := s.store.UpdateInboundWithRelaysAndSplit(r.Context(), store.Inbound{
 		ID:           existing.ID,
 		NodeID:       existing.NodeID,
@@ -437,6 +478,9 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	dto := toInboundDTO(updated, true)
 	s.enrichInboundCertRef(r.Context(), &dto, updated)
 	s.appendSnellCapabilityWarning(r.Context(), &dto, nil)
+	if len(portCheckWarnings) > 0 {
+		dto.Warnings = append(dto.Warnings, portCheckWarnings...)
+	}
 	dtos := []inboundDTO{dto}
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
 	writeJSON(w, http.StatusOK, dtos[0])
@@ -521,5 +565,132 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"deleted_relays": deletedSummaries,
+	})
+}
+
+func (s *Server) handleRandomNodePort(w http.ResponseWriter, r *http.Request) {
+	nodeID, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "无效的节点 ID")
+		return
+	}
+	q := r.URL.Query()
+	normNet, ok := store.NormalizeRandomPortNetwork(q.Get("network"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_request", "network 必须为 tcp、udp 或 tcp+udp")
+		return
+	}
+	count := 1
+	if raw := strings.TrimSpace(q.Get("count")); raw != "" {
+		v, perr := strconv.Atoi(raw)
+		if perr != nil || v < 1 || v > store.RandomPortMaxCount {
+			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("count 必须为 1 到 %d 之间的整数", store.RandomPortMaxCount))
+			return
+		}
+		count = v
+	}
+	var excludeInboundID, excludeForwardID int64
+	if raw := strings.TrimSpace(q.Get("exclude_inbound_id")); raw != "" {
+		v, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "exclude_inbound_id 必须为非负整数")
+			return
+		}
+		excludeInboundID = v
+	}
+	if raw := strings.TrimSpace(q.Get("exclude_forward_id")); raw != "" {
+		v, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "exclude_forward_id 必须为非负整数")
+			return
+		}
+		excludeForwardID = v
+	}
+	listen := strings.TrimSpace(q.Get("listen"))
+
+	ctx := r.Context()
+	node, err := s.store.GetNode(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+			return
+		}
+		s.serverError(w, r, "handleRandomNodePort", err)
+		return
+	}
+
+	ports, err := s.store.NodePortUsage(ctx, nodeID)
+	if err != nil {
+		s.serverError(w, r, "handleRandomNodePort", err)
+		return
+	}
+	var hostPorts []store.HostPortOccupancy
+	if s.portGuard != nil {
+		hostPorts = s.portGuard.KnownHostListeningPorts(ctx, nodeID)
+	}
+
+	port, checked, warning, err := s.findLiveConfirmedRandomPort(ctx, node, ports, hostPorts, normNet, listen, count, excludeInboundID, excludeForwardID)
+	if err != nil {
+		if errors.Is(err, store.ErrNoFreePort) {
+			writeError(w, http.StatusConflict, "no_free_port", "该节点 10000–32767 范围内已无连续可用的空闲端口")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", "随机端口参数无效")
+			return
+		}
+		s.serverError(w, r, "handleRandomNodePort", err)
+		return
+	}
+
+	resp := map[string]any{
+		"port":     port,
+		"end_port": port + count - 1,
+		"count":    count,
+		"network":  normNet,
+		"checked":  checked,
+	}
+	if warning != "" {
+		resp["warning"] = warning
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleReorderInbounds(w http.ResponseWriter, r *http.Request) {
+	admin, _, _ := auth.SessionFromContext(r.Context())
+	var req struct {
+		NodeID int64   `json:"node_id"`
+		IDs    []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请求体格式无效")
+		return
+	}
+	changed, err := s.store.ReorderInbounds(r.Context(), req.NodeID, req.IDs)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidInput) {
+			writeError(w, http.StatusBadRequest, "bad_request", "node_id 或 ids 参数无效")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict", "该节点的入站列表已变化，请刷新后重新排序")
+			return
+		}
+		s.serverError(w, r, "handleReorderInbounds", err)
+		return
+	}
+	if changed {
+		s.audit(r.Context(), admin.Username, "inbound.reorder", fmt.Sprintf("node:%d", req.NodeID), map[string]any{
+			"node_id": req.NodeID,
+			"ids":     req.IDs,
+		}, clientIPString(r))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"changed": changed,
 	})
 }

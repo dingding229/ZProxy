@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/wire"
 )
@@ -162,10 +163,14 @@ func (s *Store) CreateNodeWithRegionAndEgress(ctx context.Context, name, address
 	defer tx.Rollback()
 
 	now := Now()
+	var nextSort int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort), 0) + 1 FROM nodes`).Scan(&nextSort); err != nil {
+		return Node{}, fmt.Errorf("store: next node sort: %w", err)
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO nodes (name, address, egress_ips, country_code, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, 0, ?, ?)`,
-		name, address, egressIPs, countryCode, tokenHash, tokenEnc, now, now,
+		 VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, ?, ?, ?)`,
+		name, address, egressIPs, countryCode, tokenHash, tokenEnc, nextSort, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -192,6 +197,180 @@ func (s *Store) CreateNodeWithRegionAndEgress(ctx context.Context, name, address
 	}
 	if err := tx.Commit(); err != nil {
 		return Node{}, fmt.Errorf("store: commit create node %q: %w", name, err)
+	}
+	return created, nil
+}
+
+// CreateNodeAtomicParams 描述在单事务内原子创建节点（含可选配额初始化、配置历史与审计日志）的输入参数。
+type CreateNodeAtomicParams struct {
+	Name        string
+	Address     string
+	EgressIPs   string
+	CountryCode string
+	TokenHash   string
+	TokenEnc    string
+	Quota       *NodeQuotaConfig
+	Location    *time.Location
+	AuditActor  string
+	AuditIP     string
+}
+
+// CreateNodeAtomic 在单个 SQLite 写事务内完成节点创建、可选配额初始化与评估、配置历史记录和审计日志写入，
+// 避免拆分为多次写事务排队等锁或留下半完成节点。
+func (s *Store) CreateNodeAtomic(ctx context.Context, p CreateNodeAtomicParams) (Node, error) {
+	qResetDay := 1
+	qMode := QuotaModeBoth
+	qAction := QuotaActionNone
+	var (
+		qBytes     int64
+		qCalib     int64
+		renewPrice string
+		renewAt    int64
+	)
+	if p.Quota != nil {
+		cfg := *p.Quota
+		if cfg.QuotaResetDay < 1 || cfg.QuotaResetDay > 31 {
+			cfg.QuotaResetDay = 1
+		}
+		if !ValidQuotaMode(cfg.QuotaMode) {
+			cfg.QuotaMode = QuotaModeBoth
+		}
+		if !ValidQuotaAction(cfg.QuotaAction) {
+			cfg.QuotaAction = QuotaActionNone
+		}
+		if cfg.QuotaBytes < 0 {
+			cfg.QuotaBytes = 0
+		} else if cfg.QuotaBytes > MaxPlanTrafficBytes {
+			return Node{}, fmt.Errorf("%w: quota_bytes exceeds 1 EiB", ErrLimitExceeded)
+		}
+		if cfg.QuotaCalibBytes < -MaxPlanTrafficBytes || cfg.QuotaCalibBytes > MaxPlanTrafficBytes {
+			return Node{}, fmt.Errorf("%w: quota_calib_bytes out of range", ErrLimitExceeded)
+		}
+		if cfg.RenewAt < 0 {
+			cfg.RenewAt = 0
+		}
+		qBytes = cfg.QuotaBytes
+		qResetDay = cfg.QuotaResetDay
+		qMode = cfg.QuotaMode
+		qCalib = cfg.QuotaCalibBytes
+		qAction = cfg.QuotaAction
+		renewPrice = cfg.RenewPrice
+		renewAt = cfg.RenewAt
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Node{}, fmt.Errorf("store: begin create node atomic %q: %w", p.Name, err)
+	}
+	defer tx.Rollback()
+
+	now := Now()
+	var (
+		qPeriodStart int64
+		qWarn80      int
+		qWarn100     int
+		qExceeded    int
+		curUsed      int64
+		pEndUnix     int64
+	)
+	if p.Quota != nil {
+		pStart, pEnd := QuotaPeriodBounds(time.Unix(now, 0), qResetDay, p.Location)
+		qPeriodStart = pStart.Unix()
+		pEndUnix = pEnd.Unix()
+		curUsed = SaturatingAddSignedInt64(0, qCalib)
+		if qBytes > 0 {
+			if float64(curUsed) >= float64(qBytes)*0.8 {
+				qWarn80 = 1
+			}
+			if curUsed >= qBytes {
+				qWarn100 = 1
+				qExceeded = 1
+			}
+		}
+	}
+
+	var nextSort int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort), 0) + 1 FROM nodes`).Scan(&nextSort); err != nil {
+		return Node{}, fmt.Errorf("store: next node sort: %w", err)
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO nodes (
+			name, address, egress_ips, country_code, token_hash, token_enc,
+			enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort,
+			quota_bytes, quota_reset_day, quota_mode, quota_calib_bytes, quota_action,
+			quota_exceeded, quota_warned_80, quota_warned_100, quota_period_start, renew_price, renew_at,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.Address, p.EgressIPs, p.CountryCode, p.TokenHash, p.TokenEnc, nextSort,
+		qBytes, qResetDay, qMode, qCalib, qAction,
+		qExceeded, qWarn80, qWarn100, qPeriodStart, renewPrice, renewAt,
+		now, now,
+	)
+	if err != nil {
+		if isUniqueErr(err) {
+			return Node{}, fmt.Errorf("store: create node %q: %w", p.Name, ErrConflict)
+		}
+		return Node{}, fmt.Errorf("store: create node %q: %w", p.Name, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Node{}, fmt.Errorf("store: create node last insert id: %w", err)
+	}
+
+	if p.Quota != nil && qBytes > 0 {
+		pct := float64(curUsed) * 100 / float64(qBytes)
+		basePayload := map[string]any{
+			"node_name":    p.Name,
+			"used_bytes":   curUsed,
+			"quota_bytes":  qBytes,
+			"percent":      pct,
+			"period_start": qPeriodStart,
+			"period_end":   pEndUnix,
+			"quota_action": qAction,
+		}
+		if qWarn80 == 1 {
+			if err := insertEventTx(ctx, tx, EventNodeQuota80, id, basePayload, now); err != nil {
+				return Node{}, err
+			}
+		}
+		if qWarn100 == 1 {
+			if err := insertEventTx(ctx, tx, EventNodeQuota100, id, basePayload, now); err != nil {
+				return Node{}, err
+			}
+		}
+		if qExceeded == 1 {
+			if err := insertEventTx(ctx, tx, EventNodeQuotaExceeded, id, basePayload, now); err != nil {
+				return Node{}, err
+			}
+		}
+	}
+
+	created, err := getNodeTx(ctx, tx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+		ObjectType: "node",
+		ObjectID:   strconv.FormatInt(id, 10),
+		ObjectName: created.Name,
+		Action:     HistoryActionCreate,
+		After:      makeNodeSnapshot(created),
+	}); herr != nil {
+		return Node{}, herr
+	}
+	if p.AuditActor != "" {
+		if aerr := CreateAuditLogTx(ctx, tx, p.AuditActor, "node.create", created.Name, map[string]any{
+			"node_id":      created.ID,
+			"address":      created.Address,
+			"egress_ips":   created.EgressIPs,
+			"country_code": created.CountryCode,
+		}, p.AuditIP); aerr != nil {
+			return Node{}, aerr
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Node{}, fmt.Errorf("store: commit create node atomic %q: %w", p.Name, err)
 	}
 	return created, nil
 }
@@ -737,4 +916,96 @@ func IsValidNodeAddress(addr string) bool {
 		}
 	}
 	return !allDigits
+}
+
+// ErrNodeListChanged 表示重排节点时传入的 ID 集合与当前数据库中的全部节点集合不一致（期间有新增或删除）。
+var ErrNodeListChanged = errors.New("store: node list changed")
+
+// ErrInvalidNodeOrder 表示重排节点时传入的 ID 列表为空、含非正数或重复值。
+var ErrInvalidNodeOrder = errors.New("store: invalid node order")
+
+// ReorderNodes 在单事务内将全部节点的 sort 更新为 1..N（NODESORT）：
+// - ids 必须是当前全部现有节点 ID 的一个排列，否则返回 ErrNodeListChanged 且不写入任何数据；
+// - 若现有展示顺序（ORDER BY sort ASC, id ASC）与 ids 完全一致，不写库并返回 updated=0；
+// - 只更新 sort 发生变化的行，不改 revision / applied_rev，不写逐节点配置历史。
+func (s *Store) ReorderNodes(ctx context.Context, ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, ErrInvalidNodeOrder
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return 0, fmt.Errorf("store: non-positive node id %d: %w", id, ErrInvalidNodeOrder)
+		}
+		if _, dup := seen[id]; dup {
+			return 0, fmt.Errorf("store: duplicate node id %d: %w", id, ErrInvalidNodeOrder)
+		}
+		seen[id] = struct{}{}
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: begin reorder nodes: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, sort FROM nodes ORDER BY sort ASC, id ASC`)
+	if err != nil {
+		return 0, fmt.Errorf("store: list nodes for reorder: %w", err)
+	}
+	var curIDs []int64
+	curSort := make(map[int64]int)
+	for rows.Next() {
+		var id int64
+		var sortVal int
+		if err := rows.Scan(&id, &sortVal); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("store: scan node for reorder: %w", err)
+		}
+		curIDs = append(curIDs, id)
+		curSort[id] = sortVal
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("store: iter nodes for reorder: %w", err)
+	}
+	rows.Close()
+
+	if len(ids) != len(curIDs) {
+		return 0, ErrNodeListChanged
+	}
+	sameOrder := true
+	for i, id := range ids {
+		if _, ok := curSort[id]; !ok {
+			return 0, ErrNodeListChanged
+		}
+		if curIDs[i] != id {
+			sameOrder = false
+		}
+	}
+	if sameOrder {
+		return 0, nil
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE nodes SET sort = ? WHERE id = ?`)
+	if err != nil {
+		return 0, fmt.Errorf("store: prepare reorder nodes: %w", err)
+	}
+	defer stmt.Close()
+
+	updated := 0
+	for i, id := range ids {
+		wantSort := i + 1
+		if curSort[id] == wantSort {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, wantSort, id); err != nil {
+			return 0, fmt.Errorf("store: update node %d sort: %w", id, err)
+		}
+		updated++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit reorder nodes: %w", err)
+	}
+	return updated, nil
 }

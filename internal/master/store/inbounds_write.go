@@ -24,6 +24,14 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, split *
 		return Inbound{}, err
 	}
 
+	if inb.Sort <= 0 {
+		var nextSort int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort), 0) + 1 FROM inbounds WHERE node_id = ?`, inb.NodeID).Scan(&nextSort); err != nil {
+			return Inbound{}, fmt.Errorf("store: next inbound sort: %w", err)
+		}
+		inb.Sort = nextSort
+	}
+
 	now := Now()
 	certID := ExtractCertIDFromSettings(inb.Protocol, inb.SettingsJSON)
 	res, err := tx.ExecContext(ctx,
@@ -375,4 +383,92 @@ func inboundHistoryName(inb Inbound) string {
 
 func loadInboundForHistoryTx(ctx context.Context, tx *sql.Tx, id int64) (Inbound, error) {
 	return getInboundTx(ctx, tx, id)
+}
+
+// ReorderInbounds 在单事务内按给定排列重写指定节点的全部入站 sort=1..N（INBSORT）。
+// 仅改排序值，不递增节点 revision、不触发配置下发；顺序未变时不写库并返回 changed=false。
+// 参数非法（nodeID<=0、ids 为空或含非法/重复 ID）返回 ErrInvalidInput；
+// 节点不存在返回 ErrNotFound；ids 与当前节点入站集合不一致返回 ErrConflict。
+func (s *Store) ReorderInbounds(ctx context.Context, nodeID int64, ids []int64) (bool, error) {
+	if nodeID <= 0 || len(ids) == 0 {
+		return false, ErrInvalidInput
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return false, ErrInvalidInput
+		}
+		if _, dup := seen[id]; dup {
+			return false, ErrInvalidInput
+		}
+		seen[id] = struct{}{}
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: begin reorder inbounds: %w", err)
+	}
+	defer tx.Rollback()
+
+	var nodeExists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM nodes WHERE id = ?`, nodeID).Scan(&nodeExists); err != nil {
+		if err == sql.ErrNoRows {
+			return false, ErrNotFound
+		}
+		return false, fmt.Errorf("store: check node %d for reorder inbounds: %w", nodeID, err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, sort FROM inbounds WHERE node_id = ? ORDER BY sort ASC, id ASC`, nodeID)
+	if err != nil {
+		return false, fmt.Errorf("store: list node %d inbounds for reorder: %w", nodeID, err)
+	}
+	type rowItem struct {
+		id   int64
+		sort int
+	}
+	var current []rowItem
+	for rows.Next() {
+		var r rowItem
+		if err := rows.Scan(&r.id, &r.sort); err != nil {
+			rows.Close()
+			return false, fmt.Errorf("store: scan inbound for reorder: %w", err)
+		}
+		current = append(current, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, fmt.Errorf("store: iterate inbounds for reorder: %w", err)
+	}
+	rows.Close()
+
+	if len(current) != len(ids) {
+		return false, ErrConflict
+	}
+	for _, c := range current {
+		if _, ok := seen[c.id]; !ok {
+			return false, ErrConflict
+		}
+	}
+
+	sameOrder := true
+	for i, c := range current {
+		if c.id != ids[i] {
+			sameOrder = false
+			break
+		}
+	}
+	if sameOrder {
+		return false, nil
+	}
+
+	for idx, id := range ids {
+		wantSort := idx + 1
+		if _, err := tx.ExecContext(ctx, `UPDATE inbounds SET sort = ? WHERE id = ? AND node_id = ?`, wantSort, id, nodeID); err != nil {
+			return false, fmt.Errorf("store: update inbound %d sort: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: commit reorder inbounds: %w", err)
+	}
+	return true, nil
 }

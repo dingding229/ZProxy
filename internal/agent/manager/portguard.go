@@ -265,6 +265,20 @@ func (m *Manager) notifyPortGuardStateChange() {
 }
 
 // ScanPortGuard 扫描节点对外监听端口、SSH 端口与 nftables/conntrack 可用性（纯只读）。
+// ZProxyListeningPorts 返回当前 Manager 管理的 ZProxy TCP/UDP 监听端口集合（含 Snell / 转发）。
+func (m *Manager) ZProxyListeningPorts() (map[int]bool, map[int]bool) {
+	tcpSlice, udpSlice := m.collectAllZProxyPortsForPortGuard()
+	zTCP := make(map[int]bool, len(tcpSlice))
+	for _, p := range tcpSlice {
+		zTCP[p] = true
+	}
+	zUDP := make(map[int]bool, len(udpSlice))
+	for _, p := range udpSlice {
+		zUDP[p] = true
+	}
+	return zTCP, zUDP
+}
+
 func (m *Manager) ScanPortGuard(ctx context.Context) wire.PortGuardScanResp {
 	tcpSlice, udpSlice := m.collectAllZProxyPortsForPortGuard()
 	zTCP := make(map[int]bool, len(tcpSlice))
@@ -742,6 +756,24 @@ func (m *Manager) SyncPortGuardNFT(ctx context.Context) {
 	m.SyncPortGuardNFTWithExtra(ctx, nil, nil)
 }
 
+// SetTempRelayProbePort 在端口防护已生效时临时放行或撤回一个中转探测随机 TCP 端口（仅内存态，不写盘、不改版本号）。
+func (m *Manager) SetTempRelayProbePort(ctx context.Context, port int) {
+	if m == nil || m.portGuardNFT == nil {
+		return
+	}
+	if port < 0 || port > 65535 {
+		port = 0
+	}
+	m.pgMu.Lock()
+	prev := m.pgTempRelayProbeTCP
+	m.pgTempRelayProbeTCP = port
+	needSync := (prev != port) && (m.pgDisk.State == "active" || m.pgDisk.State == "pending")
+	m.pgMu.Unlock()
+	if needSync {
+		m.SyncPortGuardNFT(ctx)
+	}
+}
+
 // SyncPortGuardNFTWithExtra 在当前监听端口与 Manager.pgExtra 基础上额外放行 extraTCP/extraUDP。
 func (m *Manager) SyncPortGuardNFTWithExtra(_ context.Context, extraTCP, extraUDP []int) {
 	if m.portGuardNFT == nil {
@@ -873,6 +905,9 @@ func (m *Manager) buildPortGuardNFTSpec(extraTCP, extraUDP []int) (spec nft.Port
 	}
 	pinnedCopy := append([]int(nil), pinnedSSH...)
 	mgrExtraTCP := append([]int(nil), m.pgExtraTCP...)
+	if m.pgTempRelayProbeTCP > 0 {
+		mgrExtraTCP = append(mgrExtraTCP, m.pgTempRelayProbeTCP)
+	}
 	mgrExtraUDP := append([]int(nil), m.pgExtraUDP...)
 	m.pgMu.Unlock()
 

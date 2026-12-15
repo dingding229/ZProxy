@@ -267,6 +267,9 @@ func (s *Server) handleScanNodePortGuard(w http.ResponseWriter, r *http.Request)
 	if resp.Listeners == nil {
 		resp.Listeners = []wire.PortGuardListener{}
 	}
+	if s.portGuard != nil {
+		s.portGuard.CacheScanResult(nodeID, resp)
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

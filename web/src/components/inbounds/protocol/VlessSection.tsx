@@ -3,6 +3,7 @@ import { KeyRound } from 'lucide-react'
 import { toast } from 'sonner'
 import { useGenerateVlessEncKeypair, useNodeInbounds } from '@/api/inbounds'
 import { ApiError } from '@/api/http'
+import { getInboundDisplayName } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -169,7 +170,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                     placeholder="请选择下行 REALITY 入站..."
                     options={realityDownloadCandidates.map((ib) => ({
                       value: String(ib.id),
-                      label: `${ib.tag}（:${ib.port}${ib.enabled ? '' : ' · 已停用'}）`,
+                      label: `${getInboundDisplayName(ib)}（:${ib.port}${ib.enabled ? '' : ' · 已停用'}）`,
                     }))}
                     className="w-full"
                   />

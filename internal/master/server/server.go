@@ -76,6 +76,8 @@ type Server struct {
 
 	probeMu              sync.Mutex
 	probeInFlight        map[int64]bool
+	relayDetectMu        sync.Mutex
+	relayDetectInFlight  map[int64]bool
 	settingsMu           sync.Mutex
 	runtimeSettingsMu    sync.Mutex
 	runtimeSettingsSeq   atomic.Uint64
@@ -549,6 +551,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/nodes", s.handleListNodes)
 	mux.HandleFunc("POST /api/nodes", s.handleCreateNode) // 返回一次性明文令牌与安装命令
 	mux.HandleFunc("GET /api/nodes/{id}", s.handleGetNode)
+	mux.HandleFunc("PUT /api/nodes/reorder", s.handleReorderNodes)
 	mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	mux.HandleFunc("POST /api/nodes/{id}/token", s.handleResetNodeToken) // 重置节点令牌
@@ -560,12 +563,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{id}/conns/kill", s.handleNodeConnsKill)
 	mux.HandleFunc("GET /api/nodes/{id}/quota", s.handleGetNodeQuota)
 	mux.HandleFunc("POST /api/nodes/{id}/quota/reset", s.handleResetNodeQuota)
+	mux.HandleFunc("GET /api/nodes/{id}/random-port", s.handleRandomNodePort)
+	mux.HandleFunc("GET /api/nodes/{id}/check-port", s.handleCheckNodePort)
 
 	// 入站
 	mux.HandleFunc("GET /api/inbounds", s.handleListAllInbounds)
+	mux.HandleFunc("PUT /api/inbounds/reorder", s.handleReorderInbounds)
 	mux.HandleFunc("GET /api/nodes/{id}/inbounds", s.handleListNodeInbounds)
 	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.handleCreateInbound)
 	mux.HandleFunc("GET /api/inbounds/{id}", s.handleGetInbound)
+	mux.HandleFunc("GET /api/inbounds/{id}/socks-accounts", s.handleListInboundSocksAccounts)
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.handleUpdateInbound)
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.handleDeleteInbound)
 	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair)     // 生成 x25519 密钥对
@@ -603,13 +610,15 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)
 	mux.HandleFunc("PUT /api/users/{id}", s.handleUpdateUser)
 	mux.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
+	mux.HandleFunc("PUT /api/users/{id}/socks-credentials", s.handleUpdateUserSocksCredentials)
 	mux.HandleFunc("POST /api/users/{id}/reset-credentials", s.handleResetUserCredentials)
 	mux.HandleFunc("POST /api/users/{id}/reset-sub-token", s.handleResetUserSubToken)
 
 	// 统计 / 日志 / 设置
 	mux.HandleFunc("GET /api/conns", s.handleListAllConns)
 	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
-	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic) // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
+	mux.HandleFunc("GET /api/stats/sub-nodes", s.handleStatsSubNodes) // ?range=today|7d|month
+	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic)     // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
 	s.registerTrafficDimensionRoutes(mux)
 	s.registerAccessStatsRoutes(mux)
 	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)

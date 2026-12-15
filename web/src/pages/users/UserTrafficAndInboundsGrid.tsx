@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { ListTree } from 'lucide-react'
+import { useAllInbounds } from '@/api/inbounds'
+import { useNodes } from '@/api/nodes'
 import { useStatsTraffic, useStatsTrafficGrouped } from '@/api/stats'
 import type { SubNode } from '@/api/subNodes'
 import { fmtTime } from '@/lib/format'
-import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SegmentedControl } from '@/components/ui/tabs'
 import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
-import { BarChart } from '@/components/charts/BarChart'
+import { CategoryBarChart, type CategoryBarItem } from '@/components/charts/CategoryBarChart'
+import {
+  resolveInboundCategoryLabel,
+  type InboundDisplayMeta,
+} from '@/components/charts/category-bar-utils'
 import { chooseByteUnit } from '@/components/charts/nice-ticks'
+import { UserAssignedSubNodesCard } from './UserAssignedSubNodesCard'
 
 type TrafficRange = '24h' | '30d'
 type TrafficChartMode = 'total' | 'inbound' | 'node'
@@ -88,29 +91,53 @@ export function UserTrafficAndInboundsGrid({
     }
   }, [totalTrafficQ.data?.points, range])
 
-  const groupedChart = useMemo<{ data: SeriesPoint[]; unit: string }>(() => {
+  const inboundsQ = useAllInbounds()
+  const nodesQ = useNodes()
+
+  const inboundMetaById = useMemo(() => {
+    const nodeNameById = new Map<number, string>()
+    for (const n of nodesQ.data ?? []) {
+      nodeNameById.set(n.id, n.name)
+    }
+    const map = new Map<number, InboundDisplayMeta>()
+    for (const ib of inboundsQ.data?.inbounds ?? []) {
+      map.set(ib.id, {
+        name: ib.name,
+        tag: ib.tag,
+        node_name: ib.node_name || nodeNameById.get(ib.node_id) || '',
+      })
+    }
+    return map
+  }, [inboundsQ.data?.inbounds, nodesQ.data])
+
+  const groupedCategoryItems = useMemo<CategoryBarItem[]>(() => {
     const series = groupedTrafficQ.data?.series ?? []
-    if (!series.length) return { data: [], unit: 'GiB' }
-    const sums = series.map((s) => {
+    if (!series.length) return []
+    return series.map((s) => {
       let up = 0
       let down = 0
       for (const pt of s.points) {
         up += pt.up
         down += pt.down
       }
-      return { label: s.label, up, down }
-    })
-    const maxBytes = Math.max(...sums.map((s) => s.up + s.down), 1)
-    const { divisor, unit } = chooseByteUnit(maxBytes)
-    return {
-      unit,
-      data: sums.map((s) => ({
+      if (chartMode === 'inbound') {
+        const resolved = resolveInboundCategoryLabel(s.key, s.label, inboundMetaById)
+        return {
+          key: s.key,
+          label: resolved.label,
+          sublabel: resolved.sublabel,
+          up,
+          down,
+        }
+      }
+      return {
+        key: s.key,
         label: s.label,
-        up: s.up / divisor,
-        down: s.down / divisor,
-      })),
-    }
-  }, [groupedTrafficQ.data?.series])
+        up,
+        down,
+      }
+    })
+  }, [groupedTrafficQ.data?.series, chartMode, inboundMetaById])
 
   const trafficLoading = chartMode === 'total' ? totalTrafficQ.isLoading : groupedTrafficQ.isLoading
   const trafficError = chartMode === 'total' ? totalTrafficQ.isError : groupedTrafficQ.isError
@@ -118,7 +145,7 @@ export function UserTrafficAndInboundsGrid({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <Card>
+      <Card className="h-full lg:min-h-[360px]">
         <CardHeader>
           <div>
             <CardTitle>流量分布</CardTitle>
@@ -171,11 +198,9 @@ export function UserTrafficAndInboundsGrid({
               emptyText={range === '24h' ? '过去 24 小时暂无流量记录' : '过去 30 天暂无流量记录'}
             />
           ) : (
-            <BarChart
-              data={groupedChart.data}
-              stacked
-              unit={groupedChart.unit}
-              height={groupedChart.data.length === 0 ? 110 : 224}
+            <CategoryBarChart
+              items={groupedCategoryItems}
+              ariaLabel={chartMode === 'inbound' ? '按入站流量分布' : '按节点流量分布'}
               emptyText={
                 range === '24h' ? '过去 24 小时暂无分组流量记录' : '过去 30 天暂无分组流量记录'
               }
@@ -184,92 +209,15 @@ export function UserTrafficAndInboundsGrid({
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>包含订阅节点（{assignedSubNodes.length}）</CardTitle>
-            <CardDescription>
-              由生效中套餐勾选的订阅节点并集决定；全局隐藏的节点不会出现在用户订阅中
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {inboundsLoading ? (
-            <div className="flex flex-col gap-2.5">
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-11 w-full" />
-              ))}
-            </div>
-          ) : inboundsError ? (
-            <ErrorState
-              title="加载订阅节点失败"
-              message={inboundsErrorObj instanceof Error ? inboundsErrorObj.message : '请稍后重试'}
-              onRetry={() => void onRefetchInbounds()}
-            />
-          ) : assignedSubNodes.length === 0 ? (
-            <EmptyState
-              className="py-8"
-              icon={<ListTree />}
-              title={
-                !hasPlans
-                  ? '未绑定套餐 → 无节点'
-                  : !hasActivePlan
-                    ? '套餐已过期 / 不可用 → 无节点'
-                    : '生效套餐暂未包含订阅节点'
-              }
-              description={
-                !hasPlans
-                  ? '请先在下方「用户套餐」卡片中为该用户开通套餐，凭据与订阅节点才会下发。'
-                  : !hasActivePlan
-                    ? '当前没有处于生效状态的套餐（可能已过期、用尽或暂停），订阅为空且节点无该用户凭据。'
-                    : '请前往「套餐」页面为对应套餐勾选订阅节点。'
-              }
-            />
-          ) : (
-            <div className="flex flex-col gap-2">
-              {assignedSubNodes.map((sn) => {
-                const isRangeRelay = sn.kind === 'relay' && sn.mapped_port > 0
-                const endpoint =
-                  sn.kind === 'relay'
-                    ? isRangeRelay
-                      ? `转发端口：${sn.relay_node_address || '-'}:${sn.mapped_port}`
-                      : `${sn.relay_node_address || '-'}:${sn.forward_port || '-'}`
-                    : sn.user_port > 0
-                      ? `${sn.node_address || '-'}:${sn.user_port}（独占）`
-                      : `${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
-                return (
-                  <Link
-                    key={sn.id}
-                    to="/inbounds/$inboundId"
-                    params={{ inboundId: String(sn.inbound_id) }}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 transition-colors hover:bg-accent"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Badge variant={sn.kind === 'direct' ? 'teal' : 'default'} className="text-[11px]">
-                        {sn.kind === 'direct' ? '直连' : '中转'}
-                      </Badge>
-                      <ProtocolBadge protocol={sn.protocol} />
-                      <span className="truncate text-[13px] font-semibold text-foreground">
-                        {sn.inbound_name || sn.inbound_tag || `#${sn.inbound_id}`}
-                      </span>
-                      {sn.kind === 'relay' && (
-                        <span className="text-[11.5px] text-muted-foreground">
-                          经 {sn.relay_node_name || `节点 #${sn.relay_node_id}`}
-                        </span>
-                      )}
-                      {!sn.visible && <Badge variant="warning">全局隐藏</Badge>}
-                    </div>
-                    <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-                      <span className="whitespace-nowrap">{sn.node_name}</span>
-                      <span className="tabular-mono whitespace-nowrap">{endpoint}</span>
-                    </div>
-                  </Link>
-                )
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <UserAssignedSubNodesCard
+        assignedSubNodes={assignedSubNodes}
+        hasPlans={hasPlans}
+        hasActivePlan={hasActivePlan}
+        inboundsLoading={inboundsLoading}
+        inboundsError={inboundsError}
+        inboundsErrorObj={inboundsErrorObj}
+        onRefetchInbounds={onRefetchInbounds}
+      />
     </div>
   )
 }

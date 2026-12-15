@@ -49,6 +49,7 @@ type AuditController struct {
 	rawRules          wire.AccessRulesApply
 	accessRules       atomic.Pointer[router.CompiledAccessRules]
 	onRuleHit         atomic.Pointer[func(wire.AccessRuleHit)]
+	sourceLookup      atomic.Pointer[func(tag string, userID int64, flowStart time.Time) string]
 	bindingGenSeq     atomic.Uint64
 	policyGen         atomic.Uint64
 	unattributedCount atomic.Uint64
@@ -74,6 +75,25 @@ func (c *AuditController) SetAccessLogger(al *accesslog.Logger) {
 	c.mu.Lock()
 	c.accessLog = al
 	c.mu.Unlock()
+}
+
+// SetSourceLookup 注册只读无阻塞的 Snell 客户端来源 IP 查询回调（来自采样快照）。
+func (c *AuditController) SetSourceLookup(fn func(tag string, userID int64, flowStart time.Time) string) {
+	if fn != nil {
+		c.sourceLookup.Store(&fn)
+	} else {
+		c.sourceLookup.Store(nil)
+	}
+}
+
+func (c *AuditController) resolveSource(tag string, userID int64, flowStart time.Time) string {
+	if c == nil || tag == "" || userID <= 0 {
+		return ""
+	}
+	if fn := c.sourceLookup.Load(); fn != nil && *fn != nil {
+		return (*fn)(tag, userID, flowStart)
+	}
+	return ""
 }
 
 func (c *AuditController) AllocateSlot(tag string, userID int64) (AuditSlot, error) {
@@ -421,7 +441,7 @@ func (c *AuditController) handleCompletedFlow(f CompletedFlow) {
 		Time:        ts.Format(time.RFC3339),
 		Inbound:     b.Tag,
 		UserID:      b.UserID,
-		Source:      "", // Snell 审计基于 conntrack 出站流，本地地址为节点出口而非客户端地址
+		Source:      c.resolveSource(b.Tag, b.UserID, ts),
 		Destination: dest,
 		DestIP:      f.DestIP,
 		Network:     f.Network,

@@ -2,7 +2,7 @@
 
 ## 背景
 入站自动名称「国旗 节点名 | 协议」的国旗来自节点公网 IP 的归属地（`internal/master/server/inbound_name.go` `nodeFlagEmoji`）。
-生产节点「V.PS JP」（IP 归属地库判为 NL）显示 🇳🇱，实际在日本。需要允许管理员手动指定节点地区。
+生产节点「Demo JP」（IP 归属地库判为 NL）显示 🇳🇱，实际在日本。需要允许管理员手动指定节点地区。
 
 ## 要求
 1. **数据**：新迁移 `migrations/sqlite/00036_node_region.sql`：`ALTER TABLE nodes ADD COLUMN country_code TEXT NOT NULL DEFAULT ''`（仅 ADD COLUMN，带 Down）。store `Node` 增加 `CountryCode`，所有读写节点的 SQL 同步。
@@ -16,7 +16,7 @@
 5. **前端**：节点新建/编辑表单加「所在地区」下拉：第一项「自动（按 IP 归属地：🇳🇱 荷兰）」，其后为常用国家/地区（国旗 + 中文名 + 代码，可搜索；至少含 JP HK TW SG KR US GB DE NL FR CA AU RU IN MY TH VN PH ID TR AE BR，其余支持手输两位代码）。节点列表/详情中显示国旗处使用 `effective_country_code`。复用现有组件与样式，三视口无溢出。
 6. **测试**：
    - store/迁移测试；API 校验（合法/非法/空串）；
-   - 设置 JP 后自动名称 `🇳🇱 V.PS JP | Snell` → `🇯🇵 V.PS JP | Snell`，自定义名称不变，带序号变体也跟随；清空恢复自动；
+   - 设置 JP 后自动名称 `🇳🇱 Demo JP | Snell` → `🇯🇵 Demo JP | Snell`，自定义名称不变，带序号变体也跟随；清空恢复自动；
    - ipgeo 不可用时手动地区仍生效；-race。
    - `scripts/dev/ui-smoke/smoke.mjs` 若有节点表单交互则补充地区选择检查。
 7. CHANGELOG `[Unreleased]` 主控段一条。

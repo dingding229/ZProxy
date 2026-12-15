@@ -312,6 +312,12 @@ func CheckNodeSupport(target Target, n Node) (bool, string) {
 			return false, fmt.Sprintf("%s 暂不支持 Shadowsocks SIP003 插件（%s）", profile, n.Plugin)
 		}
 	}
+	if n.Combo == ComboSocks5 && n.Security == "tls" {
+		switch profile {
+		case ClientSingBox, ClientXray:
+			return false, fmt.Sprintf("%s 暂不支持 SOCKS5-TLS", profile)
+		}
+	}
 	if n.ShadowTLS != nil {
 		switch profile {
 		case ClientMihomo, ClientSingBox, ClientSurge:

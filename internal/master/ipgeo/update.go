@@ -21,7 +21,7 @@ import (
 const (
 	ip2regionCommitsAPI = "https://api.github.com/repos/lionsoul2014/ip2region/commits?path=data&per_page=1"
 	ip2regionRawBase    = "https://raw.githubusercontent.com/lionsoul2014/ip2region/"
-	dbipCommitsAPI      = "https://api.github.com/repos/sapics/ip-location-db/commits?path=dbip-asn&per_page=1"
+	dbipCommitsAPI      = "https://api.github.com/repos/sapics/ip-location-db/commits?per_page=1"
 	dbipRawBase         = "https://raw.githubusercontent.com/sapics/ip-location-db/"
 )
 
@@ -39,6 +39,8 @@ type versionMeta struct {
 	Version       string            `json:"version"`
 	IP2RegionVer  string            `json:"ip2region_version"`
 	IP2RegionDate string            `json:"ip2region_date"`
+	CountryVer    string            `json:"country_version,omitempty"`
+	CountryDate   string            `json:"country_date,omitempty"`
 	ASNVer        string            `json:"asn_version"`
 	ASNDate       string            `json:"asn_date"`
 	UpdatedAt     int64             `json:"updated_at"`
@@ -49,6 +51,8 @@ type downloadedBundle struct {
 	Version       string
 	IP2RegionVer  string
 	IP2RegionDate string
+	CountryVer    string
+	CountryDate   string
 	ASNVer        string
 	ASNDate       string
 	Files         map[string][]byte // filename -> raw (uncompressed) bytes
@@ -86,11 +90,38 @@ func (s *Service) loadVersionDir(ver string) (*dataset, error) {
 	if err := json.Unmarshal(mb, &meta); err != nil {
 		return nil, err
 	}
-	ds, err := loadDatasetFromDir(verDir, "downloaded", meta.IP2RegionVer, meta.IP2RegionDate, meta.ASNVer, meta.ASNDate, meta.Hashes, true, s.dataDir)
+	countryVer := meta.CountryVer
+	countryDate := meta.CountryDate
+	if countryVer == "" {
+		countryVer = meta.ASNVer
+	}
+	if countryDate == "" {
+		countryDate = meta.ASNDate
+	}
+	ds, err := loadDatasetFromDir(verDir, "downloaded", meta.IP2RegionVer, meta.IP2RegionDate, countryVer, countryDate, meta.ASNVer, meta.ASNDate, meta.Hashes, true, s.dataDir)
 	if err != nil {
 		return nil, err
 	}
 	ds.version = ver
+	// 兼容旧版已下载目录（尚无 dbip-country 文件）：从镜像内置目录补齐 country 数据，确保升级或回滚后立即生效且不报不可用。
+	if !ds.country.HasData() && s.bundledDir != "" {
+		if cTbl, cSize, cErrs := loadCountryFromDir(s.bundledDir, parseChecksums(bundledChecksums), false); cTbl != nil && cTbl.HasData() {
+			ds.country = cTbl
+			for i := range ds.sources {
+				if ds.sources[i].Key == "dbip_country" {
+					ds.sources[i].Origin = "bundled"
+					ds.sources[i].Version = bundledDBIPVer
+					ds.sources[i].Date = bundledDBIPDate
+					ds.sources[i].SizeBytes = cSize
+				}
+			}
+			if s.log != nil {
+				s.log.Info("supplemented dbip-country from bundled dir for legacy downloaded version", "version", ver)
+			}
+		} else if len(cErrs) > 0 && s.log != nil {
+			s.log.Warn("failed to supplement dbip-country from bundled dir", "version", ver, "err", errors.Join(cErrs...))
+		}
+	}
 	return ds, nil
 }
 
@@ -175,7 +206,7 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 		}
 	}()
 
-	var regionSize, asnSize int64
+	var regionSize, countrySize, asnSize int64
 	for name, raw := range bundle.Files {
 		var gzBuf bytes.Buffer
 		zw, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
@@ -188,17 +219,30 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 		if err := writeFileAtomic(filepath.Join(stageDir, name+".gz"), gzBuf.Bytes(), 0o600); err != nil {
 			return s.infoNoLoad(), err
 		}
-		if strings.HasSuffix(name, ".xdb") {
+		switch {
+		case strings.HasSuffix(name, ".xdb"):
 			regionSize += int64(gzBuf.Len())
-		} else {
+		case strings.HasPrefix(name, "dbip-country"):
+			countrySize += int64(gzBuf.Len())
+		default:
 			asnSize += int64(gzBuf.Len())
 		}
 	}
 
+	countryVer := bundle.CountryVer
+	countryDate := bundle.CountryDate
+	if countryVer == "" {
+		countryVer = bundle.ASNVer
+	}
+	if countryDate == "" {
+		countryDate = bundle.ASNDate
+	}
 	meta := versionMeta{
 		Version:       ver,
 		IP2RegionVer:  bundle.IP2RegionVer,
 		IP2RegionDate: bundle.IP2RegionDate,
+		CountryVer:    countryVer,
+		CountryDate:   countryDate,
 		ASNVer:        bundle.ASNVer,
 		ASNDate:       bundle.ASNDate,
 		UpdatedAt:     s.now().Unix(),
@@ -228,9 +272,15 @@ func (s *Service) Update(ctx context.Context) (InfoResponse, error) {
 	}
 
 	ds.version = ver
-	if len(ds.sources) >= 2 {
-		ds.sources[0].SizeBytes = regionSize
-		ds.sources[1].SizeBytes = asnSize
+	for i := range ds.sources {
+		switch ds.sources[i].Key {
+		case "dbip_country":
+			ds.sources[i].SizeBytes = countrySize
+		case "ip2region":
+			ds.sources[i].SizeBytes = regionSize
+		case "dbip_asn":
+			ds.sources[i].SizeBytes = asnSize
+		}
 	}
 
 	s.swapDataset(ds)
@@ -301,6 +351,7 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 			ds.closeFiles()
 		}
 	}()
+	countryTbl := newCountryTable()
 	asnTbl := &asnTable{}
 	intern := make(map[string]uint32, 16384)
 
@@ -322,11 +373,19 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 				return nil, nil, fmt.Errorf("ip2region_v6.xdb: %w", err)
 			}
 			ds.v6 = s6
+		case "dbip-country-ipv4.csv", "dbip-country-ipv6.csv", "dbip-country-lite.csv":
+			if err := countryTbl.appendCSV(bytes.NewReader(raw)); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
 		case "dbip-asn-ipv4.csv", "dbip-asn-ipv6.csv", "dbip-asn-lite.csv":
 			if err := asnTbl.appendCSV(bytes.NewReader(raw), intern); err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
+	}
+	if len(countryTbl.rawV4) > 0 || len(countryTbl.rawV6) > 0 {
+		countryTbl.finalize()
+		ds.country = countryTbl
 	}
 	if len(asnTbl.v4) > 0 || len(asnTbl.v6) > 0 {
 		asnTbl.finalize()
@@ -342,13 +401,48 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 			return nil, nil, errors.New("ip2region_v4 spot check failed for 114.114.114.114")
 		}
 	}
+	if ds.country != nil && len(ds.country.v4First) > 0 {
+		if cc, ok := ds.country.Search(netip.MustParseAddr("8.8.8.8")); !ok || cc == "" {
+			return nil, nil, errors.New("dbip-country spot check failed for 8.8.8.8")
+		}
+	}
 	if ds.asn != nil && len(ds.asn.v4) > 0 {
 		if asn, _, ok := ds.asn.Search(netip.MustParseAddr("8.8.8.8")); !ok || asn == 0 {
 			return nil, nil, errors.New("asn spot check failed for 8.8.8.8")
 		}
 	}
 
+	countryVer := b.CountryVer
+	countryDate := b.CountryDate
+	if countryVer == "" {
+		countryVer = b.ASNVer
+	}
+	if countryDate == "" {
+		countryDate = b.ASNDate
+	}
+	countryOrigin := "downloaded"
+	if !ds.country.HasData() {
+		countryOrigin = "unavailable"
+	}
+	regionOrigin := "downloaded"
+	if ds.v4 == nil && ds.v6 == nil {
+		regionOrigin = "unavailable"
+	}
+	asnOrigin := "downloaded"
+	if ds.asn == nil {
+		asnOrigin = "unavailable"
+	}
+
 	ds.sources = []SourceInfo{
+		{
+			Key:     "dbip_country",
+			Name:    "DB-IP Country Lite",
+			Version: countryVer,
+			Date:    countryDate,
+			License: "CC BY 4.0",
+			URL:     "https://db-ip.com/",
+			Origin:  countryOrigin,
+		},
 		{
 			Key:     "ip2region",
 			Name:    "ip2region",
@@ -356,7 +450,7 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 			Date:    b.IP2RegionDate,
 			License: "Apache-2.0",
 			URL:     "https://github.com/lionsoul2014/ip2region",
-			Origin:  "downloaded",
+			Origin:  regionOrigin,
 		},
 		{
 			Key:     "dbip_asn",
@@ -365,7 +459,7 @@ func validateBundle(b *downloadedBundle, fallbackTempDir string) (*dataset, map[
 			Date:    b.ASNDate,
 			License: "CC BY 4.0",
 			URL:     "https://db-ip.com/",
-			Origin:  "downloaded",
+			Origin:  asnOrigin,
 		},
 	}
 	ok = true
@@ -382,9 +476,16 @@ func (s *Service) fetchDefaultUpstream(ctx context.Context) (*downloadedBundle, 
 		return nil, fmt.Errorf("dbip-asn commit: %w", err)
 	}
 
-	files := make(map[string][]byte, 4)
+	files := make(map[string][]byte, 6)
 	for _, name := range []string{"ip2region_v4.xdb", "ip2region_v6.xdb"} {
 		b, err := s.httpGetBounded(ctx, ip2regionRawBase+ip2rSHA+"/data/"+name, maxDatasetBytes)
+		if err != nil {
+			return nil, fmt.Errorf("download %s: %w", name, err)
+		}
+		files[name] = b
+	}
+	for _, name := range []string{"dbip-country-ipv4.csv", "dbip-country-ipv6.csv"} {
+		b, err := s.httpGetBounded(ctx, dbipRawBase+dbipSHA+"/dbip-country/"+name, maxDatasetBytes)
 		if err != nil {
 			return nil, fmt.Errorf("download %s: %w", name, err)
 		}
@@ -399,12 +500,16 @@ func (s *Service) fetchDefaultUpstream(ctx context.Context) (*downloadedBundle, 
 	}
 
 	verDate := ip2rDate.UTC().Format("2006-01-02")
+	dbipVer := dbipDate.UTC().Format("2006-01")
+	dbipDateStr := dbipDate.UTC().Format("2006-01-02")
 	return &downloadedBundle{
 		Version:       verDate + "-" + ip2rSHA[:7],
 		IP2RegionVer:  verDate,
 		IP2RegionDate: verDate,
-		ASNVer:        dbipDate.UTC().Format("2006-01"),
-		ASNDate:       dbipDate.UTC().Format("2006-01-02"),
+		CountryVer:    dbipVer,
+		CountryDate:   dbipDateStr,
+		ASNVer:        dbipVer,
+		ASNDate:       dbipDateStr,
 		Files:         files,
 	}, nil
 }

@@ -120,7 +120,7 @@ func (m *Manager) CollectOnlineIPReport() wire.OnlineIPReport {
 		}
 	}
 	if m.snellMgr != nil {
-		for _, c := range m.snellMgr.ListConnections(0) {
+		for _, c := range m.snellMgr.ListConnectionsCached(0) {
 			add(c.UserID, c.Source)
 		}
 	}

@@ -2,15 +2,25 @@ import { ArrowLeftRight } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward, Inbound } from '@/api/types'
 import { formatInboundListen, getInboundDisplayName } from '@/lib/protocols'
+import type { NodeRelayOverride } from '@/lib/relayForm'
 import { formatPortRange } from '@/lib/relays'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SegmentedControl } from '@/components/ui/tabs'
-import { cn } from '@/lib/utils'
+import {
+  ForwardListenIPField,
+  ForwardSendThroughField,
+  RelayTargetHostField,
+} from './ForwardIPSelectors'
+import {
+  ForwardPublicPortField,
+  ForwardRelayCommonFields,
+  ForwardRelayRemarkField,
+  ForwardRelayToggleGroup,
+} from './ForwardRelayCommonFields'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
-import { RelayTargetHostField } from './ForwardIPSelectors'
 
 export type RelayTargetType = 'inbound' | 'forward'
 
@@ -33,6 +43,7 @@ export function StandaloneRelayFields({
   nodeMap,
   relayNodeId,
   onRelayNodeIdChange,
+  selectedNode,
   targetType,
   onTargetTypeChange,
   availableInbounds,
@@ -44,8 +55,16 @@ export function StandaloneRelayFields({
   relayTargetHost,
   onRelayTargetHostChange,
   upstreamNode,
+  name,
+  onNameChange,
+  listen,
+  onListenChange,
+  sendThrough,
+  onSendThroughChange,
   singlePort,
   onSinglePortChange,
+  publicPort,
+  onPublicPortChange,
   activePortSpan,
   defaultStartPort,
   hasValidTarget,
@@ -54,11 +73,21 @@ export function StandaloneRelayFields({
   upstreamNetwork,
   effectiveNetwork,
   onNetworkChange,
+  enabled,
+  onEnabledChange,
+  healthCheck,
+  onHealthCheckChange,
+  connLog,
+  onConnLogChange,
+  remark,
+  onRemarkChange,
+  errors,
 }: {
   nodes: NodeItem[]
   nodeMap: Map<number, NodeItem>
   relayNodeId: number
   onRelayNodeIdChange: (id: number) => void
+  selectedNode: NodeItem | null
   targetType: RelayTargetType
   onTargetTypeChange: (t: RelayTargetType) => void
   availableInbounds: Inbound[]
@@ -70,8 +99,16 @@ export function StandaloneRelayFields({
   relayTargetHost: string
   onRelayTargetHostChange: (v: string) => void
   upstreamNode: NodeItem | null
+  name: string
+  onNameChange: (v: string) => void
+  listen: string
+  onListenChange: (v: string) => void
+  sendThrough: string
+  onSendThroughChange: (v: string) => void
   singlePort: string
   onSinglePortChange: (v: string) => void
+  publicPort: string
+  onPublicPortChange: (v: string) => void
   activePortSpan: number
   defaultStartPort: number
   hasValidTarget: boolean
@@ -80,18 +117,29 @@ export function StandaloneRelayFields({
   upstreamNetwork: RelayNetworkOption | null
   effectiveNetwork: RelayNetworkOption
   onNetworkChange: (v: RelayNetworkOption) => void
+  enabled: boolean
+  onEnabledChange: (v: boolean) => void
+  healthCheck: boolean
+  onHealthCheckChange: (v: boolean) => void
+  connLog: boolean
+  onConnLogChange: (v: boolean) => void
+  remark: string
+  onRemarkChange: (v: string) => void
+  errors?: Record<string, string>
 }) {
-  const parsedSinglePort = Number(singlePort)
-  const singleComputedEnd =
-    activePortSpan > 0 && Number.isInteger(parsedSinglePort) && parsedSinglePort >= 1
-      ? parsedSinglePort + activePortSpan - 1
-      : 0
-  const singleRangeInvalid = activePortSpan > 0 && singleComputedEnd > 65535
+  const portPlaceholder = singleSug
+    ? `建议 ${singleSug.port}`
+    : hasValidTarget
+      ? `默认 ${defaultStartPort}`
+      : '留空自动分配'
+  const portHint = singleSug?.conflictAvoided
+    ? `原端口被占用，已顺延建议至 ${singleSug.port}`
+    : '范围 1–65535；留空或填 0 由主控自动分配空闲端口'
 
   return (
     <>
       {/* 1. 转发节点 */}
-      <div className="flex flex-col gap-1.5">
+      <div className="sm:col-span-2 flex flex-col gap-1.5">
         <Label>转发节点</Label>
         <Select
           value={relayNodeId ? String(relayNodeId) : ''}
@@ -107,7 +155,7 @@ export function StandaloneRelayFields({
       </div>
 
       {/* 2. 转发目标类型 + 具体目标 */}
-      <div className="flex flex-col gap-2">
+      <div className="sm:col-span-2 flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label>转发目标</Label>
           <SegmentedControl
@@ -178,63 +226,54 @@ export function StandaloneRelayFields({
         )}
       </div>
 
-      {/* 3. 监听端口 */}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor="rp-port">
-          {activePortSpan > 0 ? '起始端口（留空自动分配）' : '监听端口（留空自动分配）'}
-        </Label>
-        <Input
-          id="rp-port"
-          type="number"
-          min={0}
-          max={activePortSpan > 0 ? 65535 - activePortSpan + 1 : 65535}
-          className="tabular-mono"
-          value={singlePort}
-          placeholder={
-            singleSug
-              ? `建议 ${singleSug.port}`
-              : hasValidTarget
-                ? `默认 ${defaultStartPort}`
-                : '留空自动分配'
-          }
-          onChange={(e) => onSinglePortChange(e.target.value)}
-        />
-        {activePortSpan > 0 ? (
-          <div className="flex flex-col gap-0.5 text-[11px]">
-            <span
-              className={cn(
-                'tabular-mono',
-                singleRangeInvalid ? 'text-destructive' : 'text-muted-foreground',
-              )}
-            >
-              {singleComputedEnd > 0
-                ? singleRangeInvalid
-                  ? `${parsedSinglePort}–${singleComputedEnd}（超出 65535）`
-                  : `占用 ${parsedSinglePort}–${singleComputedEnd}（共 ${activePortSpan} 个端口，跨度随上游锁定）`
-                : `将按上游跨度占用 ${activePortSpan} 个连续端口`}
-            </span>
-            <span className="text-muted-foreground">
-              每个用户的中转端口 = 起点 + (用户落地端口 − 落地起点)
-            </span>
-          </div>
-        ) : (
-          <p className="text-[11px] text-muted-foreground">
-            {singleSug?.conflictAvoided
-              ? `原端口被占用，已顺延建议至 ${singleSug.port}`
-              : '范围 1–65535；留空或填 0 由主控自动分配空闲端口'}
-          </p>
-        )}
-      </div>
-
-      {/* 4. 协议 */}
-      <RelayNetworkPicker
+      {/* 3. 与编辑转发对齐的公共字段组 */}
+      <ForwardRelayCommonFields
+        idPrefix="rp"
+        node={selectedNode}
+        name={name}
+        onNameChange={onNameChange}
+        nameOptional
+        listen={listen}
+        onListenChange={onListenChange}
+        sendThrough={sendThrough}
+        onSendThroughChange={onSendThroughChange}
+        port={singlePort}
+        onPortChange={onSinglePortChange}
+        allowAutoPort
+        portPlaceholder={portPlaceholder}
+        portHint={portHint}
+        portSpan={activePortSpan}
+        publicPort={publicPort}
+        onPublicPortChange={onPublicPortChange}
+        network={effectiveNetwork}
+        onNetworkChange={onNetworkChange}
+        networkRadioName="add-relay-network"
         isHysteria2={isHysteria2}
         upstreamNetwork={upstreamNetwork}
-        value={effectiveNetwork}
-        onChange={onNetworkChange}
+        enabled={enabled}
+        onEnabledChange={onEnabledChange}
+        healthCheck={healthCheck}
+        onHealthCheckChange={onHealthCheckChange}
+        connLog={connLog}
+        onConnLogChange={onConnLogChange}
+        remark={remark}
+        onRemarkChange={onRemarkChange}
+        errors={errors}
       />
     </>
   )
+}
+
+function summarizeNodeOverride(ov?: NodeRelayOverride): string {
+  if (!ov) return '默认'
+  const parts: string[] = []
+  const l = ov.listen.trim()
+  if (l && l !== '::') parts.push(`入口 ${l}`)
+  const st = ov.sendThrough.trim()
+  if (st) parts.push(`出口 ${st}`)
+  const pp = ov.publicPort.trim()
+  if (pp && pp !== '0') parts.push(`对外 :${pp}`)
+  return parts.length > 0 ? parts.join(' · ') : '默认'
 }
 
 export function FixedInboundRelayFields({
@@ -246,12 +285,22 @@ export function FixedInboundRelayFields({
   candidates,
   selectedIds,
   ports,
+  nodeOverrides,
   defaultStartPort,
   suggestionMap,
   isHysteria2,
   effectiveNetwork,
+  enabled,
+  onEnabledChange,
+  healthCheck,
+  onHealthCheckChange,
+  connLog,
+  onConnLogChange,
+  remark,
+  onRemarkChange,
   onToggleNode,
   onPortChange,
+  onNodeOverrideChange,
   onNetworkChange,
 }: {
   activeInbound: Inbound | null
@@ -262,19 +311,29 @@ export function FixedInboundRelayFields({
   candidates: NodeItem[]
   selectedIds: Set<number>
   ports: Record<number, string>
+  nodeOverrides: Record<number, NodeRelayOverride>
   defaultStartPort: number
   suggestionMap: Map<number, PortSuggestionEntry>
   isHysteria2: boolean
   effectiveNetwork: RelayNetworkOption
+  enabled: boolean
+  onEnabledChange: (v: boolean) => void
+  healthCheck: boolean
+  onHealthCheckChange: (v: boolean) => void
+  connLog: boolean
+  onConnLogChange: (v: boolean) => void
+  remark: string
+  onRemarkChange: (v: string) => void
   onToggleNode: (id: number) => void
   onPortChange: (id: number, val: string) => void
+  onNodeOverrideChange: (id: number, patch: Partial<NodeRelayOverride>) => void
   onNetworkChange: (v: RelayNetworkOption) => void
 }) {
   return (
     <>
       <div className="flex items-start gap-2.5 rounded-[8px] border border-primary/30 bg-primary-soft px-3 py-2.5 text-[12px] leading-relaxed text-primary-ink">
         <ArrowLeftRight className="mt-0.5 size-4 shrink-0" />
-        <div>
+        <div className="min-w-0">
           <div>
             目标入站：
             <strong>
@@ -285,21 +344,17 @@ export function FixedInboundRelayFields({
               ）
             </strong>
           </div>
-          <div className="mt-0.5 opacity-85">
-            {landingNodeAddress && (
-              <>
-                锁定目标{' '}
-                <span className="tabular-mono">
-                  {landingNodeAddress}:
-                  {inboundPortRange
-                    ? `${inboundPortRange.start}–${inboundPortRange.end}`
-                    : activeInbound?.port}
-                </span>{' '}
-                ·{' '}
-              </>
-            )}
-            健康检查默认开启
-          </div>
+          {landingNodeAddress && (
+            <div className="mt-0.5 opacity-85">
+              锁定目标{' '}
+              <span className="tabular-mono">
+                {landingNodeAddress}:
+                {inboundPortRange
+                  ? `${inboundPortRange.start}–${inboundPortRange.end}`
+                  : activeInbound?.port}
+              </span>
+            </div>
+          )}
           {inboundPortRange && (
             <div className="mt-1 opacity-90">
               每个用户的中转端口 = 起点 + (用户落地端口 − 落地起点)
@@ -311,8 +366,8 @@ export function FixedInboundRelayFields({
       <div className="flex flex-col gap-2">
         <Label>
           {inboundPortRange
-            ? '选择转发节点（可多选，逐个设置起始端口，结束端口按跨度自动计算）'
-            : '选择转发节点（可多选，逐个设置监听端口）'}
+            ? '选择转发节点（可多选，逐个设置起始端口及入口/出口 IP）'
+            : '选择转发节点（可多选，逐个设置监听端口及入口/出口 IP）'}
         </Label>
         {candidates.length === 0 ? (
           <div className="rounded-[8px] border border-border bg-muted px-3 py-6 text-center text-[13px] text-muted-foreground">
@@ -324,92 +379,127 @@ export function FixedInboundRelayFields({
               const checked = selectedIds.has(cn.id)
               const sug = suggestionMap.get(cn.id)
               const portVal = ports[cn.id] ?? String(defaultStartPort)
+              const ov = nodeOverrides[cn.id] ?? { listen: '::', sendThrough: '', publicPort: '' }
               const parsedStart = Number(portVal)
               const computedEnd =
                 inboundPortRange && Number.isInteger(parsedStart) && parsedStart >= 1
                   ? parsedStart + inboundPortRange.span - 1
                   : 0
               const rangeInvalid = inboundPortRange !== null && computedEnd > 65535
+              const ovSummary = summarizeNodeOverride(ov)
               return (
                 <div
                   key={cn.id}
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors ${
+                  data-relay-node-card={cn.id}
+                  className={`flex flex-col gap-2 rounded-[8px] border px-3 py-2.5 transition-colors ${
                     checked ? 'border-primary bg-primary-soft/60' : 'border-border bg-muted'
                   }`}
                 >
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => onToggleNode(cn.id)}
-                      className="mt-0.5 size-4 accent-[var(--primary)]"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-semibold text-foreground">{cn.name}</span>
-                        {cn.online ? (
-                          <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                            在线
-                          </Badge>
-                        ) : (
-                          <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
-                            离线
-                          </Badge>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => onToggleNode(cn.id)}
+                        className="mt-0.5 size-4 accent-[var(--primary)]"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[13px] font-semibold text-foreground">{cn.name}</span>
+                          {cn.online ? (
+                            <Badge variant="success" className="px-1.5 py-0 text-[10px]">
+                              在线
+                            </Badge>
+                          ) : (
+                            <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                              离线
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="tabular-mono text-[11px] text-muted-foreground">
+                          {cn.address}
+                        </div>
+                        {!cn.online && (
+                          <div className="mt-0.5 text-[11px] text-warning">
+                            节点离线，创建后待上线生效
+                          </div>
+                        )}
+                        {sug?.conflictAvoided && (
+                          <div className="mt-0.5 text-[11px] text-primary-ink">
+                            原端口{inboundPortRange ? '段' : ''}被占用，已顺延至{' '}
+                            <span className="tabular-mono">
+                              {inboundPortRange
+                                ? formatPortRange(
+                                    sug.port,
+                                    sug.portEnd ?? sug.port + inboundPortRange.span - 1,
+                                  )
+                                : sug.port}
+                            </span>
+                          </div>
                         )}
                       </div>
-                      <div className="tabular-mono text-[11px] text-muted-foreground">
-                        {cn.address}
-                      </div>
-                      {!cn.online && (
-                        <div className="mt-0.5 text-[11px] text-warning">
-                          节点离线，创建后待上线生效
-                        </div>
-                      )}
-                      {sug?.conflictAvoided && (
-                        <div className="mt-0.5 text-[11px] text-primary-ink">
-                          原端口{inboundPortRange ? '段' : ''}被占用，已顺延至{' '}
-                          <span className="tabular-mono">
-                            {inboundPortRange
-                              ? formatPortRange(
-                                  sug.port,
-                                  sug.portEnd ?? sug.port + inboundPortRange.span - 1,
-                                )
-                              : sug.port}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </label>
+                    </label>
 
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[12px] text-muted-foreground">
-                        {inboundPortRange ? '起始端口' : '端口'}
-                      </span>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={inboundPortRange ? 65535 - inboundPortRange.span + 1 : 65535}
-                        disabled={!checked}
-                        className="tabular-mono w-[92px] text-center"
-                        value={portVal}
-                        onChange={(e) => onPortChange(cn.id, e.target.value)}
-                      />
-                    </div>
-                    {inboundPortRange && (
-                      <div
-                        className={`tabular-mono text-[11px] ${
-                          rangeInvalid ? 'text-destructive' : 'text-muted-foreground'
-                        }`}
-                      >
-                        {computedEnd > 0
-                          ? rangeInvalid
-                            ? `${parsedStart}–${computedEnd}（超出 65535）`
-                            : `${parsedStart}–${computedEnd}（共 ${inboundPortRange.span} 个）`
-                          : `共 ${inboundPortRange.span} 个端口`}
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12px] text-muted-foreground">
+                          {inboundPortRange ? '起始端口' : '端口'}
+                        </span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={inboundPortRange ? 65535 - inboundPortRange.span + 1 : 65535}
+                          disabled={!checked}
+                          className="tabular-mono w-[92px] text-center"
+                          value={portVal}
+                          onChange={(e) => onPortChange(cn.id, e.target.value)}
+                        />
                       </div>
-                    )}
+                      {inboundPortRange && (
+                        <div
+                          className={`tabular-mono text-[11px] ${
+                            rangeInvalid ? 'text-destructive' : 'text-muted-foreground'
+                          }`}
+                        >
+                          {computedEnd > 0
+                            ? rangeInvalid
+                              ? `${parsedStart}–${computedEnd}（超出 65535）`
+                              : `${parsedStart}–${computedEnd}（共 ${inboundPortRange.span} 个）`
+                            : `共 ${inboundPortRange.span} 个端口`}
+                        </div>
+                      )}
+                    </div>
                   </div>
+
+                  {checked && (
+                    <details className="rounded-[6px] border border-border/80 bg-card/80 px-2.5 py-2">
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[12px] font-medium text-foreground-secondary">
+                        <span>入口 IP / 出口 IP / 对外端口</span>
+                        <span className="tabular-mono truncate text-[11.5px] font-normal text-muted-foreground">
+                          {ovSummary} ▾
+                        </span>
+                      </summary>
+                      <div className="mt-2.5 grid grid-cols-1 gap-3 border-t border-border pt-2.5">
+                        <ForwardListenIPField
+                          id={`rp-node-${cn.id}-listen`}
+                          value={ov.listen}
+                          onChange={(v) => onNodeOverrideChange(cn.id, { listen: v })}
+                          node={cn}
+                        />
+                        <ForwardSendThroughField
+                          id={`rp-node-${cn.id}-send-through`}
+                          value={ov.sendThrough}
+                          onChange={(v) => onNodeOverrideChange(cn.id, { sendThrough: v })}
+                          node={cn}
+                        />
+                        <ForwardPublicPortField
+                          id={`rp-node-${cn.id}-public-port`}
+                          value={ov.publicPort}
+                          onChange={(v) => onNodeOverrideChange(cn.id, { publicPort: v })}
+                        />
+                      </div>
+                    </details>
+                  )}
                 </div>
               )
             })}
@@ -421,6 +511,21 @@ export function FixedInboundRelayFields({
         isHysteria2={isHysteria2}
         value={effectiveNetwork}
         onChange={onNetworkChange}
+      />
+
+      <ForwardRelayToggleGroup
+        enabled={enabled}
+        onEnabledChange={onEnabledChange}
+        healthCheck={healthCheck}
+        onHealthCheckChange={onHealthCheckChange}
+        connLog={connLog}
+        onConnLogChange={onConnLogChange}
+      />
+
+      <ForwardRelayRemarkField
+        id="rp-batch-remark"
+        value={remark}
+        onChange={onRemarkChange}
       />
     </>
   )

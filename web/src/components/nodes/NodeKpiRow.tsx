@@ -1,5 +1,6 @@
 import type { Heartbeat, NodeItem } from '@/api/nodes'
 import { calcPct, fmtBytes, fmtPct, fmtRate } from '@/lib/format'
+import { getNodeConnectionState } from '@/lib/nodeStatus'
 import { Badge } from '@/components/ui/badge'
 import { KpiCard } from '@/components/ui/card'
 
@@ -12,6 +13,7 @@ export function NodeKpiRow({
   hb: Heartbeat | null | undefined
   onOpenQuota: () => void
 }) {
+  const connState = getNodeConnectionState(node)
   const memPct = hb ? calcPct(hb.mem_used, hb.mem_total) : null
   const quotaUsed = node.quota?.used_bytes ?? 0
   const quotaLimit = node.quota?.quota_bytes ?? node.quota_bytes ?? 0
@@ -20,12 +22,20 @@ export function NodeKpiRow({
     <div className="grid grid-cols-2 gap-2.5 md:gap-4 lg:grid-cols-4">
       <KpiCard
         label="实时速率"
-        value={node.online && hb ? `↓ ${fmtRate(hb.net_tx_bps)}` : '离线'}
+        value={
+          node.online && hb
+            ? `↓ ${fmtRate(hb.net_tx_bps)}`
+            : connState === 'pending'
+              ? '等待接入'
+              : '离线'
+        }
         meta={
           node.online && hb ? (
             <span className="tabular-mono">
               ↑ {fmtRate(hb.net_rx_bps)} · {hb.proxy_conns} 连接
             </span>
+          ) : connState === 'pending' ? (
+            <span>尚未安装 Agent</span>
           ) : (
             <span>心跳中断</span>
           )

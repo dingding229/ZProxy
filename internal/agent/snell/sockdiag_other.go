@@ -16,6 +16,10 @@ func enumerateSnellSockets(ports map[int]struct{}, log *slog.Logger) []rawSocket
 	return nil
 }
 
+func enumerateSnellSocketsWithErr(ports map[int]struct{}, log *slog.Logger) ([]rawSocket, error) {
+	return nil, nil
+}
+
 func destroyTCPSocket(key snellConnKey) error {
 	return errSockDestroyUnsupported
 }

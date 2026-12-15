@@ -2,18 +2,22 @@ import { useQuery } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import {
   statsOverviewResponseSchema,
+  statsSubNodesResponseSchema,
   statsTrafficGroupedResponseSchema,
   statsTrafficResponseSchema,
   type StatsOverviewResponse,
+  type StatsSubNodesResponse,
   type StatsTrafficGroupedParams,
   type StatsTrafficGroupedResponse,
   type StatsTrafficParams,
   type StatsTrafficResponse,
+  type SubNodeStatsRange,
 } from '@/api/types'
 
 export const statsKeys = {
   all: ['stats'] as const,
   overview: () => ['stats', 'overview'] as const,
+  subNodes: (range: SubNodeStatsRange) => ['stats', 'sub-nodes', range] as const,
   traffic: (params: StatsTrafficParams) => ['stats', 'traffic', params] as const,
   trafficGrouped: (params: StatsTrafficGroupedParams) => ['stats', 'traffic', 'grouped', params] as const,
 }
@@ -34,6 +38,15 @@ function buildTrafficQuery(params: StatsTrafficParams & { group_by?: string }): 
 
 export function getStatsOverview(signal?: AbortSignal): Promise<StatsOverviewResponse> {
   return requestJSON('api/stats/overview', statsOverviewResponseSchema, { signal })
+}
+
+export function getStatsSubNodes(
+  range: SubNodeStatsRange = 'today',
+  signal?: AbortSignal,
+): Promise<StatsSubNodesResponse> {
+  return requestJSON(`api/stats/sub-nodes?range=${encodeURIComponent(range)}`, statsSubNodesResponseSchema, {
+    signal,
+  })
 }
 
 export function getStatsTraffic(
@@ -63,6 +76,18 @@ export function useStatsOverview(options?: { refetchInterval?: number | false; e
     queryKey: statsKeys.overview(),
     queryFn: ({ signal }) => getStatsOverview(signal),
     refetchInterval: options?.refetchInterval ?? 15_000,
+    enabled: options?.enabled ?? true,
+  })
+}
+
+export function useStatsSubNodes(
+  range: SubNodeStatsRange = 'today',
+  options?: { refetchInterval?: number | false; enabled?: boolean },
+) {
+  return useQuery({
+    queryKey: statsKeys.subNodes(range),
+    queryFn: ({ signal }) => getStatsSubNodes(range, signal),
+    refetchInterval: options?.refetchInterval ?? 30_000,
     enabled: options?.enabled ?? true,
   })
 }

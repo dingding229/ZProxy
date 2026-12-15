@@ -144,6 +144,8 @@ func (s *Server) handlePortalSubscription(w http.ResponseWriter, r *http.Request
 		"url":         baseSubURL,
 		"sub_entries": user.SubEntries,
 		"targets":     targetDTOs,
+		"socks_user":  user.SocksUser,
+		"socks_pass":  user.SocksPass,
 	}
 	if r.URL.Query().Get("preview") == "1" {
 		rawTarget := r.URL.Query().Get("target")

@@ -284,6 +284,8 @@ export function ForwardFormDialog({
     }
     if (!name.trim()) {
       nextErrs.name = '请输入规则名称'
+    } else if (Array.from(name.trim()).length > 100) {
+      nextErrs.name = '名称不能超过 100 个字符'
     }
     const portNum = Number(port)
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {

@@ -255,6 +255,13 @@ def main():
                 it = r["item"]
                 slot, note, tail = parse_log_meta(it["log_path"], it["slot_aware"])
                 status = "PASS" if rc == 0 else "FAIL"
+                # macOS 自带 bash 3.2 在 set -u 触发未定义变量且设有 EXIT trap 时会以 0 退出，
+                # 脚本实际中途崩溃，不能记为通过。
+                if status == "PASS" and any(
+                    re.search(r"e2e-[\w-]+\.sh: line \d+: .*unbound variable", ln) for ln in tail
+                ):
+                    status = "FAIL"
+                    note = (note + "; " if note else "") + "unbound variable"
                 extra = f"  [{note}]" if note else ""
                 print(f"[{status}] {it['name']:<10} slot={slot} ({fmt_dur(elapsed)}){extra}", flush=True)
                 results[it["name"]] = {

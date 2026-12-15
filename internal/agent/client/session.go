@@ -911,7 +911,7 @@ func (c *Client) startHeartbeatWorker(
 				hb.LocalAddrsReported = true
 			}
 			if c.mgr != nil {
-				hb.ProxyConns = c.mgr.Tracker().Count()
+				hb.ProxyConns = c.mgr.Tracker().Count() + len(c.mgr.ListSnellConnsCached(0))
 				hb.AccessLogBytes, hb.AccessLogDays = c.mgr.AccessLogStats()
 				if fm := c.mgr.Forwards(); fm != nil {
 					hb.ForwardHealth = fm.HealthSnapshot()

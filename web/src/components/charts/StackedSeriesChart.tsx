@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { clampTooltipLeft, formatChartValue, niceTicks } from './nice-ticks'
+import { ChartTooltip } from './ChartTooltip'
+import {
+  computeYAxisPadLeft,
+  formatChartValue,
+  niceTicks,
+  selectXAxisTicks,
+} from './nice-ticks'
 
 export interface StackedSeriesItem {
   key: string
@@ -48,23 +54,26 @@ export function StackedSeriesChart({
     )
   }
 
-  const padL = 58
-  const padR = 14
+  const totals = labels.map((_, i) => series.reduce((acc, s) => acc + (s.values[i] ?? 0), 0))
+  const rawMax = Math.max(...totals, 0.1)
+  const { max: maxV, ticks } = niceTicks(rawMax, 4)
+
+  const padL = computeYAxisPadLeft(ticks, unit, 58)
+  const padR = 16
   const padT = 26
   const padB = 30
   const cw = Math.max(100, width - padL - padR)
   const ch = height - padT - padB
 
-  const totals = labels.map((_, i) => series.reduce((acc, s) => acc + (s.values[i] ?? 0), 0))
-  const rawMax = Math.max(...totals, 0.1)
-  const { max: maxV, ticks } = niceTicks(rawMax, 4)
-
   const slot = cw / labels.length
   const y = (v: number) => padT + ch - (v / maxV) * ch
   const maxBarW = labels.length <= 5 ? 52 : labels.length <= 10 ? 36 : 22
   const bw = Math.max(5, Math.min(maxBarW, slot * 0.56))
-  const maxXTicks = Math.max(3, Math.floor(cw / 74))
-  const step = Math.max(1, Math.ceil(labels.length / maxXTicks))
+  const xTicks = selectXAxisTicks(
+    labels,
+    labels.map((_, i) => padL + i * slot + slot / 2),
+    56,
+  )
 
   const hoverX = hoverIdx != null ? padL + (hoverIdx + 0.5) * slot : 0
   const hoverItems =
@@ -158,43 +167,56 @@ export function StackedSeriesChart({
           )
         })}
 
-        {labels.map((lbl, i) =>
-          labels.length <= 7 || i % step === 0 || i === labels.length - 1 ? (
+        {xTicks.map((t) => {
+          const anchor =
+            labels.length <= 1
+              ? 'middle'
+              : t.index === 0
+                ? 'start'
+                : t.index === labels.length - 1
+                  ? 'end'
+                  : 'middle'
+          const tx =
+            labels.length <= 1
+              ? t.x
+              : t.index === 0
+                ? Math.max(padL, t.x - slot / 2)
+                : t.index === labels.length - 1
+                  ? Math.min(width - padR, t.x + slot / 2)
+                  : t.x
+          return (
             <text
-              key={`xl-${lbl}-${i}`}
-              x={padL + i * slot + slot / 2}
+              key={`xl-${t.label}-${t.index}`}
+              x={tx}
               y={height - 8}
-              textAnchor="middle"
+              textAnchor={anchor}
               fill="var(--muted-subtle)"
               fontSize="11"
               fontFamily="var(--font-mono)"
             >
-              {lbl}
+              {t.label}
             </text>
-          ) : null,
-        )}
+          )
+        })}
       </svg>
 
       {hoverIdx != null && (
-        <div
-          className="pointer-events-none absolute top-4 z-20 min-w-[168px] whitespace-nowrap rounded-[8px] bg-foreground px-3 py-2 text-[12px] text-card shadow-[var(--shadow-popover)]"
-          style={{ left: clampTooltipLeft(hoverX, width, 188) }}
-        >
-          <div className="tabular-mono mb-1 font-semibold opacity-85">{labels[hoverIdx]}</div>
+        <ChartTooltip anchorX={hoverX} containerWidth={width} className="min-w-[168px]">
+          <div className="tabular-mono mb-1 font-semibold opacity-85 break-words">{labels[hoverIdx]}</div>
           {hoverItems.length === 0 ? (
             <div className="opacity-75">无流量</div>
           ) : (
             <>
               {hoverItems.slice(0, 8).map((item) => (
                 <div key={item.key} className="flex items-center justify-between gap-4">
-                  <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
                     <span
-                      className="inline-block size-2 rounded-[2px]"
+                      className="inline-block size-2 shrink-0 rounded-[2px]"
                       style={{ backgroundColor: item.color }}
                     />
-                    <span className="max-w-[120px] truncate">{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="tabular-mono">{formatChartValue(item.value, unit)}</span>
+                  <span className="tabular-mono shrink-0">{formatChartValue(item.value, unit)}</span>
                 </div>
               ))}
               {hoverItems.length > 8 && (
@@ -202,11 +224,11 @@ export function StackedSeriesChart({
               )}
               <div className="mt-1 flex items-center justify-between gap-4 border-t border-white/20 pt-1">
                 <span>合计</span>
-                <span className="tabular-mono">{formatChartValue(hoverTotal, unit)}</span>
+                <span className="tabular-mono shrink-0">{formatChartValue(hoverTotal, unit)}</span>
               </div>
             </>
           )}
-        </div>
+        </ChartTooltip>
       )}
     </div>
   )

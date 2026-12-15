@@ -122,7 +122,7 @@ log:
   level: info
 EOF"
 remote "docker run -d --name $RELAY_AGENT --network $DEV_NET \
-  -v $REMOTE_DIR/$DEV_BIN/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro \
+  -v $REMOTE_DIR/$ZPROXY_BIN_DIR/zproxy-agent-linux-amd64:/usr/local/bin/zproxy-agent:ro \
   -v $REMOTE_DIR/$DEVDATA/subn1/relay/config.yaml:/etc/zproxy/agent.yaml:ro \
   -v $REMOTE_DIR/$DEVDATA/subn1/relay-data:/var/lib/zproxy-agent \
   debian:bookworm-slim /usr/local/bin/zproxy-agent -config /etc/zproxy/agent.yaml >/dev/null"
@@ -217,7 +217,8 @@ txt = sys.stdin.read()
 assert '28101' in txt and '$RELAY_AGENT' in txt, f'expected relay-a in sub, got:\n{txt}'
 assert '28102' not in txt, f'relay-b must NOT appear in sub:\n{txt}'
 assert '18101' not in txt, f'hidden direct node must NOT appear in sub:\n{txt}'
-# 校验 proxies 段中只有 1 个节点
+# 校验 proxies 段中只有 1 个节点（不含 proxy-groups 策略组）
+txt = txt.split('\nproxy-groups:', 1)[0]
 proxy_lines = [l for l in txt.splitlines() if l.strip().startswith('- {name:') or l.strip().startswith('- name:')]
 assert len(proxy_lines) == 1, f'expected exactly 1 proxy in clash yaml, got {len(proxy_lines)}: {proxy_lines}'
 " || fail "subscription content check failed"
@@ -270,7 +271,7 @@ assert p_b >= 0 and p_a >= 0 and p_b < p_a, f'expected relay-b (28102) before re
 " || fail "reordered subscription order check failed"
 
 echo "[7/7] Unbinding plan: verify subscription becomes empty and connection fails..."
-remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE $BASE_URL/api/user-plans/$UP_ID >/dev/null"
+remote "curl -fsS -b $DEVDATA/cookies.txt -X DELETE -H 'Content-Type: application/json' $BASE_URL/api/user-plans/$UP_ID >/dev/null"
 wait_applied "$LANDING_ID" || fail "landing config not applied after unbind"
 
 SUB_AFTER="$(remote "curl -fsS '$BASE_URL/sub/$SUB_TOKEN?target=clash'")"

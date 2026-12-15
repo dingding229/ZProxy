@@ -13,12 +13,13 @@ CURL_IMAGE="curlimages/curl:8.11.1"
 
 SNC1_DIR="$DEVDATA/snc1"
 MH_CONT="zproxy-snc1-mihomo${SLOT_SUFFIX}"
+MH2_CONT="zproxy-snc1-mihomo2${SLOT_SUFFIX}"
 DL5_CONT="zproxy-snc1-dl5${SLOT_SUFFIX}"
 DL6_CONT="zproxy-snc1-dl6${SLOT_SUFFIX}"
 TEST_CONT="zproxy-snc1-test${SLOT_SUFFIX}"
 
 cleanup_snc1() {
-  remote "docker rm -f $DL5_CONT $DL6_CONT $TEST_CONT $MH_CONT >/dev/null 2>&1 || true"
+  remote "docker rm -f $DL5_CONT $DL6_CONT $TEST_CONT $MH_CONT $MH2_CONT >/dev/null 2>&1 || true"
 }
 trap cleanup_snc1 EXIT
 
@@ -77,9 +78,9 @@ sys.exit(1)
 }
 
 check_http_via_socks() {
-  local proxy_port="$1"
+  local proxy_port="$1" host="${2:-$MH_CONT}"
   remote "docker run --rm --name $TEST_CONT --network $DEV_NET $CURL_IMAGE \
-    -fsS --max-time 15 --socks5-hostname ${MH_CONT}:${proxy_port} https://1.1.1.1/cdn-cgi/trace | grep -q '^ip='"
+    -fsS --max-time 15 --socks5-hostname ${host}:${proxy_port} https://1.1.1.1/cdn-cgi/trace | grep -q '^ip='"
 }
 
 start_slow_download() {
@@ -108,7 +109,7 @@ cleanup_snc1
 "$(dirname "$0")/down.sh"
 remote "rm -rf $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $DEVDATA/cookies.txt $SNC1_DIR && mkdir -p $DEVDATA/master $DEVDATA/agent $DEVDATA/agent-data $SNC1_DIR"
 "$(dirname "$0")/build.sh" e2e-snc1 >/dev/null
-"$(dirname "$0")/up.sh" "$DEV_MASTER"
+ZPROXY_TRAFFIC_INTERVAL_SEC=5 ZPROXY_ONLINE_USER_TIMEOUT_SEC=15 "$(dirname "$0")/up.sh" "$DEV_MASTER"
 
 for i in $(seq 1 30); do
   if remote "curl -fsS $BASE_URL/healthz >/dev/null 2>&1"; then break; fi
@@ -133,7 +134,7 @@ log:
   level: info
 EOF"
 
-"$(dirname "$0")/up.sh" "$DEV_AGENT"
+ZPROXY_TRAFFIC_INTERVAL_SEC=5 ZPROXY_ONLINE_USER_TIMEOUT_SEC=15 ZPROXY_ONLINE_IP_REPORT_SEC=2 "$(dirname "$0")/up.sh" "$DEV_AGENT"
 wait_online "$NODE_ID" || fail "agent did not come online"
 
 echo "[2/6] Creating user + Snell v5 (33000-33005) & Snell v6 (33100-33105) inbounds..."
@@ -198,7 +199,44 @@ start_slow_download "$DL5_CONT" 10805
 start_slow_download "$DL6_CONT" 10806
 sleep 3
 
-echo "[4/6] Querying GET /api/nodes/$NODE_ID/conns and verifying Snell v5 & v6 live connections..."
+echo "[4/9] Verifying Snell connections appear in /api/users, /api/nodes, and /api/stats/overview BEFORE querying /conns..."
+ONLINE_OK=0
+USERS_JSON=""
+NODE_NOW_JSON=""
+for _i in $(seq 1 25); do
+  USERS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users'")"
+  NODE_NOW_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID'")"
+  if printf '%s\n%s' "$USERS_JSON" "$NODE_NOW_JSON" | python3 -c "
+import json, sys
+lines = sys.stdin.read().splitlines()
+users = json.loads(lines[0]).get('users', [])
+node = json.loads(lines[1])
+u = next((x for x in users if x['id'] == $USER_ID), None)
+assert u is not None, 'user missing'
+assert u.get('online') is True, f'user not online: {u}'
+assert u.get('online_conns', 0) >= 2, f'online_conns < 2: {u}'
+assert (node.get('status') or {}).get('proxy_conns', 0) >= 2, f'node proxy_conns < 2: {node}'
+" 2>/dev/null; then
+    ONLINE_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$ONLINE_OK" = "1" ] || fail "Snell user/node online status not reflected: users=$USERS_JSON node=$NODE_NOW_JSON"
+
+OVERVIEW_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/stats/overview'")"
+printf '%s' "$OVERVIEW_JSON" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d.get("online_users", 0) >= 1, f"expected online_users >= 1, got {d}"
+' || fail "overview online_users check failed: $OVERVIEW_JSON"
+echo "  online_users>=1, user online=true (online_conns>=2, ip=$MH_IP), node proxy_conns>=2 verified OK"
+
+# Wait 2s before the first /conns query so we can assert firstSeen was populated earlier by periodic sampling
+sleep 2
+T_BEFORE_CONNS_LIST="$(remote "date +%s")"
+
+echo "[5/9] Querying GET /api/nodes/$NODE_ID/conns and verifying Snell v5 & v6 live connections + early firstSeen..."
 CONNS_JSON="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID/conns?user_id=$USER_ID'")"
 V6_CONN_ID="$(printf '%s' "$CONNS_JSON" | python3 -c "
 import json, sys
@@ -213,10 +251,11 @@ for c in v5 + v6:
     assert c['source'].startswith('$MH_IP:'), f'unexpected source {c[\"source\"]} (want $MH_IP:*)'
     assert c.get('destination', '') == '', c
     assert c.get('start', 0) > 0, c
+    assert c['start'] <= $T_BEFORE_CONNS_LIST - 2, f'firstSeen not populated by periodic sampling: start={c[\"start\"]} before_list=$T_BEFORE_CONNS_LIST'
     assert c.get('down', 0) > 0, f'expected non-zero tcp_info down bytes: {c}'
 print(v6[0]['id'])
 ")" || fail "snell live connections assertion failed: $CONNS_JSON"
-echo "  found live Snell v5 & v6 connections (v6 id=$V6_CONN_ID, source=$MH_IP:*, tcp_info bytes verified)"
+echo "  found live Snell v5 & v6 connections (v6 id=$V6_CONN_ID, source=$MH_IP:*, early firstSeen & tcp_info bytes verified)"
 
 echo "[5/6] Killing single Snell v6 connection ($V6_CONN_ID) and verifying disconnect + recovery..."
 remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
@@ -254,12 +293,83 @@ conns = json.load(sys.stdin).get("conns", [])
 assert len(conns) == 0, f"expected 0 conns after user kill, got: {conns}"
 ' || fail "user conns still present after user kill: $CONNS_AFTER_USER"
 
+echo "[7/9] Waiting for user online=false and node proxy_conns=0 after Snell disconnect..."
+OFFLINE_OK=0
+for _i in $(seq 1 35); do
+  USERS_OFF="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users'")"
+  NODE_OFF="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID'")"
+  if printf '%s\n%s' "$USERS_OFF" "$NODE_OFF" | python3 -c "
+import json, sys
+lines = sys.stdin.read().splitlines()
+users = json.loads(lines[0]).get('users', [])
+node = json.loads(lines[1])
+u = next((x for x in users if x['id'] == $USER_ID), None)
+assert u is not None and u.get('online') is False and u.get('online_conns', 0) == 0
+assert (node.get('status') or {}).get('proxy_conns', 0) == 0
+" 2>/dev/null; then
+    OFFLINE_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$OFFLINE_OK" = "1" ] || fail "user/node did not return offline after disconnect: users=$USERS_OFF node=$NODE_OFF"
+echo "  user returned offline=true->false and node proxy_conns=0 OK"
+
 # 重启后 snell-server 立即恢复监听
 check_http_via_socks 10805 || fail "Snell v5 new connection failed after user kill"
 check_http_via_socks 10806 || fail "Snell v6 new connection failed after user kill"
 echo "  user kill disconnected all Snell streams and restarted listeners cleanly OK!"
 
-echo "[7/7] Unbinding user plan: verifying user_ports reclaimed and Snell v5/v6 ports reject connections..."
+echo "[8/9] Verifying Snell online IP limit (max_online_ips=0 unlimited vs max_online_ips=1 reject)..."
+remote "docker run -d --name $MH2_CONT --network $DEV_NET \
+  -v \"\$(pwd)/$SNC1_DIR/mihomo.yaml:/root/.config/mihomo/config.yaml:ro\" \
+  $MIHOMO_IMAGE -d /root/.config/mihomo >/dev/null"
+sleep 2
+MH2_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $MH2_CONT")"
+[ -n "$MH2_IP" ] || fail "failed to get second mihomo IP"
+
+# max_online_ips=0 (default unlimited): both distinct client IPs succeed
+check_http_via_socks 10806 "$MH_CONT" || fail "Snell v6 client1 failed with max_online_ips=0"
+check_http_via_socks 10806 "$MH2_CONT" || fail "Snell v6 client2 failed with max_online_ips=0"
+
+# Set max_online_ips=1, action=reject; hold an active stream from MH_CONT so MH_IP occupies the 1 slot
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"max_online_ips\":1,\"online_ip_action\":\"reject\"}' $BASE_URL/api/users/$USER_ID >/dev/null"
+start_slow_download "$DL6_CONT" 10806
+LIMIT_OK=0
+IP_LIST=""
+for _i in $(seq 1 20); do
+  IP_LIST="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/online-ips'" || true)"
+  if printf '%s' "$IP_LIST" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d.get('effective_max_online_ips') == 1
+assert d.get('effective_online_ip_action') == 'reject'
+ips = [x['ip'] for x in d.get('ips', [])]
+assert '$MH_IP' in ips
+" 2>/dev/null; then
+    LIMIT_OK=1
+    break
+  fi
+  sleep 1
+done
+[ "$LIMIT_OK" = "1" ] || fail "Snell online-ips did not report client1: $IP_LIST"
+sleep 2
+
+# Second distinct IP (MH2_CONT) must be rejected; first IP (MH_CONT) still allowed
+if remote "docker run --rm --name $TEST_CONT --network $DEV_NET $CURL_IMAGE \
+  -fsS --max-time 6 --socks5-hostname ${MH2_CONT}:10806 https://1.1.1.1/cdn-cgi/trace >/dev/null 2>&1"; then
+  fail "expected Snell client2 ($MH2_IP) to be rejected when max_online_ips=1 and action=reject"
+fi
+check_http_via_socks 10806 "$MH_CONT" || fail "expected Snell client1 ($MH_IP) to remain allowed"
+
+# Restore max_online_ips=0 and stop extra containers
+remote "curl -fsS -b $DEVDATA/cookies.txt -X PUT -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+  -d '{\"max_online_ips\":0,\"online_ip_action\":\"alert\"}' $BASE_URL/api/users/$USER_ID >/dev/null"
+remote "docker rm -f $DL6_CONT $MH2_CONT >/dev/null 2>&1 || true"
+echo "  Snell online IP limit (unlimited + reject second IP) verified OK!"
+
+echo "[9/9] Unbinding user plan: verifying user_ports reclaimed and Snell v5/v6 ports reject connections..."
 UP_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/users/$USER_ID/plans'" | python3 -c 'import json,sys; ups=json.load(sys.stdin).get("user_plans",[]); print(ups[0]["id"] if ups else 0)')"
 [ "$UP_ID" -gt 0 ] || fail "failed to locate user_plan id for user $USER_ID"
 REV_BEFORE_UNBIND="$(remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/nodes/$NODE_ID'" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("revision",0))')"

@@ -157,7 +157,7 @@ export function PlansPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {plans.map((p) => (
-            <Card key={p.id} className="flex flex-col justify-between">
+            <Card key={p.id} className="flex flex-col">
               <CardHeader className="pb-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -177,7 +177,7 @@ export function PlansPage() {
                 </Badge>
               </CardHeader>
 
-              <CardContent className="flex flex-col gap-3.5 pt-1">
+              <CardContent className="flex flex-1 flex-col gap-3.5">
                 <div className="grid grid-cols-2 gap-2 rounded-[8px] border border-border bg-muted/40 p-2.5 text-[12px] sm:grid-cols-4">
                   <div>
                     <div className="text-[11px] text-muted-foreground">单入站限速</div>
@@ -247,7 +247,7 @@ export function PlansPage() {
                   </p>
                 )}
 
-                <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-3">
+                <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-3">
                   <Button
                     variant="outline"
                     size="xs"

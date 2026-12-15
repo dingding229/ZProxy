@@ -22,6 +22,10 @@ func ParseContent(raw []byte) ParsedBundle {
 // ParseContentDetailed 自动识别输入格式并区分解析状态（C07）：
 // ParseOK / ParseEmptySource / ParseUnrecognized / ParseMalformed。
 func ParseContentDetailed(raw []byte) ParseResult {
+	return parseContentDetailedDepth(raw, 0)
+}
+
+func parseContentDetailedDepth(raw []byte, depth int) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	text := strings.TrimSpace(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"))
 	if text == "" {
@@ -51,33 +55,20 @@ func ParseContentDetailed(raw []byte) ParseResult {
 		return parseClashYAMLDetailed([]byte(text))
 	}
 
-	// 3. Surge / Loon [Proxy] 段或等号定义行
-	if looksLikeSurgeProxy(text) {
-		return parseSurgeProxyDetailed(text)
+	// 3. Surge / Loon 完整配置（含 [Proxy] 段时只取该段）
+	if hasSurgeProxySection(text) {
+		return parseMixedLinesDetailed(text, true)
 	}
 
-	// 4. Base64 URI 列表（不含 :// 且能解码出含 :// 的文本）
-	if !strings.Contains(text, "://") {
-		if decoded, ok := decodeBase64Flexible(text); ok && strings.Contains(decoded, "://") {
-			return parseURIListDetailed(decoded)
+	// 4. Base64 订阅内容（解码后支持 URI、Surge/Loon 行、Clash YAML、sing-box JSON）
+	if depth == 0 && !strings.Contains(text, "://") && !looksLikePlainProxyText(text) {
+		if decoded, ok := decodeBase64Flexible(text); ok && looksLikeSubPayload(decoded) {
+			return parseContentDetailedDepth([]byte(decoded), depth+1)
 		}
-		// 仅含注释/空行视为空来源
-		hasNonComment := false
-		for _, line := range strings.Split(text, "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "//") {
-				hasNonComment = true
-				break
-			}
-		}
-		if !hasNonComment {
-			return ParseResult{Status: ParseEmptySource, Bundle: empty}
-		}
-		return ParseResult{Status: ParseUnrecognized, Bundle: empty, Error: "无法识别的订阅格式"}
 	}
 
-	// 5. 纯文本 URI 列表
-	return parseURIListDetailed(text)
+	// 5. 纯文本逐行混合解析（URI 行 + Surge/Loon 行 + 注释/空行任意混合）
+	return parseMixedLinesDetailed(text, false)
 }
 
 func capBundleBudgets(b *ParsedBundle) {
@@ -928,7 +919,7 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 		}
 		typ := strings.ToLower(strVal(p["type"]))
 		name := strVal(p["name"])
-		server := strVal(p["server"])
+		server := normalizeServerHost(strVal(p["server"]))
 		port := intVal(p["port"])
 		if typ == "" || server == "" || port <= 0 || port > 65535 {
 			failedKnown++
@@ -1165,7 +1156,11 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 					obfsMode = m
 				}
 			}
-			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, obfsMode, udp))
+			snellUDP := true
+			if rawUDP, hasUDP := p["udp"]; hasUDP {
+				snellUDP = boolVal(rawUDP)
+			}
+			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, obfsMode, snellUDP))
 		case "socks5":
 			out.Nodes = append(out.Nodes, subscription.Node{
 				Name:     name,
@@ -1301,9 +1296,10 @@ func buildSnellNode(name, server string, port int, psk string, ver int, obfs str
 		Entry:        subscription.EntryDirect,
 		Protocol:     wire.ProtoSnell,
 		Combo:        combo,
-		Server:       server,
+		Server:       normalizeServerHost(server),
 		Port:         port,
 		UDP:          udp,
+		SnellUDPOff:  !udp,
 		SnellPSK:     psk,
 		SnellVersion: ver,
 		SnellObfs:    obfs,
@@ -1357,7 +1353,7 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 			continue
 		}
 		name := strVal(ob["tag"])
-		server := strVal(ob["server"])
+		server := normalizeServerHost(strVal(ob["server"]))
 		port := intVal(ob["server_port"])
 		if server == "" || port <= 0 || port > 65535 {
 			failedKnown++
@@ -1543,7 +1539,13 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 			if ver < 4 || ver > 6 {
 				ver = 4
 			}
-			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, "off", true))
+			snellUDP := true
+			if rawUDP, hasUDP := ob["udp"]; hasUDP {
+				snellUDP = boolVal(rawUDP)
+			} else if strings.EqualFold(strVal(ob["network"]), "tcp") {
+				snellUDP = false
+			}
+			out.Nodes = append(out.Nodes, buildSnellNode(name, server, port, psk, ver, "off", snellUDP))
 		case "socks":
 			out.Nodes = append(out.Nodes, subscription.Node{
 				Name:     name,
@@ -1646,6 +1648,11 @@ var knownSurgeLoonKeys = map[string]bool{
 	"shadow-tls-password": true,
 	"shadow-tls-sni":      true,
 	"shadow-tls-version":  true,
+	"flow":                true,
+	"public-key":          true,
+	"short-id":            true,
+	"spider-x":            true,
+	"service-name":        true,
 }
 
 func looksLikeSurgeProxy(text string) bool {

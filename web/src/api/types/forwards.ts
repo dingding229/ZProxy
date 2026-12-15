@@ -121,6 +121,7 @@ export const forwardSchema = z.object({
     .array(targetHealthSchema)
     .nullish()
     .transform((v) => v ?? []),
+  no_assigned_users: z.boolean().optional().default(false),
   today_up: z.number().int().default(0),
   today_down: z.number().int().default(0),
   month_up: z.number().int().default(0),
@@ -222,6 +223,10 @@ export const createInboundRelaysRequestSchema = z.object({
         relay_target_host: z.string().optional(),
         name: z.string().optional(),
         network: forwardNetworkSchema.optional(),
+        health_check: z.boolean().optional(),
+        conn_log: z.boolean().optional(),
+        enabled: z.boolean().optional(),
+        remark: z.string().optional(),
       }),
     )
     .min(1),

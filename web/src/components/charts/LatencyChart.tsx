@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProbeResultPoint } from '@/api/probes'
 import { fmtTime } from '@/lib/format'
-import { niceTicks } from '@/components/charts/nice-ticks'
+import { ChartTooltip } from '@/components/charts/ChartTooltip'
+import { computeYAxisPadLeft, niceTicks, selectXAxisTicks } from '@/components/charts/nice-ticks'
 
 export function LatencyChart({
   points,
@@ -12,25 +13,37 @@ export function LatencyChart({
   longRange?: boolean
   emptyText?: string
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [containerWidth, setContainerWidth] = useState(720)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const update = () => setContainerWidth(Math.max(240, Math.floor(el.clientWidth || 720)))
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [points.length])
 
   const layout = useMemo(() => {
     const W = 720
     const H = 228
-    const padL = 48
-    const padR = 14
+    const padR = 16
     const padT = 14
     const latencyH = 140
     const gap = 14
     const lossTop = padT + latencyH + gap
     const lossH = 34
-    const plotW = W - padL - padR
 
     const validMax = Math.max(
       ...points.map((p) => (p.sent > p.lost ? Math.max(p.max_ms, p.avg_ms) : 0)),
       10,
     )
     const { max: yMax, ticks } = niceTicks(validMax, 4)
+    const padL = computeYAxisPadLeft(ticks, 'ms', 52)
+    const plotW = W - padL - padR
 
     const xAt = (i: number) =>
       points.length <= 1 ? padL + plotW / 2 : padL + (i / (points.length - 1)) * plotW
@@ -71,22 +84,17 @@ export function LatencyChart({
     })
     flushSeg()
 
-    const xTickCount = Math.min(6, points.length)
-    const xTicks: Array<{ x: number; label: string }> = []
-    if (xTickCount > 0) {
-      for (let k = 0; k < xTickCount; k++) {
-        const idx =
-          xTickCount === 1
-            ? 0
-            : Math.round((k / (xTickCount - 1)) * (points.length - 1))
-        const p = points[idx]
-        const d = new Date(p.ts * 1000)
-        const label = longRange
-          ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:00`
-          : fmtTime(p.ts, 'hm')
-        xTicks.push({ x: xAt(idx), label })
-      }
-    }
+    const allLabels = points.map((p) => {
+      const d = new Date(p.ts * 1000)
+      return longRange
+        ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:00`
+        : fmtTime(p.ts, 'hm')
+    })
+    const xTicks = selectXAxisTicks(
+      allLabels,
+      points.map((_, i) => xAt(i)),
+      longRange ? 92 : 60,
+    )
 
     return {
       W,
@@ -117,10 +125,11 @@ export function LatencyChart({
   }
 
   const hovered = hoverIdx !== null ? points[hoverIdx] : null
+  const hoverX = hoverIdx !== null ? (layout.xAt(hoverIdx) / layout.W) * containerWidth : 0
   const barW = Math.max(2, Math.min(10, layout.plotW / Math.max(points.length, 1) - 1))
 
   return (
-    <div className="relative w-full select-none">
+    <div ref={wrapRef} className="relative w-full min-w-0 select-none overflow-hidden">
       <svg
         viewBox={`0 0 ${layout.W} ${layout.H}`}
         className="h-[228px] w-full overflow-visible"
@@ -251,13 +260,13 @@ export function LatencyChart({
       </svg>
 
       {hovered && (
-        <div className="pointer-events-none absolute right-3 top-2 rounded-[8px] border border-border bg-popover px-3 py-2 text-[11px] shadow-md">
-          <div className="tabular-mono font-semibold text-foreground">
+        <ChartTooltip anchorX={hoverX} containerWidth={containerWidth} className="text-[11px]">
+          <div className="tabular-mono font-semibold opacity-90">
             {fmtTime(hovered.ts, 'full')}
           </div>
-          <div className="tabular-mono mt-1 flex flex-col gap-0.5 text-muted-foreground">
+          <div className="tabular-mono mt-1 flex flex-col gap-0.5 opacity-85">
             <span>
-              平均 <strong className="text-foreground">{hovered.sent > hovered.lost ? `${hovered.avg_ms.toFixed(1)} ms` : '—'}</strong>
+              平均 <strong>{hovered.sent > hovered.lost ? `${hovered.avg_ms.toFixed(1)} ms` : '—'}</strong>
               {' · '}抖动 {hovered.sent > hovered.lost ? `${hovered.jitter_ms.toFixed(1)} ms` : '—'}
             </span>
             <span>
@@ -266,11 +275,11 @@ export function LatencyChart({
                 ? `${hovered.min_ms.toFixed(1)} / ${hovered.max_ms.toFixed(1)} ms`
                 : '全部超时'}
             </span>
-            <span className={hovered.loss_pct > 0 ? 'font-medium text-destructive' : ''}>
+            <span>
               丢包率：{hovered.loss_pct.toFixed(1)}%（{hovered.lost}/{hovered.sent}）
             </span>
           </div>
-        </div>
+        </ChartTooltip>
       )}
     </div>
   )

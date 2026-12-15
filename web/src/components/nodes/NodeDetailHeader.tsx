@@ -15,6 +15,8 @@ import {
 import type { ConfigResult, NodeItem } from '@/api/nodes'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtTime } from '@/lib/format'
+import { formatBindErrorMessage } from '@/lib/inboundOrder'
+import { getNodeConnectionState } from '@/lib/nodeStatus'
 import { useCopyFeedback } from '@/lib/clipboard'
 import { isValidNodeAddress, isValidRFC1123Host } from '@/lib/nodeAddress'
 import { countryCodeToFlag } from '@/lib/protocols'
@@ -44,6 +46,7 @@ export function NodeDetailHeader({
   onResync,
   onResetToken,
   onDelete,
+  onOpenInstall,
 }: {
   node: NodeItem
   cfgRes: ConfigResult | null | undefined
@@ -57,6 +60,7 @@ export function NodeDetailHeader({
   onResync: () => void
   onResetToken: () => void
   onDelete: () => void
+  onOpenInstall?: () => void
 }) {
   const [moreOpen, setMoreOpen] = useState(false)
   const { copied: addrCopied, copy: copyAddress } = useCopyFeedback(1600)
@@ -93,7 +97,15 @@ export function NodeDetailHeader({
       <DetailPageHeader
         title={
           <>
-            <StatusDot variant={node.online ? 'success' : 'destructive'} />
+            <StatusDot
+              variant={
+                getNodeConnectionState(node) === 'online'
+                  ? 'success'
+                  : getNodeConnectionState(node) === 'pending'
+                    ? 'warning'
+                    : 'destructive'
+              }
+            />
             {countryCodeToFlag(node.effective_country_code) && (
               <span
                 title={
@@ -110,7 +122,11 @@ export function NodeDetailHeader({
         }
         badges={
           <>
-            {cfgFailed ? (
+            {getNodeConnectionState(node) === 'pending' ? (
+              <Badge variant="warning" title="尚未安装 Agent">
+                等待接入
+              </Badge>
+            ) : cfgFailed ? (
               <Badge variant="destructive">配置应用失败</Badge>
             ) : cfgWarnings.length > 0 ? (
               <Badge variant="warning">配置存在告警</Badge>
@@ -150,7 +166,22 @@ export function NodeDetailHeader({
               </Badge>
             )}
             <span>· Agent {node.agent_version || '—'}</span>
-            <span>· 最近心跳 {fmtTime(node.last_seen_at, 'relative')}</span>
+            {getNodeConnectionState(node) === 'pending' ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span>· 尚未安装 Agent</span>
+                {onOpenInstall ? (
+                  <button
+                    type="button"
+                    onClick={onOpenInstall}
+                    className="cursor-pointer font-sans text-primary-ink hover:underline"
+                  >
+                    查看安装命令
+                  </button>
+                ) : null}
+              </span>
+            ) : (
+              <span>· 最近心跳 {fmtTime(node.last_seen_at, 'relative')}</span>
+            )}
           </span>
         }
         actions={
@@ -267,11 +298,22 @@ export function NodeDetailHeader({
           <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
           <div>
             <div className="font-semibold">配置应用失败</div>
-            {cfgRes.errors?.map((e, i) => (
-              <div key={i} className="tabular-mono mt-0.5 text-[12px] break-all">
-                [{e.tag}] {e.error}
-              </div>
-            ))}
+            {cfgRes.errors?.map((e, i) => {
+              const parsed = formatBindErrorMessage(e.error)
+              return (
+                <div
+                  key={i}
+                  className={
+                    parsed.translated
+                      ? 'mt-0.5 text-[12px] break-all'
+                      : 'tabular-mono mt-0.5 text-[12px] break-all'
+                  }
+                  title={parsed.raw || undefined}
+                >
+                  [{e.tag}] {parsed.friendly}
+                </div>
+              )
+            })}
           </div>
         </div>
       )}

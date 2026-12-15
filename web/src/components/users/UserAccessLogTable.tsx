@@ -13,18 +13,22 @@ import {
   copyAccessField,
   fmtAccessTime,
   fmtDurationMs,
+  normalizeAccessIP,
   parseSourceAddress,
+  SNELL_EMPTY_SOURCE_HINT,
 } from './userAccessLogUtils'
 
 export function AccessEntriesTable({
   rows,
   nodeNameMap,
+  relayIPByTargetNode,
   inboundNameMap,
   inboundProtoMap,
   onBlockSourceIP,
 }: {
   rows: UserAccessEntry[]
   nodeNameMap: Map<number, string>
+  relayIPByTargetNode?: Map<number, Map<string, string>>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
   onBlockSourceIP?: (ip: string) => void
@@ -49,6 +53,7 @@ export function AccessEntriesTable({
               key={`${e.time}-${e.node_id}-${e.destination}-${idx}`}
               entry={e}
               nodeNameMap={nodeNameMap}
+              relayIPByTargetNode={relayIPByTargetNode}
               inboundNameMap={inboundNameMap}
               inboundProtoMap={inboundProtoMap}
               onBlockSourceIP={onBlockSourceIP}
@@ -67,6 +72,7 @@ function DomainDetailSubpanel({
   to,
   nodeId,
   nodeNameMap,
+  relayIPByTargetNode,
   inboundNameMap,
   inboundProtoMap,
   onBlockSourceIP,
@@ -77,6 +83,7 @@ function DomainDetailSubpanel({
   to: number
   nodeId?: number
   nodeNameMap: Map<number, string>
+  relayIPByTargetNode?: Map<number, Map<string, string>>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
   onBlockSourceIP?: (ip: string) => void
@@ -123,6 +130,7 @@ function DomainDetailSubpanel({
         <AccessEntriesTable
           rows={rows}
           nodeNameMap={nodeNameMap}
+          relayIPByTargetNode={relayIPByTargetNode}
           inboundNameMap={inboundNameMap}
           inboundProtoMap={inboundProtoMap}
           onBlockSourceIP={onBlockSourceIP}
@@ -135,12 +143,14 @@ function DomainDetailSubpanel({
 function AccessEntryRow({
   entry: e,
   nodeNameMap,
+  relayIPByTargetNode,
   inboundNameMap,
   inboundProtoMap,
   onBlockSourceIP,
 }: {
   entry: UserAccessEntry
   nodeNameMap: Map<number, string>
+  relayIPByTargetNode?: Map<number, Map<string, string>>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
   onBlockSourceIP?: (ip: string) => void
@@ -159,6 +169,9 @@ function AccessEntryRow({
     inboundLabel.toLowerCase().includes('snell')
 
   const parsedSource = parseSourceAddress(e.source || '')
+  const relayNodeName = parsedSource.host
+    ? relayIPByTargetNode?.get(e.node_id)?.get(normalizeAccessIP(parsedSource.host))
+    : undefined
   const destDisplay = e.destination || e.dest_ip || '—'
   const destCopyValue = e.destination || e.dest_ip || ''
   const destTooltip = e.dest_ip
@@ -198,23 +211,40 @@ function AccessEntryRow({
       <TableCell className="align-top" data-access-cell="source">
         {parsedSource.host ? (
           <div className="flex flex-col items-start gap-1">
-            <button
-              type="button"
-              onClick={() => copyAccessField(e.source, '来源地址')}
-              title={`点击复制：${e.source}`}
-              className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
-            >
-              <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground">
-                {parsedSource.host}
-                <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-              </span>
-              {parsedSource.port && (
-                <span className="tabular-mono text-[11px] leading-tight text-muted-foreground">
-                  端口 {parsedSource.port}
+            {relayNodeName ? (
+              <button
+                type="button"
+                onClick={() => copyAccessField(e.source, '来源地址')}
+                title={`经 ${relayNodeName} 转发（${e.source}），点击复制`}
+                className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
+              >
+                <span className="text-[12px] font-medium leading-snug text-foreground">
+                  经 {relayNodeName} 转发
                 </span>
-              )}
-            </button>
-            {onBlockSourceIP && (
+                <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[11px] leading-tight text-muted-foreground">
+                  {parsedSource.host}
+                  <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => copyAccessField(e.source, '来源地址')}
+                title={`点击复制：${e.source}`}
+                className="group -mx-1 -my-0.5 inline-flex max-w-full cursor-pointer flex-col items-start rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/80"
+              >
+                <span className="tabular-mono break-all [overflow-wrap:anywhere] text-[12px] leading-snug text-foreground">
+                  {parsedSource.host}
+                  <Copy className="ml-1 inline size-3 align-[-2px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                </span>
+                {parsedSource.port && (
+                  <span className="tabular-mono text-[11px] leading-tight text-muted-foreground">
+                    端口 {parsedSource.port}
+                  </span>
+                )}
+              </button>
+            )}
+            {!relayNodeName && onBlockSourceIP && (
               <button
                 type="button"
                 onClick={() => onBlockSourceIP(parsedSource.host)}
@@ -228,13 +258,13 @@ function AccessEntryRow({
         ) : (
           <span
             className="inline-flex items-center gap-1 tabular-mono text-[12px] text-muted-foreground"
-            title={isSnell ? 'Snell 审计无法获取客户端来源地址' : undefined}
+            title={isSnell ? SNELL_EMPTY_SOURCE_HINT : undefined}
           >
             <span>—</span>
             {isSnell && (
               <Info
                 className="size-3.5 shrink-0 text-muted-foreground/70"
-                aria-label="Snell 审计无法获取客户端来源地址"
+                aria-label={SNELL_EMPTY_SOURCE_HINT}
               />
             )}
           </span>
@@ -302,6 +332,7 @@ export function AccessDomainView({
   toSec,
   selectedNodeId,
   nodeNameMap,
+  relayIPByTargetNode,
   inboundNameMap,
   inboundProtoMap,
   onBlockSourceIP,
@@ -314,6 +345,7 @@ export function AccessDomainView({
   toSec: number
   selectedNodeId?: number
   nodeNameMap: Map<number, string>
+  relayIPByTargetNode?: Map<number, Map<string, string>>
   inboundNameMap: Map<string, string>
   inboundProtoMap: Map<string, string>
   onBlockSourceIP?: (ip: string) => void
@@ -398,6 +430,7 @@ export function AccessDomainView({
                           to={toSec}
                           nodeId={selectedNodeId}
                           nodeNameMap={nodeNameMap}
+                          relayIPByTargetNode={relayIPByTargetNode}
                           inboundNameMap={inboundNameMap}
                           inboundProtoMap={inboundProtoMap}
                           onBlockSourceIP={onBlockSourceIP}

@@ -7,6 +7,7 @@ import {
   userListResponseSchema,
   type CreateUserRequest,
   type UpdateUserRequest,
+  type UpdateUserSocksCredentialsRequest,
   type UserAccessQueryParams,
   type UserAccessResponse,
   type UserDetail,
@@ -57,6 +58,16 @@ export function resetUserCredentials(id: number): Promise<UserDetail> {
   return requestJSON(`api/users/${id}/reset-credentials`, userDetailSchema, {
     method: 'POST',
     body: {},
+  })
+}
+
+export function updateUserSocksCredentials(
+  id: number,
+  req: UpdateUserSocksCredentialsRequest,
+): Promise<UserDetail> {
+  return requestJSON(`api/users/${id}/socks-credentials`, userDetailSchema, {
+    method: 'PUT',
+    body: req,
   })
 }
 
@@ -182,6 +193,22 @@ export function useResetUserCredentials(id: number) {
       qc.setQueryData(userKeys.detail(id), updated)
       void qc.invalidateQueries({ queryKey: userKeys.list() })
       void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
+      void qc.invalidateQueries({ queryKey: ['inbounds', 'socks-accounts'] })
+      void qc.invalidateQueries({ queryKey: ['nodes'] })
+      void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+    },
+  })
+}
+
+export function useUpdateUserSocksCredentials(id: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (req: UpdateUserSocksCredentialsRequest) => updateUserSocksCredentials(id, req),
+    onSuccess: (updated) => {
+      qc.setQueryData(userKeys.detail(id), updated)
+      void qc.invalidateQueries({ queryKey: userKeys.list() })
+      void qc.invalidateQueries({ queryKey: ['users', 'subscription', id] })
+      void qc.invalidateQueries({ queryKey: ['inbounds', 'socks-accounts'] })
       void qc.invalidateQueries({ queryKey: ['nodes'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
