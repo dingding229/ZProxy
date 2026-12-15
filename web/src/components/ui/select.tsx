@@ -7,6 +7,7 @@ import { useFloatingPosition } from './use-floating-position'
 export interface SelectOption {
   value: string
   label: string
+  description?: string
   dot?: string
   disabled?: boolean
   badge?: string
@@ -65,7 +66,7 @@ export function Select({
     const kw = search.trim().toLowerCase()
     if (!kw) return options
     return options.filter((o) => {
-      const hay = `${o.label} ${o.badge ?? ''} ${o.searchText ?? ''}`.toLowerCase()
+      const hay = `${o.label} ${o.description ?? ''} ${o.badge ?? ''} ${o.searchText ?? ''}`.toLowerCase()
       return hay.includes(kw)
     })
   }, [options, searchable, search])
@@ -251,7 +252,7 @@ export function Select({
                       const kw = next.trim().toLowerCase()
                       const nextList = kw
                         ? options.filter((o) =>
-                            `${o.label} ${o.badge ?? ''} ${o.searchText ?? ''}`.toLowerCase().includes(kw),
+                            `${o.label} ${o.description ?? ''} ${o.badge ?? ''} ${o.searchText ?? ''}`.toLowerCase().includes(kw),
                           )
                         : options
                       setActiveIdx(findNextEnabled(nextList, -1, 1))
@@ -284,7 +285,8 @@ export function Select({
                     }}
                     onClick={() => commitIndex(idx)}
                     className={cn(
-                      'flex w-full items-center justify-between gap-2 whitespace-nowrap rounded-[6px] px-2.5 py-1.5 text-left text-[13px] transition-colors',
+                      'flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[13px] transition-colors',
+                      opt.description ? 'whitespace-normal' : 'whitespace-nowrap',
                       opt.disabled
                         ? 'cursor-not-allowed opacity-45 text-muted-foreground'
                         : isSel
@@ -294,14 +296,21 @@ export function Select({
                             : 'text-foreground-secondary hover:bg-accent hover:text-foreground cursor-pointer',
                     )}
                   >
-                    <span className="inline-flex items-center gap-2">
-                      {opt.dot && (
-                        <span className="size-[7px] shrink-0 rounded-full" style={{ backgroundColor: opt.dot }} />
-                      )}
-                      <span>{opt.label}</span>
-                      {opt.badge && (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                          {opt.badge}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="inline-flex items-center gap-2">
+                        {opt.dot && (
+                          <span className="size-[7px] shrink-0 rounded-full" style={{ backgroundColor: opt.dot }} />
+                        )}
+                        <span className="truncate">{opt.label}</span>
+                        {opt.badge && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </span>
+                      {opt.description && (
+                        <span className="text-[11.5px] font-normal leading-snug text-muted-foreground">
+                          {opt.description}
                         </span>
                       )}
                     </span>

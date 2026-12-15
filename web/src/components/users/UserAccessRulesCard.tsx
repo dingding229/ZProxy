@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { ShieldBan } from 'lucide-react'
 import { useUserEffectiveAccessRules } from '@/api/accessRules'
+import { formatSniffProtocolRuleValue } from '@/lib/sniffProtocols'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -78,7 +79,7 @@ export function UserAccessRulesCard({ userId }: { userId: number }) {
                       {MATCH_TYPE_LABEL[r.match_type] ?? r.match_type}
                     </TableCell>
                     <TableCell className="max-w-[260px] truncate font-mono text-xs" title={r.pattern}>
-                      {r.pattern}
+                      {r.match_type === 'protocol' ? formatSniffProtocolRuleValue(r.pattern) : r.pattern}
                     </TableCell>
                     <TableCell>
                       <Badge variant={r.action === 'block' ? 'destructive' : 'info'}>

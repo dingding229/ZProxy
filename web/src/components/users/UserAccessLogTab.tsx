@@ -14,6 +14,7 @@ import { getUserAccessExportURL, useUserAccess } from '@/api/users'
 import type { Inbound, UserAccessGroupBy } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
 import { getInboundDisplayName } from '@/lib/protocols'
+import { formatSniffProtocol as formatAccessProtocol } from '@/lib/sniffProtocols'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -36,23 +37,6 @@ import {
 } from './userAccessLogUtils'
 
 type AccessLogViewMode = UserAccessGroupBy | 'stats'
-
-function formatAccessProtocol(raw?: string): string {
-  const p = (raw ?? '').trim().toLowerCase()
-  if (!p) return ''
-  switch (p) {
-    case 'bittorrent':
-      return 'BitTorrent'
-    case 'http':
-      return 'HTTP'
-    case 'tls':
-      return 'TLS'
-    case 'quic':
-      return 'QUIC'
-    default:
-      return p.toUpperCase()
-  }
-}
 
 type TimePreset = '1h' | '24h' | '7d' | 'custom'
 

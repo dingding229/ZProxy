@@ -354,16 +354,20 @@ export function ExtSourceFormDialog({
               />
             </div>
 
-            <div className="flex items-end justify-between gap-3 rounded-[8px] border border-border bg-muted/25 px-3 py-2">
-              <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-foreground">启用该来源</div>
-                <div className="text-[11.5px] text-muted-foreground">关闭后不参与订阅合并</div>
+            <div className="flex flex-col gap-1.5">
+              <Label>状态</Label>
+              <div
+                data-ext-toggle-box="enabled"
+                className="flex h-[36px] items-center justify-between gap-3 rounded-[6px] border border-border-strong bg-card px-2.5 sm:h-[34px]"
+              >
+                <span className="text-[13px] font-medium text-foreground">启用</span>
+                <Switch
+                  checked={form.enabled}
+                  onChange={(v) => setForm((f) => ({ ...f, enabled: v }))}
+                  ariaLabel="启用该来源"
+                />
               </div>
-              <Switch
-                checked={form.enabled}
-                onChange={(v) => setForm((f) => ({ ...f, enabled: v }))}
-                ariaLabel="启用该来源"
-              />
+              <span className="text-[11.5px] text-muted-foreground">关闭后不参与订阅合并</span>
             </div>
           </div>
 
@@ -565,16 +569,17 @@ export function ExtSourceFormDialog({
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-card px-3 py-2">
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-foreground">节点去重</div>
-                      <div className="text-[11.5px] text-muted-foreground">按协议+地址+端口+凭据去重</div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label>节点去重</Label>
+                    <div className="flex h-[36px] items-center justify-between gap-3 rounded-[6px] border border-border-strong bg-card px-2.5 sm:h-[34px]">
+                      <span className="text-[13px] font-medium text-foreground">开启去重</span>
+                      <Switch
+                        checked={form.dedupe}
+                        onChange={(v) => setForm((f) => ({ ...f, dedupe: v }))}
+                        ariaLabel="节点去重"
+                      />
                     </div>
-                    <Switch
-                      checked={form.dedupe}
-                      onChange={(v) => setForm((f) => ({ ...f, dedupe: v }))}
-                      ariaLabel="节点去重"
-                    />
+                    <span className="text-[11.5px] text-muted-foreground">按协议+地址+端口+凭据去重</span>
                   </div>
 
                   <div className="flex flex-col gap-1.5">

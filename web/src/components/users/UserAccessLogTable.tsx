@@ -8,6 +8,7 @@ import { CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { formatSniffProtocol as formatAccessProtocol } from '@/lib/sniffProtocols'
 import {
   copyAccessField,
   fmtAccessTime,
@@ -129,23 +130,6 @@ function DomainDetailSubpanel({
       </div>
     </div>
   )
-}
-
-function formatAccessProtocol(raw?: string): string {
-  const p = (raw ?? '').trim().toLowerCase()
-  if (!p) return ''
-  switch (p) {
-    case 'bittorrent':
-      return 'BitTorrent'
-    case 'http':
-      return 'HTTP'
-    case 'tls':
-      return 'TLS'
-    case 'quic':
-      return 'QUIC'
-    default:
-      return p.toUpperCase()
-  }
 }
 
 function AccessEntryRow({

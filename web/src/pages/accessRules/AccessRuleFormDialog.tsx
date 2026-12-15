@@ -4,12 +4,17 @@ import type {
   AccessRuleMatchType,
   AccessRuleScopeType,
 } from '@/api/types'
+import {
+  SNIFF_PROTOCOLS,
+  isValidSniffProtocol,
+  normalizeSniffProtocol,
+} from '@/lib/sniffProtocols'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
+import { Select, type SelectOption } from '@/components/ui/select'
 
 export interface AccessRuleMatchTypeOption {
   value: AccessRuleMatchType
@@ -69,6 +74,30 @@ export function AccessRuleFormDialog({
   onSave: () => void
 }) {
   const currentMatchMeta = matchTypes.find((m) => m.value === matchType)
+  const isProtocol = matchType === 'protocol'
+  const normalizedProto = isProtocol ? normalizeSniffProtocol(pattern) : null
+  const trimmedPattern = pattern.trim()
+  const hasUnknownProtocol = isProtocol && Boolean(trimmedPattern) && !isValidSniffProtocol(trimmedPattern)
+  const protocolSelectValue = normalizedProto ?? trimmedPattern
+  const protocolOptions: SelectOption[] = hasUnknownProtocol
+    ? [
+        {
+          value: trimmedPattern,
+          label: `未知值：${trimmedPattern}`,
+          description: '历史数据中的无效协议值，请重新选择受支持的协议',
+          disabled: true,
+        },
+        ...SNIFF_PROTOCOLS.map((p) => ({
+          value: p.value,
+          label: p.label,
+          description: p.description,
+        })),
+      ]
+    : SNIFF_PROTOCOLS.map((p) => ({
+        value: p.value,
+        label: p.label,
+        description: p.description,
+      }))
 
   const { dirty: isDirty } = useModalDirty(
     open,
@@ -89,7 +118,7 @@ export function AccessRuleFormDialog({
           <Button variant="outline" onClick={requestClose} disabled={saving}>
             取消
           </Button>
-          <Button variant="default" onClick={onSave} disabled={saving}>
+          <Button variant="default" onClick={onSave} disabled={saving || hasUnknownProtocol}>
             保存
           </Button>
         </div>
@@ -140,12 +169,31 @@ export function AccessRuleFormDialog({
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="ar-match-val">匹配模式</Label>
-          <Input
-            id="ar-match-val"
-            value={pattern}
-            onChange={(e) => onPatternChange(e.target.value)}
-            placeholder={currentMatchMeta?.placeholder ?? ''}
-          />
+          {isProtocol ? (
+            <>
+              <Select
+                id="ar-match-val"
+                value={protocolSelectValue}
+                onChange={onPatternChange}
+                options={protocolOptions}
+                placeholder="请选择协议"
+                ariaLabel="协议嗅探匹配模式"
+                className="w-full"
+              />
+              {hasUnknownProtocol && (
+                <p className="text-xs text-destructive">
+                  当前历史值「{trimmedPattern}」不受支持，请重新选择上方有效协议后再保存。
+                </p>
+              )}
+            </>
+          ) : (
+            <Input
+              id="ar-match-val"
+              value={pattern}
+              onChange={(e) => onPatternChange(e.target.value)}
+              placeholder={currentMatchMeta?.placeholder ?? ''}
+            />
+          )}
           {matchType === 'domain_regex' && (
             <p className="text-xs text-muted-foreground">
               使用 Go RE2 正则语法，匹配目标域名（不区分大小写，自动去除末尾点），最长 2048 字符。示例：
