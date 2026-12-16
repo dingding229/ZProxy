@@ -86,6 +86,10 @@ func TestDiagfix2B1_PortHopRetryDeduplicatesSameWarnAndLogsRecovery(t *testing.T
 }
 
 func TestDiagfix2B1_EmptyPortHopsNoNFTProducesNoLoopOrWarn(t *testing.T) {
+	// 隔离宿主机 PATH 中的真实 nft（如 CI 的非 root ubuntu 环境），确保 snell-audit 等 Apply 路径组件
+	// 均按「nft 不存在」(exec.ErrNotFound) 行为执行，不依赖运行机器是否安装 nft 或是否 root。
+	t.Setenv("PATH", t.TempDir())
+
 	var logBuf syncLogBuffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
