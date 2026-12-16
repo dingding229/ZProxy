@@ -33,7 +33,7 @@ const ACTION_META: Record<
 > = {
   enable: {
     title: '批量启用用户',
-    desc: '启用所选用户并统一推送配置到关联节点；已是启用状态的用户将自动跳过。',
+    desc: '启用所选用户并统一推送配置到关联服务器；已是启用状态的用户将自动跳过。',
     confirmLabel: '确认启用',
   },
   disable: {

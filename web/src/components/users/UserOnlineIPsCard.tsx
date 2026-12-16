@@ -105,7 +105,7 @@ export function UserOnlineIPsCard({ user }: Props) {
             {limitDirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription className="mt-1">
-            设备数按「不同来源 IP」近似统计（最近 {winMin} 分钟内跨所有节点合并）。当前生效上限：
+            设备数按「不同来源 IP」近似统计（最近 {winMin} 分钟内跨所有服务器合并）。当前生效上限：
             {effMax > 0 ? ` ${effMax} 个 IP` : ' 不限'}
             （超限动作：{effAction === 'reject' ? '拒绝新 IP' : '仅告警'}）。
           </CardDescription>
@@ -178,7 +178,7 @@ export function UserOnlineIPsCard({ user }: Props) {
                 <TableRow>
                   <TableHead>来源 IP</TableHead>
                   <TableHead>归属地 / ISP</TableHead>
-                  <TableHead>节点</TableHead>
+                  <TableHead>服务器</TableHead>
                   <TableHead>首次 / 最近活跃</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>

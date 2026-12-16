@@ -124,7 +124,7 @@ export function NodeLogsTerminal({
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
             <WifiOff className="size-6 opacity-70" />
             <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              节点当前离线，无法建立实时日志流
+              服务器当前离线，无法建立实时日志流
             </div>
             <div className="font-sans text-[12px]">
               Agent 重新连入上线后，可点击「开始查看实时日志」。
@@ -134,10 +134,10 @@ export function NodeLogsTerminal({
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-[#94a3b8]">
             <AlertTriangle className="size-6 text-amber-400" />
             <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              {errorMessage || '无法建立节点日志流'}
+              {errorMessage || '无法建立服务器日志流'}
             </div>
             <div className="font-sans text-[12px]">
-              请确认节点在线、并发日志流未超限且 Agent 版本支持实时日志回传。
+              请确认服务器在线、并发日志流未超限且 Agent 版本支持实时日志回传。
             </div>
             {onRetry && (
               <Button variant="outline" size="sm" onClick={onRetry}>
@@ -152,7 +152,7 @@ export function NodeLogsTerminal({
             <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
               {connState === 'paused_hidden'
                 ? '已暂停，点击继续查看实时日志'
-                : '默认不自动建立日志连接，以节省主控与节点资源'}
+                : '默认不自动建立日志连接，以节省主控与服务器资源'}
             </div>
             <Button variant="default" size="sm" onClick={onStartStreaming}>
               <Play className="size-3.5" />
@@ -163,7 +163,7 @@ export function NodeLogsTerminal({
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#94a3b8]">
             <Loader2 className="size-5 animate-spin opacity-80" />
             <div className="font-sans text-[13px] font-medium text-[#cbd5e1]">
-              正在连接节点日志流…
+              正在连接服务器日志流…
             </div>
           </div>
         ) : filteredLines.length === 0 ? (

@@ -273,19 +273,19 @@ export function formatBindErrorMessage(
   const port = m ? Number(m[1]) : fallbackPort
   if (port && Number.isInteger(port) && port >= 1 && port <= 65535) {
     return {
-      friendly: `端口 ${port} 已被节点上的其他程序占用`,
+      friendly: `端口 ${port} 已被服务器上的其他程序占用`,
       raw,
       translated: true,
     }
   }
   return {
-    friendly: '所选端口已被节点上的其他程序占用',
+    friendly: '所选端口已被服务器上的其他程序占用',
     raw,
     translated: true,
   }
 }
 
-export const FORWARD_CONN_TOOLTIP = '这是经过中转节点的同一次访问，落地节点另有一条'
+export const FORWARD_CONN_TOOLTIP = '这是经过中转服务器的同一次访问，落地服务器另有一条'
 
 const FWD_CONN_TAG_RE = /^fwd-(\d+)(?:-(\d+))?$/
 

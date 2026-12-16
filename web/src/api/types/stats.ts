@@ -43,11 +43,12 @@ export type SubNodeStatsRange = z.infer<typeof subNodeStatsRangeSchema>
 
 export const subNodeTrafficItemSchema = z.object({
   id: z.number().int(),
-  kind: z.enum(['direct', 'relay']),
+  kind: z.enum(['direct', 'relay', 'external']),
   display_name: z.string(),
   protocol: z.string(),
   inbound_id: z.number().int(),
   forward_id: z.number().int().nullish(),
+  ext_entry_id: z.number().int().nullish(),
   landing_node_id: z.number().int(),
   landing_node_name: z.string(),
   relay_node_id: z.number().int().optional(),
@@ -57,6 +58,7 @@ export const subNodeTrafficItemSchema = z.object({
   up: z.number().int(),
   down: z.number().int(),
   estimated: z.boolean(),
+  merged_target: z.enum(['', 'direct', 'relay']).optional().default(''),
 })
 export type SubNodeTrafficItem = z.infer<typeof subNodeTrafficItemSchema>
 

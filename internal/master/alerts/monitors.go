@@ -144,7 +144,7 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 						ID:   strconv.FormatInt(n.ID, 10),
 						Name: n.Name,
 					},
-					Message: fmt.Sprintf("节点 %s 已恢复在线", n.Name),
+					Message: fmt.Sprintf("服务器 %s 已恢复在线", n.Name),
 					Fields: map[string]string{
 						"offline_seconds": strconv.FormatInt(durSec, 10),
 					},
@@ -183,7 +183,7 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 					ID:   strconv.FormatInt(n.ID, 10),
 					Name: n.Name,
 				},
-				Message: fmt.Sprintf("节点 %s 已离线超过 %d 秒", n.Name, nowUnix-since),
+				Message: fmt.Sprintf("服务器 %s 已离线超过 %d 秒", n.Name, nowUnix-since),
 				Fields: map[string]string{
 					"offline_seconds": strconv.FormatInt(nowUnix-since, 10),
 					"offline_minutes": strconv.FormatInt(offlineMins, 10),
@@ -336,7 +336,7 @@ func (s *Service) CheckNodeQuotaAlerts(ctx context.Context, nodeID int64) {
 				ID:   strconv.FormatInt(node.ID, 10),
 				Name: node.Name,
 			},
-			Message: fmt.Sprintf("节点 %s 本周期流量已达 %.1f%%（阈值 %d%%）", node.Name, pct, highestPct),
+			Message: fmt.Sprintf("服务器 %s 本周期流量已达 %.1f%%（阈值 %d%%）", node.Name, pct, highestPct),
 			Fields: map[string]string{
 				"used_bytes":  strconv.FormatInt(st.UsedBytes, 10),
 				"quota_bytes": strconv.FormatInt(st.QuotaBytes, 10),
@@ -393,7 +393,7 @@ func (s *Service) RecordProbeResults(ctx context.Context, nodeID int64, nodeName
 					ID:   key,
 					Name: fmt.Sprintf("%s -> %s", nodeName, targetName),
 				},
-				Message: fmt.Sprintf("节点 %s 探测目标 %s 连续失败 %d 次", nodeName, targetName, count),
+				Message: fmt.Sprintf("服务器 %s 探测目标 %s 连续失败 %d 次", nodeName, targetName, count),
 				Fields: map[string]string{
 					"node_id":     strconv.FormatInt(nodeID, 10),
 					"target_id":   strconv.FormatInt(r.TargetID, 10),

@@ -20,6 +20,7 @@ import {
 } from '@/lib/dashboard'
 import { fmtBytes, fmtPct, fmtTime } from '@/lib/format'
 import { getNodeConnectionState } from '@/lib/nodeStatus'
+import { buildSnellNftAttentionItems } from '@/lib/snellNftAlert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -136,10 +137,16 @@ export function DashboardPage() {
         tone: 'destructive',
         title: `${n.name} 已离线`,
         subtitle: `最近心跳：${n.last_seen_at ? fmtTime(n.last_seen_at, 'relative') : '从未'}`,
-        actionLabel: '查看节点',
+        actionLabel: '查看服务器',
         to: '/nodes/$nodeId',
         params: { nodeId: String(n.id) },
       })
+    }
+
+    // 1b. 缺少 nftables（启用了 Snell 入站的在线服务器）
+    for (const snItem of buildSnellNftAttentionItems(nodes)) {
+      issues += 1
+      items.push(snItem)
     }
 
     // 2. 配置未同步
@@ -265,8 +272,8 @@ export function DashboardPage() {
       items.push({
         key: 'nodes-upgrade',
         tone: 'info',
-        title: `${upgradableNodesCount} 台节点可升级 Agent`,
-        subtitle: '前往节点列表查看可用版本并批量升级',
+        title: `${upgradableNodesCount} 台服务器可升级 Agent`,
+        subtitle: '前往服务器列表查看可用版本并批量升级',
         actionLabel: '前往升级',
         to: '/nodes',
       })
@@ -359,7 +366,7 @@ export function DashboardPage() {
 
     const enriched = m.cells.map((c) => ({
       node_id: c.node_id,
-      node_name: nodeNameById.get(c.node_id) || `节点 #${c.node_id}`,
+      node_name: nodeNameById.get(c.node_id) || `服务器 #${c.node_id}`,
       target_id: c.target_id,
       target_name: targetNameById.get(c.target_id) || `目标 #${c.target_id}`,
       avg_ms: c.avg_ms,
@@ -476,7 +483,7 @@ export function DashboardPage() {
         <div className="flex items-end justify-between">
           <div>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
-            <p className="mt-1 text-[13px] text-muted-foreground">正在加载节点与流量数据…</p>
+            <p className="mt-1 text-[13px] text-muted-foreground">正在加载服务器与流量数据…</p>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 2xl:grid-cols-6">
@@ -521,7 +528,7 @@ export function DashboardPage() {
       <div className="flex flex-col gap-5">
         <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
         <ErrorState
-          title="无法获取节点数据"
+          title="无法获取服务器数据"
           message={nodesQ.error instanceof Error ? nodesQ.error.message : '请检查主控服务状态'}
           onRetry={() => {
             void nodesQ.refetch()
@@ -545,12 +552,12 @@ export function DashboardPage() {
           <CardContent className="p-0">
             <EmptyState
               icon={<Server />}
-              title="还没有接入任何节点"
-              description="先创建第一台节点并部署 Agent，仪表盘将自动汇总心跳、流量与在线连接。"
+              title="还没有接入任何服务器"
+              description="先创建第一台服务器并部署 Agent，仪表盘将自动汇总心跳、流量与在线连接。"
               action={
                 <Button variant="default" onClick={() => setCreateOpen(true)}>
                   <Plus />
-                  新建第一个节点
+                  新建第一台服务器
                 </Button>
               }
             />
@@ -566,16 +573,16 @@ export function DashboardPage() {
           <div>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
             <p className="mt-1 text-[13px] text-muted-foreground">
-              {nodes.length} 台节点 · {onlineNodes.length} 台在线 · {totalConns} 条活跃连接
+              {nodes.length} 台服务器 · {onlineNodes.length} 台在线 · {totalConns} 条活跃连接
             </p>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => void navigate({ to: '/nodes' })}>
-              全部节点
+              全部服务器
             </Button>
             <Button variant="default" onClick={() => setCreateOpen(true)}>
               <Plus />
-              新建节点
+              新建服务器
             </Button>
           </div>
         </div>
@@ -722,7 +729,6 @@ export function DashboardPage() {
           serversError={serversQ.isError && !serversQ.data}
           onRetryServers={() => void serversQ.refetch()}
           subNodes={subNodesQ.data?.items ?? []}
-          subNodesHasEstimated={subNodesQ.data?.has_estimated ?? false}
           subNodesLoading={subNodesQ.isLoading && !subNodesQ.data}
           subNodesError={subNodesQ.isError && !subNodesQ.data}
           onRetrySubNodes={() => void subNodesQ.refetch()}
@@ -731,6 +737,7 @@ export function DashboardPage() {
         {/* 第四行：协议用量占比 + 线路质量 + 即将到期与额度（空卡自动隐藏） */}
         <DashboardInsightsRow
           protocolShares={protocolShares}
+          subNodes={subNodesQ.data?.items ?? []}
           protocolLoading={subNodesQ.isLoading && !subNodesQ.data}
           probeSummaries={probeSummaries}
           probeTargetRows={probeTargetRows}

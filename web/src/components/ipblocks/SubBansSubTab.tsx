@@ -96,7 +96,7 @@ export function SubBansSubTab() {
               订阅封禁列表
             </CardTitle>
             <CardDescription>
-              拦截的是「拉订阅」：被封禁的 IP 无法拉取订阅链接，不影响其连接节点。
+              拦截的是「拉订阅」：被封禁的 IP 无法拉取订阅链接，不影响其连接服务器。
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -257,7 +257,7 @@ export function SubBansSubTab() {
         dirty={Boolean(banIp.trim() || banReason.trim() || banDuration !== '60')}
         closeable={!addBanMut.isPending}
         title="手动封禁订阅访问 IP"
-        description="仅阻止该 IP 拉取订阅链接，不影响节点代理连接。"
+        description="仅阻止该 IP 拉取订阅链接，不影响服务器代理连接。"
         footer={({ requestClose }) => (
           <>
             <Button

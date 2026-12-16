@@ -290,7 +290,7 @@ export function BackupRestoreDialog({
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
           <div>
             <strong>高风险操作提示：</strong>
-            恢复后<strong>所有登录会话将立即失效、需要重新登录，且所有在线节点会断开重连</strong>并重新下发配置。主控在替换前会自动保存一份恢复前备份（pre-restore）。
+            恢复后<strong>所有登录会话将立即失效、需要重新登录，且所有在线服务器会断开重连</strong>并重新下发配置。主控在替换前会自动保存一份恢复前备份（pre-restore）。
           </div>
         </div>
 

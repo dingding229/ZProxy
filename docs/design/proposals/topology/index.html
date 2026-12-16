@@ -1,0 +1,3846 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>网络拓扑 · ZProxy 原型</title>
+<style>
+  :root,
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #06090d;
+    --bg-dot: rgba(148, 163, 184, 0.15);
+    --hud-bg: rgba(12, 17, 23, 0.88);
+    --hud-border: rgba(148, 163, 184, 0.16);
+    --hud-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+
+    --card-bg: rgba(14, 20, 27, 0.94);
+    --card-bg-hub: rgba(17, 26, 35, 0.97);
+    --card-bg-hover: rgba(20, 30, 40, 0.98);
+    --card-border: rgba(148, 163, 184, 0.15);
+    --card-border-strong: rgba(148, 163, 184, 0.28);
+    --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+
+    --fg: #eef2f6;
+    --fg-2: #cbd5e1;
+    --fg-muted: #8b9db2;
+    --fg-subtle: #64758a;
+
+    --primary: #2dd4bf;
+    --primary-soft: rgba(45, 212, 191, 0.13);
+    --primary-border: rgba(45, 212, 191, 0.36);
+    --primary-ink: #5eead4;
+
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --warn-border: rgba(251, 191, 36, 0.35);
+    --err: #f87171;
+    --err-soft: rgba(248, 113, 113, 0.14);
+    --err-border: rgba(248, 113, 113, 0.35);
+
+    --seg-bg: rgba(255, 255, 255, 0.04);
+    --seg-active: rgba(45, 212, 191, 0.16);
+    --seg-active-border: rgba(45, 212, 191, 0.38);
+    --seg-active-fg: #5eead4;
+
+    --track-bg: rgba(148, 163, 184, 0.14);
+    --drawer-bg: rgba(11, 16, 22, 0.96);
+    --popover-bg: #101720;
+    --divider: rgba(148, 163, 184, 0.12);
+    --proto-accent: #c084fc;
+    --proto-bg: rgba(192, 132, 252, 0.12);
+    --proto-border: rgba(192, 132, 252, 0.45);
+
+    --font-sans: 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  }
+
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-canvas: #f3f6f9;
+    --bg-dot: rgba(16, 24, 40, 0.11);
+    --hud-bg: rgba(255, 255, 255, 0.92);
+    --hud-border: #d7dfe9;
+    --hud-shadow: 0 8px 24px rgba(16, 24, 40, 0.08);
+
+    --card-bg: rgba(255, 255, 255, 0.96);
+    --card-bg-hub: #ffffff;
+    --card-bg-hover: #ffffff;
+    --card-border: #dce3ec;
+    --card-border-strong: #bcc8d6;
+    --card-shadow: 0 1px 4px rgba(16, 24, 40, 0.06);
+
+    --fg: #101828;
+    --fg-2: #344054;
+    --fg-muted: #526074;
+    --fg-subtle: #667085;
+
+    --primary: #0d7a6e;
+    --primary-soft: #ecfdf9;
+    --primary-border: #99e6d8;
+    --primary-ink: #085c53;
+
+    --ok: #0f7653;
+    --ok-soft: #ecfdf5;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --warn-border: #fcd34d;
+    --err: #c42727;
+    --err-soft: #fef2f2;
+    --err-border: #fca5a5;
+
+    --seg-bg: #eef2f6;
+    --seg-active: #ffffff;
+    --seg-active-border: #99e6d8;
+    --seg-active-fg: #085c53;
+
+    --track-bg: #e4e9f0;
+    --drawer-bg: rgba(255, 255, 255, 0.98);
+    --popover-bg: #ffffff;
+    --divider: #e4e9f0;
+    --proto-accent: #7c3aed;
+    --proto-bg: #f5f3ff;
+    --proto-border: #c4b5fd;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    background: var(--bg-canvas);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, select {
+    font-family: inherit;
+    color: inherit;
+  }
+  button:focus-visible, select:focus-visible, [tabindex="0"]:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  /* ===== Desktop Fullscreen Stage ===== */
+  #stage {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(var(--bg-dot) 1px, transparent 1px);
+    background-size: 24px 24px;
+    cursor: grab;
+    user-select: none;
+  }
+  #stage.panning { cursor: grabbing; }
+
+  #edge-canvas,
+  #particle-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+  }
+  #particle-canvas {
+    z-index: 1;
+  }
+
+  #world {
+    position: absolute;
+    left: 0; top: 0;
+    transform-origin: 0 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  /* Column headers */
+  .col-header {
+    position: absolute;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 2px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .col-header .col-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .col-header .col-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-subtle);
+    font-weight: 500;
+  }
+
+  /* Destination share bar at top of rightmost column */
+  .dest-summary-bar {
+    position: absolute;
+    pointer-events: auto;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    box-shadow: var(--card-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dest-summary-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .dest-summary-top .val {
+    color: var(--primary-ink);
+    font-weight: 600;
+  }
+  .dest-stacked {
+    height: 5px;
+    border-radius: 99px;
+    background: var(--track-bg);
+    overflow: hidden;
+    display: flex;
+    gap: 1px;
+  }
+  .dest-stacked > span {
+    height: 100%;
+    min-width: 2px;
+    transition: width 0.25s ease;
+  }
+
+  /* ===== Cards on Canvas ===== */
+  .topo-card {
+    position: absolute;
+    pointer-events: auto;
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    box-shadow: var(--card-shadow);
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    transition: border-color 0.16s ease, opacity 0.18s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+    overflow: hidden;
+    user-select: text;
+  }
+  .topo-card:hover {
+    border-color: var(--card-border-strong);
+    background: var(--card-bg-hover);
+  }
+  .topo-card.hub {
+    background: var(--card-bg-hub);
+    border-color: var(--primary-border);
+    box-shadow: var(--card-shadow), inset 2px 0 0 var(--primary);
+  }
+  .topo-card.offline {
+    opacity: 0.56;
+    filter: saturate(0.2);
+    border-style: dashed;
+  }
+  .topo-card.dimmed {
+    opacity: 0.2;
+  }
+  .topo-card.highlighted {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 1px var(--primary-border), 0 0 18px rgba(45, 212, 191, 0.18);
+  }
+  .topo-card.locked {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px var(--primary-border), 0 6px 24px rgba(45, 212, 191, 0.22);
+  }
+  .topo-card.dragging {
+    cursor: grabbing;
+    z-index: 30;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .topo-card.group-card {
+    border-style: dashed;
+    border-color: var(--card-border-strong);
+    background: var(--card-bg);
+  }
+  .topo-card.group-card:hover {
+    border-color: var(--primary-border);
+  }
+  .topo-card.partial-warn {
+    border-color: var(--warn-border);
+  }
+
+  .card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .card-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .card-rate {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .card-sub {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .card-meta-right {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot-ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot-warn { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+  .dot-err { background: var(--err); box-shadow: 0 0 6px var(--err); }
+  .dot-off { background: var(--fg-subtle); }
+
+  .pill-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pill-hub {
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+    border: 1px solid var(--primary-border);
+  }
+  .pill-off {
+    background: var(--seg-bg);
+    color: var(--fg-muted);
+    border: 1px solid var(--card-border);
+  }
+  .pill-loss-err {
+    background: var(--err-soft);
+    color: var(--err);
+    border: 1px solid var(--err-border);
+    padding: 0 4px;
+    font-size: 9.5px;
+  }
+  .pill-loss-warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 1px solid var(--warn-border);
+    padding: 0 4px;
+    font-size: 9.5px;
+  }
+  .pill-group {
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+  }
+
+  .lat-ok { color: var(--ok); }
+  .lat-warn { color: var(--warn); }
+  .lat-err { color: var(--err); }
+
+  .flag-svg {
+    width: 15px;
+    height: 11px;
+    border-radius: 2px;
+    flex-shrink: 0;
+    overflow: hidden;
+    box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.25);
+  }
+
+  /* Hub CPU/MEM bars */
+  .hub-bars {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 3px;
+    padding-top: 4px;
+    border-top: 1px solid var(--divider);
+  }
+  .hub-bar-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .hub-bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--fg-muted);
+  }
+  .hub-bar-track {
+    height: 3.5px;
+    border-radius: 99px;
+    background: var(--track-bg);
+    overflow: hidden;
+  }
+  .hub-bar-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: var(--primary);
+  }
+
+  /* Destination icon + sparkline */
+  .dest-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border: 1px solid rgba(148, 163, 184, 0.16);
+  }
+  .dest-spark-wrap {
+    margin-top: 2px;
+    height: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .dest-spark {
+    flex: 1;
+    height: 14px;
+    display: block;
+    overflow: visible;
+  }
+  .warming-hint {
+    font-size: 9.5px;
+    color: var(--fg-subtle);
+    white-space: nowrap;
+  }
+
+  /* ===== Floating HUD Bars ===== */
+  .hud {
+    position: fixed;
+    z-index: 20;
+    background: var(--hud-bg);
+    border: 1px solid var(--hud-border);
+    border-radius: 10px;
+    box-shadow: var(--hud-shadow);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+  }
+  .hud-tl { top: 12px; left: 12px; }
+  .hud-tc { top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 440px); }
+  .hud-tr { top: 12px; right: 12px; }
+  .hud-bl { bottom: 12px; left: 12px; padding: 5px 10px; gap: 10px; font-size: 11.5px; }
+  .hud-br { bottom: 12px; right: 12px; gap: 6px; }
+
+  .hud-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--divider);
+    flex-shrink: 0;
+  }
+
+  .hud-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    font-size: 13px;
+    padding: 0 2px;
+    white-space: nowrap;
+  }
+  .pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 8px var(--ok);
+    animation: pulse 2.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.85); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot { animation: none; }
+  }
+  .live-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-muted);
+    background: var(--seg-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 5px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s, color 0.14s, border-color 0.14s;
+  }
+  .icon-btn:hover {
+    background: var(--seg-bg);
+    color: var(--fg);
+  }
+  .icon-btn.active {
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+    border-color: var(--primary-border);
+  }
+
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--seg-bg);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg button {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.14s, color 0.14s, border-color 0.14s;
+  }
+  .seg button:hover { color: var(--fg); }
+  .seg button.active {
+    background: var(--seg-active);
+    border-color: var(--seg-active-border);
+    color: var(--seg-active-fg);
+    font-weight: 600;
+  }
+
+  .hud-select {
+    height: 26px;
+    padding: 0 22px 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--card-border);
+    background: var(--seg-bg);
+    color: var(--fg-2);
+    font-size: 11.5px;
+    cursor: pointer;
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--fg-muted) 50%),
+                      linear-gradient(135deg, var(--fg-muted) 50%, transparent 50%);
+    background-position: calc(100% - 11px) 11px, calc(100% - 7px) 11px;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+    max-width: 128px;
+    text-overflow: ellipsis;
+  }
+  .hud-select:hover { border-color: var(--card-border-strong); color: var(--fg); }
+
+  .stat-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .stat-pair strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* Prototype switcher pill (distinct from product UI) */
+  .proto-pill {
+    position: fixed;
+    bottom: 12px;
+    right: 214px;
+    z-index: 25;
+    height: 38px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px dashed var(--proto-border);
+    background: var(--proto-bg);
+    color: var(--proto-accent);
+    font-size: 11.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+    box-shadow: var(--hud-shadow);
+    white-space: nowrap;
+  }
+  .proto-pill:hover {
+    filter: brightness(1.08);
+  }
+  .proto-popover {
+    position: fixed;
+    bottom: 58px;
+    right: 12px;
+    width: 310px;
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+    z-index: 40;
+    background: var(--popover-bg);
+    border: 1px dashed var(--proto-border);
+    border-radius: 12px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+    padding: 12px;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .proto-popover.open { display: flex; }
+  .proto-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--proto-accent);
+    margin-bottom: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .proto-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .proto-btn {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--card-border);
+    background: var(--seg-bg);
+    color: var(--fg-2);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .proto-btn:hover { border-color: var(--card-border-strong); color: var(--fg); }
+  .proto-btn.active {
+    border-color: var(--proto-border);
+    background: var(--proto-bg);
+    color: var(--proto-accent);
+    font-weight: 600;
+  }
+
+  /* Partial data banner */
+  .partial-banner {
+    position: fixed;
+    top: 58px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 19;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: var(--warn-soft);
+    border: 1px solid var(--warn-border);
+    color: var(--warn);
+    font-size: 12px;
+    backdrop-filter: blur(12px);
+    box-shadow: var(--hud-shadow);
+    max-width: calc(100vw - 32px);
+  }
+  .partial-banner.visible { display: flex; }
+
+  /* Hover tooltip */
+  #tooltip {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    display: none;
+    background: var(--popover-bg);
+    border: 1px solid var(--card-border-strong);
+    border-radius: 8px;
+    padding: 8px 10px;
+    box-shadow: var(--hud-shadow);
+    font-size: 11.5px;
+    min-width: 170px;
+    max-width: 280px;
+  }
+  #tooltip.visible { display: block; }
+  .tt-title { font-weight: 600; color: var(--fg); margin-bottom: 4px; }
+  .tt-row { display: flex; justify-content: space-between; gap: 12px; color: var(--fg-muted); }
+  .tt-row strong { color: var(--fg); font-weight: 600; }
+
+  /* ===== Right Detail / Overview Drawer ===== */
+  #drawer {
+    position: fixed;
+    top: 58px;
+    right: 12px;
+    bottom: 58px;
+    width: 348px;
+    max-width: calc(100vw - 24px);
+    z-index: 30;
+    background: var(--drawer-bg);
+    border: 1px solid var(--hud-border);
+    border-radius: 12px;
+    box-shadow: var(--hud-shadow);
+    backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    transform: translateX(380px);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  }
+  #drawer.open {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .drawer-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--divider);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .drawer-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .drawer-sub {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    margin-top: 2px;
+  }
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .drawer-foot {
+    padding: 10px 14px;
+    border-top: 1px solid var(--divider);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .btn-primary {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .btn-primary:hover { filter: brightness(1.08); }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .kpi-box {
+    background: var(--seg-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .kpi-label { font-size: 10.5px; color: var(--fg-muted); }
+  .kpi-val { font-size: 14px; font-weight: 700; color: var(--fg); margin-top: 2px; }
+
+  .sec-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .list-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .list-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--seg-bg);
+    border: 1px solid var(--card-border);
+  }
+  .list-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .list-row-bar {
+    height: 3px;
+    border-radius: 99px;
+    background: var(--track-bg);
+    overflow: hidden;
+  }
+  .list-row-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--primary);
+  }
+  .conservation-note {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    font-size: 11.5px;
+    color: var(--fg-2);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  /* ===== State Overlays (Empty / Loading / Error) ===== */
+  #state-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 80px 24px;
+    pointer-events: none;
+  }
+  #state-overlay.visible {
+    display: flex;
+    pointer-events: auto;
+  }
+  .state-box {
+    background: var(--hud-bg);
+    border: 1px solid var(--hud-border);
+    border-radius: 14px;
+    padding: 28px 32px;
+    max-width: 420px;
+    width: 100%;
+    text-align: center;
+    box-shadow: var(--hud-shadow);
+    backdrop-filter: blur(14px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .state-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--seg-bg);
+    border: 1px solid var(--card-border);
+    color: var(--primary);
+  }
+  .state-title { font-size: 15px; font-weight: 700; color: var(--fg); }
+  .state-desc { font-size: 12.5px; color: var(--fg-muted); line-height: 1.55; }
+
+  .skeleton-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(180px, 240px));
+    gap: 28px;
+    width: min(1100px, 90vw);
+  }
+  .skeleton-col { display: flex; flex-direction: column; gap: 10px; }
+  .skel-line {
+    height: 54px;
+    border-radius: 8px;
+    background: linear-gradient(90deg, var(--card-bg) 25%, var(--seg-bg) 50%, var(--card-bg) 75%);
+    background-size: 200% 100%;
+    border: 1px solid var(--card-border);
+    animation: shimmer 1.4s infinite linear;
+  }
+  .skel-head { height: 14px; width: 45%; border-radius: 4px; }
+  @keyframes shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  /* Toast */
+  #toast {
+    position: fixed;
+    top: 60px;
+    right: 16px;
+    z-index: 60;
+    background: var(--popover-bg);
+    border: 1px solid var(--primary-border);
+    color: var(--fg);
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    box-shadow: var(--hud-shadow);
+    opacity: 0;
+    transform: translateY(-6px);
+    pointer-events: none;
+    transition: opacity 0.16s, transform 0.16s;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
+
+  /* ===== Mobile Vertical List (< 768px) ===== */
+  #mobile-view {
+    display: none;
+  }
+  @media (max-width: 767px) {
+    html, body {
+      overflow-y: auto;
+      overflow-x: hidden;
+      height: auto;
+      min-height: 100%;
+    }
+    #stage, .hud-tl, .hud-tc, .hud-tr, .hud-bl, .hud-br {
+      display: none !important;
+    }
+    .proto-pill {
+      right: 12px;
+      bottom: 12px;
+      height: 34px;
+      font-size: 11px;
+    }
+    .proto-popover {
+      right: 12px;
+      bottom: 54px;
+      width: calc(100vw - 24px);
+    }
+    .partial-banner {
+      position: static;
+      transform: none;
+      margin: 8px 12px 0;
+      max-width: none;
+    }
+    #mobile-view {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      padding-bottom: 64px;
+      width: 100%;
+      max-width: 100vw;
+      overflow-x: hidden;
+    }
+    .m-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--hud-bg);
+      border-bottom: 1px solid var(--hud-border);
+      backdrop-filter: blur(14px);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .m-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .m-controls-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: 2px;
+    }
+    .m-summary {
+      margin: 10px 12px 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .m-section {
+      margin: 14px 12px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .m-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      padding: 0 2px;
+    }
+    .m-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+    }
+    .m-card.hub {
+      border-color: var(--primary-border);
+      box-shadow: inset 2px 0 0 var(--primary);
+    }
+    .m-card.offline {
+      opacity: 0.56;
+      filter: saturate(0.2);
+      border-style: dashed;
+    }
+    .m-flow-arrow {
+      text-align: center;
+      color: var(--fg-subtle);
+      font-size: 11px;
+      margin: 8px 0 -4px;
+    }
+    #drawer {
+      top: 0; right: 0; bottom: 0;
+      width: 100vw;
+      max-width: 100vw;
+      border-radius: 0;
+      border: none;
+      transform: translateX(100%);
+    }
+    #drawer.open { transform: translateX(0); }
+    #state-overlay {
+      position: fixed;
+      inset: 0;
+      background: var(--bg-canvas);
+      z-index: 18;
+    }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== Desktop Fullscreen Canvas Stage ===== -->
+<div id="stage" role="region" aria-label="网络拓扑画布">
+  <canvas id="edge-canvas"></canvas>
+  <canvas id="particle-canvas"></canvas>
+  <div id="world"></div>
+</div>
+
+<!-- ===== Floating HUD: Top-Left ===== -->
+<div class="hud hud-tl">
+  <button class="icon-btn" id="btn-back" aria-label="返回面板" title="返回面板">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+  </button>
+  <span class="hud-brand">
+    <span class="pulse-dot" id="live-dot"></span>
+    <span>网络拓扑</span>
+  </span>
+  <span class="live-badge" id="live-badge">实时 5s</span>
+</div>
+
+<!-- ===== Floating HUD: Top-Center ===== -->
+<div class="hud hud-tc">
+  <div class="seg" role="group" aria-label="显示范围" id="seg-scope">
+    <button type="button" data-scope="backbone">骨干</button>
+    <button type="button" data-scope="active" class="active">活跃</button>
+    <button type="button" data-scope="all">全量</button>
+  </div>
+  <span class="hud-sep"></span>
+  <div class="seg" role="group" aria-label="时间窗" id="seg-window">
+    <button type="button" data-win="live" class="active">实时</button>
+    <button type="button" data-win="5m">5 分钟</button>
+    <button type="button" data-win="30m">30 分钟</button>
+  </div>
+  <span class="hud-sep"></span>
+  <select class="hud-select" id="sel-user" aria-label="按用户筛选"></select>
+  <select class="hud-select" id="sel-server" aria-label="按服务器筛选"></select>
+</div>
+
+<!-- ===== Floating HUD: Top-Right ===== -->
+<div class="hud hud-tr">
+  <button class="icon-btn" id="btn-theme" aria-label="切换亮暗主题" title="切换亮暗主题"></button>
+  <button class="icon-btn" id="btn-mask" aria-label="切换脱敏显示" title="脱敏显示（隐藏真实服务器名与用户名）">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+  </button>
+  <span class="hud-sep"></span>
+  <button class="icon-btn" id="btn-overview" aria-label="打开全网总览" title="打开全网总览">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+    <span>总览</span>
+  </button>
+</div>
+
+<!-- ===== Partial Data Warning Banner ===== -->
+<div class="partial-banner" id="partial-banner" role="status">
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  <span id="partial-text">部分数据未取到：2 台服务器实时连接采集超时，另有 11% 连接未携带目标域名已归入「其他」。</span>
+</div>
+
+<!-- ===== Floating HUD: Bottom-Left Status Bar ===== -->
+<div class="hud hud-bl" id="hud-status">
+  <span class="stat-pair">在线 <strong class="mono" id="st-online">0/0</strong></span>
+  <span class="hud-sep"></span>
+  <span class="stat-pair">总吞吐 <strong class="mono" id="st-rate">0 B/s</strong></span>
+  <span class="hud-sep"></span>
+  <span class="stat-pair">连接 <strong class="mono" id="st-conns">0</strong></span>
+  <span class="hud-sep"></span>
+  <span class="legend" title="连线颜色代表目的服务分类；卡片延迟与连线中点徽标表示链路健康状态">
+    <span class="legend-item" style="color:var(--fg-2)">线色=目的分类</span>
+    <span class="legend-item"><span class="dot dot-ok"></span>正常</span>
+    <span class="legend-item"><span class="dot dot-warn"></span>高延迟</span>
+    <span class="legend-item"><span class="dot dot-err"></span>异常/丢包</span>
+  </span>
+  <span class="pill-tag pill-hub" id="st-mask-badge" style="display:none">已脱敏</span>
+</div>
+
+<!-- ===== Floating HUD: Bottom-Right Zoom & Layout ===== -->
+<div class="hud hud-br">
+  <button class="icon-btn" id="btn-zoom-in" aria-label="放大画布" title="放大">+</button>
+  <button class="icon-btn" id="btn-zoom-out" aria-label="缩小画布" title="缩小">−</button>
+  <span class="hud-sep"></span>
+  <button class="icon-btn" id="btn-fit" aria-label="适应屏幕" title="适应屏幕">适应</button>
+  <button class="icon-btn" id="btn-reset" aria-label="恢复默认布局" title="重排布局">重排</button>
+</div>
+
+<!-- ===== Prototype-Only Switcher ===== -->
+<button class="proto-pill" id="btn-proto" aria-label="打开原型演示切换面板" aria-expanded="false">
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+  <span>原型演示</span>
+</button>
+<div class="proto-popover" id="proto-popover" role="dialog" aria-label="原型演示切换">
+  <div>
+    <div class="proto-section-title">
+      <span>演示数据集（仅原型）</span>
+      <span class="mono" id="proto-fps" style="font-size:10.5px;opacity:0.85">-- fps</span>
+    </div>
+    <div class="proto-grid" id="proto-datasets">
+      <button type="button" class="proto-btn active" data-ds="default">标准 3 层（默认）</button>
+      <button type="button" class="proto-btn" data-ds="tier1">1 层（全部直连）</button>
+      <button type="button" class="proto-btn" data-ds="tier2">2 层（入口→落地）</button>
+      <button type="button" class="proto-btn" data-ds="tier4">4 层（多跳链路）</button>
+      <button type="button" class="proto-btn" data-ds="grouped60">60 台（地区分组）</button>
+      <button type="button" class="proto-btn" data-ds="stress100">100 台 · 400 线</button>
+    </div>
+  </div>
+  <div>
+    <div class="proto-section-title"><span>页面状态</span></div>
+    <div class="proto-grid" id="proto-states">
+      <button type="button" class="proto-btn active" data-st="normal">正常态</button>
+      <button type="button" class="proto-btn" data-st="warming">正在积累数据</button>
+      <button type="button" class="proto-btn" data-st="partial">部分数据未取到</button>
+      <button type="button" class="proto-btn" data-st="empty-servers">空：无服务器</button>
+      <button type="button" class="proto-btn" data-st="empty-traffic">空：无流量</button>
+      <button type="button" class="proto-btn" data-st="loading">加载中</button>
+      <button type="button" class="proto-btn" data-st="error">请求出错</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== State Overlay (Empty / Loading / Error) ===== -->
+<div id="state-overlay"></div>
+
+<!-- ===== Hover Tooltip ===== -->
+<div id="tooltip" role="tooltip"></div>
+
+<!-- ===== Right Detail / Overview Drawer ===== -->
+<aside id="drawer" aria-label="详情抽屉" aria-hidden="true">
+  <div class="drawer-head">
+    <div>
+      <div class="drawer-title" id="drawer-title">总览</div>
+      <div class="drawer-sub" id="drawer-sub"></div>
+    </div>
+    <button class="icon-btn" id="drawer-close" aria-label="关闭抽屉" title="关闭（Esc）">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot" id="drawer-foot" style="display:none"></div>
+</aside>
+
+<!-- ===== Toast ===== -->
+<div id="toast" role="status"></div>
+
+<!-- ===== Mobile Vertical Layout (< 768px) ===== -->
+<div id="mobile-view"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. Constants, Categories & SVG Icons (self-drawn linear glyphs, no logos)
+  //    Category colors strictly avoid status emerald (#34d399), warning amber (#fbbf24), and error red (#f87171).
+  // =========================================================================
+  const DEST_CATS = [
+    { id: 'apple',  name: '苹果',         sub: 'iCloud · 应用商店', dark: '#2dd4bf', light: '#0d7a6e', icon: 'apple' },
+    { id: 'cdn',    name: '全球 CDN',     sub: '边缘加速 · 防护',   dark: '#fb923c', light: '#c2410c', icon: 'cdn' },
+    { id: 'social', name: '社交与通讯',   sub: '即时通讯 · 社区',   dark: '#38bdf8', light: '#0284c7', icon: 'social' },
+    { id: 'google', name: 'Google',       sub: '视频 · 搜索 · 云盘', dark: '#60a5fa', light: '#2563eb', icon: 'google' },
+    { id: 'media',  name: '流媒体',       sub: '影视 · 音乐 · 直播', dark: '#e879f9', light: '#a21caf', icon: 'media' },
+    { id: 'cloud',  name: '云与基础设施', sub: '海外公有云 · 托管', dark: '#a78bfa', light: '#6d28d9', icon: 'cloud' },
+    { id: 'cn',     name: '国内服务',     sub: '国内站点 · 影音',   dark: '#22d3ee', light: '#0891b2', icon: 'cn' },
+    { id: 'ai',     name: 'AI 服务',      sub: '大模型 · 推理接口', dark: '#818cf8', light: '#4f46e5', icon: 'ai' },
+    { id: 'other',  name: '其他',         sub: '长尾域名 · 未分类', dark: '#94a3b8', light: '#475569', icon: 'other' },
+  ];
+  const DEST_MAP = Object.fromEntries(DEST_CATS.map(c => [c.id, c]));
+
+  const SOURCE_DEFS = [
+    { id: 'ct',       name: '中国电信',     ipsBase: 612,  colorDark: '#38bdf8', colorLight: '#0284c7' },
+    { id: 'cmcc',     name: '中国移动',     ipsBase: 488,  colorDark: '#2dd4bf', colorLight: '#0d7a6e' },
+    { id: 'cu',       name: '中国联通',     ipsBase: 274,  colorDark: '#fb923c', colorLight: '#c2410c' },
+    { id: 'cn_cloud', name: '国内云与其他', ipsBase: 146,  colorDark: '#a78bfa', colorLight: '#6d28d9' },
+    { id: 'overseas', name: '海外',         ipsBase: 219,  colorDark: '#818cf8', colorLight: '#4f46e5' },
+  ];
+
+  const USERS = [
+    { id: 'u1', name: 'demo-alice', masked: '用户 A***e' },
+    { id: 'u2', name: 'demo-bob',   masked: '用户 B***b' },
+    { id: 'u3', name: 'demo-chen',  masked: '用户 C***n' },
+    { id: 'u4', name: 'demo-lin',   masked: '用户 L***n' },
+    { id: 'u5', name: 'demo-zhou',  masked: '用户 Z***u' },
+  ];
+  const USER_MAP = Object.fromEntries(USERS.map(u => [u.id, u]));
+
+  const REGION_META = {
+    CN: { label: '中国',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#de2910"/><circle cx="3.5" cy="3.5" r="1.4" fill="#ffde00"/><circle cx="6.2" cy="2" r="0.45" fill="#ffde00"/><circle cx="7" cy="3.2" r="0.45" fill="#ffde00"/><circle cx="6.8" cy="4.7" r="0.45" fill="#ffde00"/><circle cx="5.9" cy="5.7" r="0.45" fill="#ffde00"/></svg>' },
+    HK: { label: '香港',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#d92b3a"/><circle cx="7.5" cy="5.5" r="2.6" fill="none" stroke="#fff" stroke-width="1.2" stroke-dasharray="1.5 1.1"/></svg>' },
+    JP: { label: '日本',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#f8fafc"/><circle cx="7.5" cy="5.5" r="2.7" fill="#dc2626"/></svg>' },
+    SG: { label: '新加坡', flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="5.5" fill="#e11d48"/><rect y="5.5" width="15" height="5.5" fill="#f8fafc"/><circle cx="3.8" cy="2.8" r="1.3" fill="#fff"/><circle cx="4.4" cy="2.8" r="1.1" fill="#e11d48"/></svg>' },
+    US: { label: '美国',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#f8fafc"/><rect y="0" width="15" height="1.6" fill="#dc2626"/><rect y="3.2" width="15" height="1.6" fill="#dc2626"/><rect y="6.4" width="15" height="1.6" fill="#dc2626"/><rect y="9.4" width="15" height="1.6" fill="#dc2626"/><rect width="6.8" height="6" fill="#1e3a8a"/></svg>' },
+    DE: { label: '德国',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="3.7" fill="#18181b"/><rect y="3.7" width="15" height="3.7" fill="#dc2626"/><rect y="7.4" width="15" height="3.6" fill="#facc15"/></svg>' },
+    TW: { label: '台湾',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#dc2626"/><rect width="7.2" height="5.8" fill="#1d4ed8"/><circle cx="3.6" cy="2.9" r="1.3" fill="#fff"/></svg>' },
+    UK: { label: '英国',   flag: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#1e3a8a"/><path d="M0 5.5h15M7.5 0v11" stroke="#fff" stroke-width="2.4"/><path d="M0 5.5h15M7.5 0v11" stroke="#dc2626" stroke-width="1.2"/></svg>' },
+  };
+
+  function catIconSVG(kind, color) {
+    const common = `width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
+    switch (kind) {
+      case 'apple':  return `<svg ${common}><circle cx="12" cy="14" r="6"/><path d="M12 8c0-2.5 1.8-4.2 4-4.5"/></svg>`;
+      case 'cdn':    return `<svg ${common}><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><line x1="3" y1="12" x2="21" y2="12"/></svg>`;
+      case 'social': return `<svg ${common}><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>`;
+      case 'google': return `<svg ${common}><path d="M18 12h-6"/><path d="M19.5 8.5A8.5 8.5 0 1 0 20 14"/></svg>`;
+      case 'media':  return `<svg ${common}><rect x="3" y="5" width="18" height="14" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>`;
+      case 'cloud':  return `<svg ${common}><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
+      case 'cn':     return `<svg ${common}><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
+      case 'ai':     return `<svg ${common}><path d="m12 3 2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z"/></svg>`;
+      default:       return `<svg ${common}><circle cx="12" cy="12" r="2"/><circle cx="5" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`;
+    }
+  }
+
+  // =========================================================================
+  // 2. Formatting Helpers (1024-based KiB/s & MiB/s matching ZProxy panel)
+  // =========================================================================
+  // Internal rate unit: KiB/s (integer) so conservation sums are 100% exact!
+  function fmtRate(kibps) {
+    if (kibps <= 0) return '0 B/s';
+    if (kibps < 1024) return `${Math.round(kibps)} KiB/s`;
+    const mib = kibps / 1024;
+    if (mib < 100) return `${mib.toFixed(1)} MiB/s`;
+    return `${mib.toFixed(0)} MiB/s`;
+  }
+  function fmtRateCompact(kibps) {
+    if (kibps <= 0) return '0';
+    if (kibps < 1024) return `${Math.round(kibps)}K`;
+    const mib = kibps / 1024;
+    if (mib < 100) return `${mib.toFixed(1)}M`;
+    return `${mib.toFixed(0)}M`;
+  }
+  function fmtInt(n) {
+    return Math.round(n).toLocaleString('zh-CN');
+  }
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function catColor(catId, theme) {
+    const c = DEST_MAP[catId] || DEST_MAP.other;
+    return theme === 'light' ? c.light : c.dark;
+  }
+  function healthColor(status, theme) {
+    if (status === 'offline') return theme === 'light' ? '#94a3b8' : '#4b5b6e';
+    if (status === 'error')   return theme === 'light' ? '#c42727' : '#f87171';
+    if (status === 'warn')    return theme === 'light' ? '#d97706' : '#fbbf24';
+    return theme === 'light' ? '#0d7a6e' : '#2dd4bf';
+  }
+  function maskedServerName(srv) {
+    const prefixMap = { entry: '入口', relay: '中转', core: '核心', agg: '汇聚', exit: '落地', direct: '直连' };
+    const p = prefixMap[srv.roleKey] || '服务器';
+    return `${p} ${String(srv.roleIndex).padStart(2, '0')}`;
+  }
+  function displayServerName(srv) {
+    return state.masked ? maskedServerName(srv) : srv.name;
+  }
+  function displayUserName(uid) {
+    const u = USER_MAP[uid];
+    if (!u) return uid;
+    return state.masked ? u.masked : u.name;
+  }
+
+  // Deterministic PRNG for reproducible datasets & sparklines
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // =========================================================================
+  // 3. Flow-Conserving Dataset Builder
+  //    Every dataset produces exact flow tuples (source -> serverPath -> dest).
+  //    Totals: sum(sources) === sum(exitServers) === sum(dests) ALWAYS!
+  // =========================================================================
+  function buildDataset(dsKey) {
+    const rng = mulberry32(dsKey === 'default' ? 202612 : dsKey === 'tier1' ? 1001 : dsKey === 'tier2' ? 2002 : dsKey === 'tier4' ? 4004 : dsKey === 'grouped60' ? 6060 : 9901);
+
+    let tiers = [];
+    let servers = [];
+    let flows = []; // { src, path: [srvId...], dest, kbps, conns, user, rule }
+    let staticEdges = []; // for offline servers (dashed configured links, 0 kbps)
+
+    const mkSrv = (id, name, region, tierIdx, roleKey, roleLabel, roleIndex, opts = {}) => ({
+      id, name, region, tierIdx, roleKey, roleLabel, roleIndex,
+      online: opts.online !== false,
+      latencyMs: opts.latencyMs !== undefined ? opts.latencyMs : null, // null = no probe configured
+      lossPct: opts.lossPct !== undefined ? opts.lossPct : null,
+      cpu: opts.cpu ?? Math.round(12 + rng() * 44),
+      mem: opts.mem ?? Math.round(24 + rng() * 42),
+      addr: opts.addr || `203.0.113.${10 + (servers.length % 230)}`,
+      partialTimeout: !!opts.partialTimeout,
+      idle: !!opts.idle,
+    });
+
+    if (dsKey === 'default') {
+      tiers = [
+        { key: 'entry', title: '入口服务器' },
+        { key: 'relay', title: '中转服务器' },
+        { key: 'exit',  title: '落地服务器' },
+      ];
+      servers = [
+        mkSrv('e1', 'Demo GZ 入口 1', 'CN', 0, 'entry', '入口', 1, { latencyMs: 14, lossPct: 0, cpu: 26, mem: 42, addr: '203.0.113.11' }),
+        mkSrv('e2', 'Demo SH 入口 2', 'CN', 0, 'entry', '入口', 2, { latencyMs: 18, lossPct: 0, cpu: 19, mem: 36, addr: '203.0.113.12' }),
+        mkSrv('e3', 'Demo SZ 入口 3', 'CN', 0, 'entry', '入口', 3, { latencyMs: 11, lossPct: 0, cpu: 15, mem: 31, addr: '203.0.113.13' }),
+        mkSrv('e4', 'Demo BJ 入口 4', 'CN', 0, 'entry', '入口', 4, { online: false, latencyMs: null, cpu: 0, mem: 0, addr: '203.0.113.14' }),
+        mkSrv('e5', 'Demo HZ 备用 5', 'CN', 0, 'entry', '入口', 5, { latencyMs: 21, lossPct: 0, cpu: 4, mem: 18, idle: true, addr: '203.0.113.15' }),
+
+        mkSrv('r1', 'Demo HK 中转 1', 'HK', 1, 'relay', '中转', 1, { latencyMs: 28, lossPct: 0, cpu: 31, mem: 48, addr: '198.51.100.21' }),
+        mkSrv('r2', 'Demo HK 中转 2', 'HK', 1, 'relay', '中转', 2, { latencyMs: 34, lossPct: 0.1, cpu: 22, mem: 39, addr: '198.51.100.22' }),
+        mkSrv('r3', 'Demo JP 中转 1', 'JP', 1, 'relay', '中转', 3, { latencyMs: 62, lossPct: 0, cpu: 25, mem: 41, addr: '198.51.100.23' }),
+        mkSrv('r4', 'Demo SG 中转 1', 'SG', 1, 'relay', '中转', 4, { latencyMs: 168, lossPct: 1.4, cpu: 18, mem: 35, partialTimeout: true, addr: '198.51.100.24' }),
+        mkSrv('r5', 'Demo HK 中转 3', 'HK', 1, 'relay', '中转', 5, { latencyMs: null, lossPct: null, cpu: 14, mem: 29, addr: '198.51.100.25' }),
+
+        mkSrv('x1', 'Demo US 落地 1', 'US', 2, 'exit', '落地', 1, { latencyMs: 132, lossPct: 0, cpu: 34, mem: 52, addr: '203.0.113.101' }),
+        mkSrv('x2', 'Demo JP 落地 1', 'JP', 2, 'exit', '落地', 2, { latencyMs: 54, lossPct: 0, cpu: 29, mem: 45, addr: '203.0.113.102' }),
+        mkSrv('x3', 'Demo SG 落地 1', 'SG', 2, 'exit', '落地', 3, { latencyMs: 78, lossPct: 0.2, cpu: 24, mem: 38, addr: '203.0.113.103' }),
+        mkSrv('x4', 'Demo HK 落地 1', 'HK', 2, 'exit', '落地', 4, { latencyMs: 22, lossPct: 0, cpu: 21, mem: 37, addr: '203.0.113.104' }),
+        mkSrv('x5', 'Demo DE 落地 1', 'DE', 2, 'exit', '落地', 5, { latencyMs: 186, lossPct: 0.6, cpu: 16, mem: 33, partialTimeout: true, addr: '203.0.113.105' }),
+        mkSrv('x6', 'Demo TW 落地 1', 'TW', 2, 'exit', '落地', 6, { latencyMs: null, lossPct: null, cpu: 12, mem: 28, addr: '203.0.113.106' }),
+        mkSrv('x7', 'Demo UK 备用 2', 'UK', 2, 'exit', '落地', 7, { latencyMs: 192, lossPct: 0, cpu: 3, mem: 16, idle: true, addr: '203.0.113.107' }),
+      ];
+
+      const specs = [
+        // Main 3-hop paths via hub e1
+        ['ct',       ['e1', 'r1', 'x1'], 'apple',  28400, 520, 'u1', '端口转发 · TCP/UDP :24001'],
+        ['ct',       ['e1', 'r1', 'x2'], 'cdn',    18600, 410, 'u2', '端口转发 · TCP :24002'],
+        ['ct',       ['e1', 'r2', 'x4'], 'social', 11200, 340, 'u3', '端口转发 · TCP/UDP :24003'],
+        ['ct',       ['e1', 'r3', 'x2'], 'google',  9400, 265, 'u1', '链式出站 · AnyTLS'],
+        ['cmcc',     ['e1', 'r1', 'x1'], 'apple',  19800, 390, 'u2', '端口转发 · TCP/UDP :24001'],
+        ['cmcc',     ['e1', 'r2', 'x3'], 'media',   8600, 185, 'u4', '端口转发 · TCP :24004'],
+        ['cmcc',     ['e1', 'r4', 'x3'], 'cdn',     7200, 195, 'u3', '多跳转发 · 专线 04'],
+        ['cmcc',     ['e2', 'r3', 'x2'], 'social',  6800, 210, 'u1', '端口转发 · TCP :24011'],
+        ['cmcc',     ['e2', 'r5', 'x6'], 'ai',      4200,  96, 'u5', '链式出站 · SS2022'],
+        ['cu',       ['e2', 'r3', 'x1'], 'google',  6400, 175, 'u4', '多跳转发 · 沪日美'],
+        ['cu',       ['e3', 'r2', 'x4'], 'cloud',   5100, 142, 'u2', '端口转发 · TCP :24021'],
+        ['cu',       ['e3', 'r5', 'x6'], 'cn',      3400, 128, 'u3', '端口转发 · TCP :24022'],
+        ['cn_cloud', ['e3', 'r4', 'x5'], 'cloud',   3900, 114, 'u5', '链式出站 · VLESS'],
+        ['cn_cloud', ['e1', 'r5', 'x4'], 'ai',      2900,  82, 'u1', '链式出站 · AnyTLS'],
+        ['cn_cloud', ['e2', 'r2', 'x5'], 'other',   3600, 245, 'u4', '端口转发 · TCP :24012'],
+        // Skip-column direct 2-hop (e2 -> x4) & overseas direct exit (overseas -> x1)
+        ['ct',       ['e2', 'x4'],       'cdn',     4800, 156, 'u2', '直转落地 · TCP :24018'],
+        ['overseas', ['x1'],             'apple',   4400, 118, 'u1', '直连入站 · AnyTLS :443'],
+        ['overseas', ['x2'],             'media',   3200,  92, 'u3', '直连入站 · Hysteria2 :8443'],
+        ['overseas', ['x5'],             'other',   2100, 168, 'u5', '直连入站 · Socks5 :1080'],
+      ];
+      flows = specs.map(([src, path, dest, kbps, conns, user, rule]) => ({ src, path, dest, kbps, conns, user, rule }));
+      staticEdges = [
+        { from: 'cu', to: 'e4', rule: '入口节点离线', offline: true },
+        { from: 'e4', to: 'r2', rule: '端口转发 · 已中断', offline: true },
+      ];
+    } else if (dsKey === 'tier1') {
+      tiers = [{ key: 'direct', title: '直连落地' }];
+      servers = [
+        mkSrv('d1', 'Demo HK 直连 1', 'HK', 0, 'direct', '直连落地', 1, { latencyMs: 24, lossPct: 0, cpu: 28, mem: 44, addr: '203.0.113.31' }),
+        mkSrv('d2', 'Demo JP 直连 2', 'JP', 0, 'direct', '直连落地', 2, { latencyMs: 51, lossPct: 0, cpu: 21, mem: 36, addr: '203.0.113.32' }),
+        mkSrv('d3', 'Demo SG 直连 3', 'SG', 0, 'direct', '直连落地', 3, { latencyMs: 74, lossPct: 0.1, cpu: 17, mem: 33, addr: '203.0.113.33' }),
+        mkSrv('d4', 'Demo US 直连 4', 'US', 0, 'direct', '直连落地', 4, { latencyMs: 148, lossPct: 0.4, cpu: 23, mem: 40, addr: '203.0.113.34' }),
+        mkSrv('d5', 'Demo DE 直连 5', 'DE', 0, 'direct', '直连落地', 5, { latencyMs: null, lossPct: null, cpu: 14, mem: 29, addr: '203.0.113.35' }),
+        mkSrv('d6', 'Demo TW 直连 6', 'TW', 0, 'direct', '直连落地', 6, { online: false, latencyMs: null, cpu: 0, mem: 0, addr: '203.0.113.36' }),
+      ];
+      const specs = [
+        ['ct',       ['d1'], 'apple',  24000, 420, 'u1', '直连入站 · AnyTLS :443'],
+        ['ct',       ['d2'], 'cdn',    14500, 310, 'u2', '直连入站 · Snell :50001'],
+        ['cmcc',     ['d1'], 'social', 13200, 355, 'u3', '直连入站 · AnyTLS :443'],
+        ['cmcc',     ['d3'], 'media',   9800, 220, 'u4', '直连入站 · Hysteria2 :8443'],
+        ['cu',       ['d2'], 'google',  8400, 195, 'u1', '直连入站 · VLESS :443'],
+        ['cu',       ['d4'], 'ai',      6200, 130, 'u5', '直连入站 · AnyTLS :443'],
+        ['cn_cloud', ['d3'], 'cloud',   5400, 145, 'u2', '直连入站 · SS2022 :20443'],
+        ['cn_cloud', ['d5'], 'cn',      3100, 112, 'u3', '直连入站 · Trojan :443'],
+        ['overseas', ['d4'], 'apple',   5800, 140, 'u1', '直连入站 · AnyTLS :443'],
+        ['overseas', ['d5'], 'other',   3900, 210, 'u4', '直连入站 · Socks5 :1080'],
+      ];
+      flows = specs.map(([src, path, dest, kbps, conns, user, rule]) => ({ src, path, dest, kbps, conns, user, rule }));
+      staticEdges = [{ from: 'cu', to: 'd6', rule: '服务器离线', offline: true }];
+    } else if (dsKey === 'tier2') {
+      tiers = [
+        { key: 'entry', title: '入口服务器' },
+        { key: 'exit',  title: '落地服务器' },
+      ];
+      servers = [
+        mkSrv('e1', 'Demo GZ 入口 1', 'CN', 0, 'entry', '入口', 1, { latencyMs: 13, lossPct: 0, cpu: 27, mem: 43 }),
+        mkSrv('e2', 'Demo SH 入口 2', 'CN', 0, 'entry', '入口', 2, { latencyMs: 17, lossPct: 0, cpu: 20, mem: 35 }),
+        mkSrv('e3', 'Demo SZ 入口 3', 'CN', 0, 'entry', '入口', 3, { latencyMs: 10, lossPct: 0, cpu: 16, mem: 31 }),
+        mkSrv('e4', 'Demo BJ 入口 4', 'CN', 0, 'entry', '入口', 4, { online: false, latencyMs: null, cpu: 0, mem: 0 }),
+
+        mkSrv('x1', 'Demo HK 落地 1', 'HK', 1, 'exit', '落地', 1, { latencyMs: 26, lossPct: 0, cpu: 32, mem: 49 }),
+        mkSrv('x2', 'Demo JP 落地 1', 'JP', 1, 'exit', '落地', 2, { latencyMs: 56, lossPct: 0, cpu: 26, mem: 42 }),
+        mkSrv('x3', 'Demo SG 落地 1', 'SG', 1, 'exit', '落地', 3, { latencyMs: 79, lossPct: 0.2, cpu: 22, mem: 38 }),
+        mkSrv('x4', 'Demo US 落地 1', 'US', 1, 'exit', '落地', 4, { latencyMs: 146, lossPct: 0.5, cpu: 29, mem: 47 }),
+        mkSrv('x5', 'Demo DE 落地 1', 'DE', 1, 'exit', '落地', 5, { latencyMs: null, lossPct: null, cpu: 15, mem: 30 }),
+      ];
+      const specs = [
+        ['ct',       ['e1', 'x1'], 'apple',  26500, 480, 'u1', '端口转发 · TCP/UDP :23001'],
+        ['ct',       ['e1', 'x2'], 'cdn',    16800, 360, 'u2', '端口转发 · TCP :23002'],
+        ['cmcc',     ['e1', 'x4'], 'google', 12400, 290, 'u3', '端口转发 · TCP :23003'],
+        ['cmcc',     ['e2', 'x2'], 'social', 11000, 275, 'u1', '端口转发 · TCP/UDP :23011'],
+        ['cmcc',     ['e2', 'x3'], 'media',   8200, 190, 'u4', '端口转发 · TCP :23012'],
+        ['cu',       ['e3', 'x1'], 'ai',      6900, 145, 'u5', '端口转发 · TCP :23021'],
+        ['cu',       ['e3', 'x3'], 'cloud',   5800, 152, 'u2', '端口转发 · TCP :23022'],
+        ['cn_cloud', ['e2', 'x5'], 'cn',      3600, 118, 'u3', '链式出站 · Snell'],
+        ['cn_cloud', ['e3', 'x5'], 'other',   3200, 184, 'u4', '端口转发 · TCP :23023'],
+        ['overseas', ['x4'],       'apple',   4900, 126, 'u1', '直连入站 · AnyTLS :443'],
+      ];
+      flows = specs.map(([src, path, dest, kbps, conns, user, rule]) => ({ src, path, dest, kbps, conns, user, rule }));
+      staticEdges = [{ from: 'e4', to: 'x1', rule: '端口转发 · 已中断', offline: true }];
+    } else if (dsKey === 'tier4') {
+      tiers = [
+        { key: 'entry', title: '入口服务器' },
+        { key: 'core',  title: '核心中转' },
+        { key: 'agg',   title: '区域汇聚' },
+        { key: 'exit',  title: '落地服务器' },
+      ];
+      servers = [
+        mkSrv('e1', 'Demo GZ 入口 1', 'CN', 0, 'entry', '入口', 1, { latencyMs: 12, lossPct: 0, cpu: 29, mem: 44 }),
+        mkSrv('e2', 'Demo SH 入口 2', 'CN', 0, 'entry', '入口', 2, { latencyMs: 16, lossPct: 0, cpu: 21, mem: 36 }),
+        mkSrv('e3', 'Demo SZ 入口 3', 'CN', 0, 'entry', '入口', 3, { latencyMs: 10, lossPct: 0, cpu: 17, mem: 32 }),
+        mkSrv('e4', 'Demo BJ 入口 4', 'CN', 0, 'entry', '入口', 4, { online: false, latencyMs: null, cpu: 0, mem: 0 }),
+
+        mkSrv('c1', 'Demo HK 核心 1', 'HK', 1, 'core', '核心', 1, { latencyMs: 24, lossPct: 0, cpu: 33, mem: 51 }),
+        mkSrv('c2', 'Demo HK 核心 2', 'HK', 1, 'core', '核心', 2, { latencyMs: 29, lossPct: 0, cpu: 24, mem: 40 }),
+        mkSrv('c3', 'Demo JP 核心 3', 'JP', 1, 'core', '核心', 3, { latencyMs: 58, lossPct: 0.1, cpu: 22, mem: 38 }),
+        mkSrv('c4', 'Demo SG 核心 4', 'SG', 1, 'core', '核心', 4, { latencyMs: 158, lossPct: 1.1, cpu: 19, mem: 35 }),
+
+        mkSrv('a1', 'Demo JP 汇聚 1', 'JP', 2, 'agg', '汇聚', 1, { latencyMs: 49, lossPct: 0, cpu: 27, mem: 44 }),
+        mkSrv('a2', 'Demo SG 汇聚 2', 'SG', 2, 'agg', '汇聚', 2, { latencyMs: 66, lossPct: 0, cpu: 23, mem: 39 }),
+        mkSrv('a3', 'Demo US 汇聚 3', 'US', 2, 'agg', '汇聚', 3, { latencyMs: 124, lossPct: 0.2, cpu: 25, mem: 42 }),
+        mkSrv('a4', 'Demo DE 汇聚 4', 'DE', 2, 'agg', '汇聚', 4, { latencyMs: null, lossPct: null, cpu: 15, mem: 30 }),
+
+        mkSrv('x1', 'Demo US 落地 1', 'US', 3, 'exit', '落地', 1, { latencyMs: 138, lossPct: 0, cpu: 31, mem: 48 }),
+        mkSrv('x2', 'Demo JP 落地 2', 'JP', 3, 'exit', '落地', 2, { latencyMs: 55, lossPct: 0, cpu: 26, mem: 43 }),
+        mkSrv('x3', 'Demo SG 落地 3', 'SG', 3, 'exit', '落地', 3, { latencyMs: 76, lossPct: 0, cpu: 20, mem: 36 }),
+        mkSrv('x4', 'Demo DE 落地 4', 'DE', 3, 'exit', '落地', 4, { latencyMs: 174, lossPct: 0.4, cpu: 16, mem: 31 }),
+        mkSrv('x5', 'Demo HK 落地 5', 'HK', 3, 'exit', '落地', 5, { latencyMs: 23, lossPct: 0, cpu: 18, mem: 34 }),
+      ];
+      const specs = [
+        ['ct',       ['e1', 'c1', 'a3', 'x1'], 'apple',  27200, 490, 'u1', '多跳转发 · 4 跳主干'],
+        ['ct',       ['e1', 'c1', 'a1', 'x2'], 'cdn',    17600, 380, 'u2', '多跳转发 · 粤港日'],
+        ['cmcc',     ['e1', 'c2', 'a2', 'x3'], 'social', 12400, 310, 'u3', '多跳转发 · 粤港新'],
+        ['cmcc',     ['e2', 'c3', 'a1', 'x2'], 'google',  9800, 240, 'u1', '多跳转发 · 沪日'],
+        ['cmcc',     ['e2', 'c3', 'a3', 'x1'], 'media',   7600, 175, 'u4', '链式出站 · 沪日美'],
+        ['cu',       ['e3', 'c2', 'a2', 'x3'], 'cloud',   6100, 155, 'u2', '多跳转发 · 深港新'],
+        ['cu',       ['e3', 'c4', 'a4', 'x4'], 'ai',      4800, 110, 'u5', '多跳转发 · 亚欧'],
+        ['cn_cloud', ['e2', 'c4', 'a4', 'x4'], 'cn',      3500, 122, 'u3', '端口转发 · TCP :25008'],
+        ['cn_cloud', ['e3', 'c1', 'x5'],       'other',   3900, 228, 'u4', '跨层直出 · 港落地'],
+        ['overseas', ['a3', 'x1'],             'apple',   4600, 130, 'u1', '海外接入 · 美落地'],
+      ];
+      flows = specs.map(([src, path, dest, kbps, conns, user, rule]) => ({ src, path, dest, kbps, conns, user, rule }));
+      staticEdges = [{ from: 'e4', to: 'c2', rule: '多跳转发 · 已中断', offline: true }];
+    } else if (dsKey === 'grouped60' || dsKey === 'stress100') {
+      const isStress = dsKey === 'stress100';
+      tiers = isStress
+        ? [
+            { key: 'entry', title: '入口服务器' },
+            { key: 'core',  title: '核心中转' },
+            { key: 'agg',   title: '区域汇聚' },
+            { key: 'exit',  title: '落地服务器' },
+          ]
+        : [
+            { key: 'entry', title: '入口服务器' },
+            { key: 'relay', title: '中转服务器' },
+            { key: 'exit',  title: '落地服务器' },
+          ];
+
+      const counts = isStress ? [20, 25, 25, 30] : [12, 20, 28];
+      const regPools = [
+        ['CN', 'CN', 'CN', 'HK'],
+        ['HK', 'JP', 'SG', 'TW'],
+        ['JP', 'SG', 'US', 'HK', 'DE'],
+        ['US', 'JP', 'SG', 'HK', 'DE', 'UK'],
+      ];
+      const tierServers = [];
+      counts.forEach((cnt, tIdx) => {
+        const list = [];
+        const pool = regPools[Math.min(tIdx, regPools.length - 1)];
+        const rk = tiers[tIdx].key;
+        const rl = tiers[tIdx].title.replace('服务器', '');
+        for (let i = 0; i < cnt; i++) {
+          const reg = pool[i % pool.length];
+          const id = `t${tIdx}_${i}`;
+          const isOff = i === cnt - 1 && tIdx === 0;
+          const lat = isOff ? null : (i % 7 === 6 ? null : Math.round(14 + tIdx * 26 + rng() * 90));
+          const srv = mkSrv(id, `Demo ${reg} ${rl} ${i + 1}`, reg, tIdx, rk, rl, i + 1, {
+            online: !isOff,
+            latencyMs: lat,
+            lossPct: lat ? (lat > 140 ? 1.2 : 0) : null,
+          });
+          servers.push(srv);
+          list.push(srv);
+        }
+        tierServers.push(list);
+      });
+
+      const flowCount = isStress ? 112 : 120;
+      for (let i = 0; i < flowCount; i++) {
+        const src = SOURCE_DEFS[i % SOURCE_DEFS.length].id;
+        const dest = DEST_CATS[Math.floor(Math.pow(rng(), 1.35) * DEST_CATS.length)].id;
+        const user = USERS[i % USERS.length].id;
+        const path = [];
+        for (let t = 0; t < tierServers.length; t++) {
+          const onlineList = tierServers[t].filter(s => s.online);
+          // Power-law bias so top 3-4 servers per column carry heavy traffic and rest are foldable
+          const idx = i < onlineList.length ? i % onlineList.length : Math.floor(Math.pow(rng(), 2.1) * onlineList.length);
+          path.push(onlineList[idx].id);
+        }
+        const heavy = i < 12 ? 3.5 : (i < 30 ? 1.4 : 0.35);
+        const kbps = Math.max(80, Math.round((300 + rng() * 2400) * heavy));
+        const conns = Math.max(4, Math.round(kbps / (35 + rng() * 30)));
+        flows.push({ src, path, dest, kbps, conns, user, rule: `端口转发 · 规则 #${101 + (i % 60)}` });
+      }
+    }
+
+    return { key: dsKey, tiers, servers, flows, staticEdges };
+  }
+
+  // =========================================================================
+  // 4. Application State
+  // =========================================================================
+  const state = {
+    theme: 'dark',
+    datasetKey: 'default',
+    pageState: 'normal', // normal | warming | partial | empty-servers | empty-traffic | loading | error
+    scope: 'active',     // backbone | active | all
+    timeWindow: 'live',  // live | 5m | 30m
+    filterUser: 'all',
+    filterServer: 'all',
+    masked: false,
+
+    expandedGroups: new Set(), // groupKey: `${tierIdx}:${region}`
+    customOffsets: new Map(),  // nodeId -> { dx, dy }
+    hoveredNode: null,
+    hoveredEdge: null,
+    lockedNode: null,
+    lockedEdge: null,
+    drawerMode: null, // null | 'overview' | 'node' | 'edge'
+
+    // Camera
+    camX: 0,
+    camY: 0,
+    camScale: 1,
+    savedCam: null,
+    camAnimId: null,
+    suppressHoverUntilMove: false,
+    reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    pageVisible: !document.hidden,
+  };
+
+  let rawData = buildDataset(state.datasetKey);
+  let graph = null;  // derived aggregated graph + layout
+  let edgePaths = []; // computed geometry + LUT for canvas
+  let edgeCacheDirty = true;
+  let spriteCache = new Map(); // color -> offscreen canvas sprite
+  let particles = [];
+
+  // =========================================================================
+  // 5. Graph Aggregation (Exact Flow Conservation + Grouping)
+  // =========================================================================
+  function windowFactor() {
+    if (state.timeWindow === '5m') return 0.92;
+    if (state.timeWindow === '30m') return 0.84;
+    return 1.0;
+  }
+
+  function computeGraph() {
+    const wf = windowFactor();
+    const isZeroTraffic = state.pageState === 'empty-traffic';
+    const isNoServers = state.pageState === 'empty-servers';
+
+    // 1. Filter raw flows by user/server/traffic state
+    let activeFlows = (isZeroTraffic || isNoServers) ? [] : rawData.flows.map(f => ({
+      ...f,
+      kbps: Math.round(f.kbps * wf),
+      conns: Math.max(1, Math.round(f.conns * (0.85 + 0.15 * wf))),
+    }));
+
+    if (state.filterUser !== 'all') {
+      activeFlows = activeFlows.filter(f => f.user === state.filterUser);
+    }
+    if (state.filterServer !== 'all') {
+      activeFlows = activeFlows.filter(f => f.path.includes(state.filterServer));
+    }
+
+    // Backbone scope: keep top flows covering ~78% of total volume (at least top 6)
+    if (state.scope === 'backbone' && activeFlows.length > 6) {
+      const sorted = [...activeFlows].sort((a, b) => b.kbps - a.kbps);
+      const total = sorted.reduce((s, f) => s + f.kbps, 0);
+      let acc = 0;
+      const keep = [];
+      for (const f of sorted) {
+        keep.push(f);
+        acc += f.kbps;
+        if (keep.length >= 6 && acc >= total * 0.78) break;
+      }
+      activeFlows = keep;
+    }
+
+    // 2. Aggregate sources, servers, destinations, edges from activeFlows
+    const srcMap = new Map();
+    SOURCE_DEFS.forEach(s => srcMap.set(s.id, {
+      id: `src:${s.id}`, rawId: s.id, kind: 'source', name: s.name,
+      kbps: 0, conns: 0, ips: 0, colorDark: s.colorDark, colorLight: s.colorLight,
+      servers: new Map(), dests: new Map(),
+    }));
+
+    const srvMap = new Map();
+    const srvList = isNoServers ? [] : rawData.servers;
+    srvList.forEach(s => srvMap.set(s.id, {
+      ...s,
+      id: `srv:${s.id}`, rawId: s.id, kind: 'server',
+      downKbps: 0, upKbps: 0, totalKbps: 0, conns: 0,
+      exitKbps: 0, exitConns: 0,
+      users: new Map(), dests: new Map(), upstreams: new Map(), downstreams: new Map(),
+      isHub: false,
+    }));
+
+    const destMap = new Map();
+    DEST_CATS.forEach(c => destMap.set(c.id, {
+      id: `dest:${c.id}`, rawId: c.id, kind: 'dest', name: c.name, sub: c.sub, icon: c.icon,
+      kbps: 0, conns: 0, share: 0,
+      servers: new Map(),
+      spark: [],
+    }));
+
+    // Edge accumulator: key = `${fromId}->${toId}`
+    const edgeMap = new Map();
+    const addEdge = (fromId, toId, kbps, conns, destCat, rule, offline = false) => {
+      const key = `${fromId}->${toId}`;
+      let e = edgeMap.get(key);
+      if (!e) {
+        e = {
+          id: key, from: fromId, to: toId, kbps: 0, conns: 0,
+          destWeights: new Map(), rules: new Set(), offline,
+        };
+        edgeMap.set(key, e);
+      }
+      e.kbps += kbps;
+      e.conns += conns;
+      if (destCat) e.destWeights.set(destCat, (e.destWeights.get(destCat) || 0) + kbps);
+      if (rule) e.rules.add(rule);
+    };
+
+    for (const f of activeFlows) {
+      const src = srcMap.get(f.src);
+      const dest = destMap.get(f.dest);
+      if (!src || !dest || f.path.length === 0) continue;
+
+      src.kbps += f.kbps;
+      src.conns += f.conns;
+      dest.kbps += f.kbps;
+      dest.conns += f.conns;
+
+      const firstSrv = srvMap.get(f.path[0]);
+      const lastSrv = srvMap.get(f.path[f.path.length - 1]);
+      if (firstSrv) src.servers.set(firstSrv.id, (src.servers.get(firstSrv.id) || 0) + f.kbps);
+      if (lastSrv) {
+        lastSrv.exitKbps += f.kbps;
+        lastSrv.exitConns += f.conns;
+        dest.servers.set(lastSrv.id, (dest.servers.get(lastSrv.id) || 0) + f.kbps);
+      }
+      src.dests.set(dest.id, (src.dests.get(dest.id) || 0) + f.kbps);
+
+      // Walk path: src -> srv[0] -> ... -> srv[k-1] -> dest
+      let prevId = src.id;
+      for (let i = 0; i < f.path.length; i++) {
+        const s = srvMap.get(f.path[i]);
+        if (!s) continue;
+        // Split server rate into realistic down/up (approx 62%/38% of total)
+        const downPart = Math.round(f.kbps * 0.62);
+        const upPart = f.kbps - downPart;
+        s.downKbps += downPart;
+        s.upKbps += upPart;
+        s.totalKbps += f.kbps;
+        s.conns += f.conns;
+        s.users.set(f.user, (s.users.get(f.user) || 0) + f.kbps);
+        s.dests.set(f.dest, (s.dests.get(f.dest) || 0) + f.kbps);
+        s.upstreams.set(prevId, (s.upstreams.get(prevId) || 0) + f.kbps);
+
+        addEdge(prevId, s.id, f.kbps, f.conns, f.dest, f.rule, false);
+        const nextId = i + 1 < f.path.length ? `srv:${f.path[i + 1]}` : dest.id;
+        s.downstreams.set(nextId, (s.downstreams.get(nextId) || 0) + f.kbps);
+        prevId = s.id;
+      }
+      addEdge(prevId, dest.id, f.kbps, f.conns, f.dest, f.rule, false);
+    }
+
+    // Add offline static edges when not filtered to a single user
+    if (!isNoServers && state.filterUser === 'all' && state.scope !== 'backbone') {
+      for (const se of rawData.staticEdges) {
+        const fromId = SOURCE_DEFS.some(s => s.id === se.from) ? `src:${se.from}` : `srv:${se.from}`;
+        const toId = `srv:${se.to}`;
+        if (state.filterServer !== 'all' && fromId !== `srv:${state.filterServer}` && toId !== `srv:${state.filterServer}`) continue;
+        addEdge(fromId, toId, 0, 0, null, se.rule, true);
+      }
+    }
+
+    // Source IP counts proportional to connections
+    SOURCE_DEFS.forEach(def => {
+      const s = srcMap.get(def.id);
+      s.ips = s.conns > 0 ? Math.max(1, Math.min(s.conns, Math.round(def.ipsBase * (0.35 + 0.65 * Math.min(1, s.conns / 400))))) : 0;
+    });
+
+    // Conservation Totals (exact integer equality!)
+    const totalSourceKbps = [...srcMap.values()].reduce((a, s) => a + s.kbps, 0);
+    const totalExitKbps   = [...srvMap.values()].reduce((a, s) => a + s.exitKbps, 0);
+    const totalDestKbps   = [...destMap.values()].reduce((a, d) => a + d.kbps, 0);
+    const totalConns      = [...destMap.values()].reduce((a, d) => a + d.conns, 0);
+
+    // Destination shares & deterministic sparklines
+    const sparkRng = mulberry32(4242);
+    destMap.forEach(d => {
+      d.share = totalDestKbps > 0 ? (d.kbps / totalDestKbps) * 100 : 0;
+      const pts = [];
+      const len = state.pageState === 'warming' ? 3 : 18;
+      let v = 0.55 + sparkRng() * 0.35;
+      for (let i = 0; i < len; i++) {
+        v = Math.max(0.15, Math.min(0.96, v + (sparkRng() - 0.48) * 0.24));
+        pts.push(v);
+      }
+      d.spark = pts;
+    });
+
+    // Identify Hub server (highest totalKbps among online servers)
+    let hubSrv = null;
+    srvMap.forEach(s => {
+      if (s.online && s.totalKbps > 0 && (!hubSrv || s.totalKbps > hubSrv.totalKbps)) {
+        hubSrv = s;
+      }
+    });
+    if (hubSrv) hubSrv.isHub = true;
+
+    // 3. Build visible columns (applying scope & >8 region grouping)
+    const columns = [];
+
+    // Column 0: Sources
+    let visibleSources = [...srcMap.values()];
+    if (state.scope !== 'all' && !isZeroTraffic) {
+      visibleSources = visibleSources.filter(s => s.kbps > 0);
+    }
+    visibleSources.sort((a, b) => b.kbps - a.kbps);
+    columns.push({ key: 'sources', title: '访客来源', kind: 'source', nodes: visibleSources });
+
+    // Middle columns: dynamic tiers
+    const nodeRedirect = new Map(); // raw srvId -> visible groupId (when folded)
+    rawData.tiers.forEach((tier, tIdx) => {
+      let list = [...srvMap.values()].filter(s => s.tierIdx === tIdx);
+      if (state.scope === 'backbone') {
+        list = list.filter(s => s.totalKbps > 0);
+      } else if (state.scope === 'active' && !isZeroTraffic) {
+        // Hide idle servers; keep online active servers + offline servers (so offline visual is visible)
+        list = list.filter(s => s.totalKbps > 0 || !s.online);
+      }
+      // Sort: hub first, then online by totalKbps desc, offline last
+      list.sort((a, b) => {
+        if (a.isHub !== b.isHub) return a.isHub ? -1 : 1;
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return b.totalKbps - a.totalKbps;
+      });
+
+      let colNodes = list;
+      // Group low-traffic servers by region when column has > 8 servers
+      if (list.length > 8) {
+        const topKeep = list.slice(0, 5);
+        const rest = list.slice(5);
+        const byReg = new Map();
+        for (const s of rest) {
+          if (!byReg.has(s.region)) byReg.set(s.region, []);
+          byReg.get(s.region).push(s);
+        }
+        colNodes = [...topKeep];
+        byReg.forEach((members, region) => {
+          const gKey = `${tIdx}:${region}`;
+          if (members.length === 1 || state.expandedGroups.has(gKey)) {
+            if (members.length > 1) {
+              // Add a compact collapse header card + expanded members
+              colNodes.push({
+                id: `grp:${gKey}`, kind: 'group', groupKey: gKey, region, tierIdx: tIdx,
+                expanded: true, members,
+                name: `${REGION_META[region]?.label || region} · ${members.length} 台`,
+                totalKbps: members.reduce((a, m) => a + m.totalKbps, 0),
+                conns: members.reduce((a, m) => a + m.conns, 0),
+                onlineCount: members.filter(m => m.online).length,
+              });
+            }
+            members.forEach(m => colNodes.push(m));
+          } else {
+            const grpNode = {
+              id: `grp:${gKey}`, kind: 'group', groupKey: gKey, region, tierIdx: tIdx,
+              expanded: false, members,
+              name: `${REGION_META[region]?.label || region} · ${members.length} 台`,
+              totalKbps: members.reduce((a, m) => a + m.totalKbps, 0),
+              conns: members.reduce((a, m) => a + m.conns, 0),
+              onlineCount: members.filter(m => m.online).length,
+            };
+            colNodes.push(grpNode);
+            members.forEach(m => nodeRedirect.set(m.id, grpNode.id));
+          }
+        });
+      }
+
+      columns.push({ key: `tier:${tIdx}`, title: tier.title, kind: 'server', tierIdx: tIdx, nodes: colNodes, rawCount: list.length });
+    });
+
+    // Rightmost column: Destinations
+    let visibleDests = [...destMap.values()];
+    if (state.scope === 'backbone') {
+      visibleDests = visibleDests.filter(d => d.kbps > 0);
+    }
+    visibleDests.sort((a, b) => b.kbps - a.kbps);
+    columns.push({ key: 'dests', title: '目的服务', kind: 'dest', nodes: visibleDests });
+
+    // 4. Remap edges through folded groups and merge duplicates
+    const visibleNodeMap = new Map();
+    columns.forEach((col, cIdx) => {
+      col.nodes.forEach((n, rIdx) => {
+        n.colIdx = cIdx;
+        n.rowIdx = rIdx;
+        visibleNodeMap.set(n.id, n);
+      });
+    });
+
+    const mergedEdges = new Map();
+    edgeMap.forEach(e => {
+      const fromId = nodeRedirect.get(e.from) || e.from;
+      const toId = nodeRedirect.get(e.to) || e.to;
+      if (fromId === toId) return;
+      if (!visibleNodeMap.has(fromId) || !visibleNodeMap.has(toId)) return;
+      const key = `${fromId}->${toId}`;
+      let me = mergedEdges.get(key);
+      if (!me) {
+        me = {
+          id: key, from: fromId, to: toId,
+          kbps: 0, conns: 0, destWeights: new Map(), rules: new Set(),
+          offline: e.offline,
+        };
+        mergedEdges.set(key, me);
+      }
+      me.kbps += e.kbps;
+      me.conns += e.conns;
+      if (!e.offline) me.offline = false;
+      e.destWeights.forEach((w, cat) => me.destWeights.set(cat, (me.destWeights.get(cat) || 0) + w));
+      e.rules.forEach(r => me.rules.add(r));
+    });
+
+    const edges = [...mergedEdges.values()].map(e => {
+      let dominantCat = null;
+      let bestW = -1;
+      e.destWeights.forEach((w, cat) => {
+        if (w > bestW) { bestW = w; dominantCat = cat; }
+      });
+      const fromNode = visibleNodeMap.get(e.from);
+      const toNode = visibleNodeMap.get(e.to);
+      // Determine health status of edge
+      let health = 'ok';
+      if (e.offline || (fromNode && fromNode.online === false) || (toNode && toNode.online === false)) {
+        health = 'offline';
+      } else if ((fromNode && fromNode.lossPct >= 1) || (toNode && toNode.lossPct >= 1)) {
+        health = 'error';
+      } else if ((fromNode && fromNode.latencyMs >= 150) || (toNode && toNode.latencyMs >= 150)) {
+        health = 'warn';
+      }
+      return {
+        ...e,
+        dominantCat,
+        health,
+        rulesList: [...e.rules],
+        fromCol: fromNode.colIdx,
+        toCol: toNode.colIdx,
+      };
+    });
+
+    // Online server counts
+    const onlineCount = srvList.filter(s => s.online).length;
+    const totalServers = srvList.length;
+
+    return {
+      columns,
+      nodes: visibleNodeMap,
+      allServers: srvMap,
+      allSources: srcMap,
+      allDests: destMap,
+      edges,
+      totals: {
+        sourceKbps: totalSourceKbps,
+        exitKbps: totalExitKbps,
+        destKbps: totalDestKbps,
+        conns: totalConns,
+        onlineServers: onlineCount,
+        totalServers,
+      },
+    };
+  }
+
+  // =========================================================================
+  // 6. Layout Engine (Zero Card Overlap, Clean Inter-Column Channels)
+  // =========================================================================
+  function layoutGraph() {
+    if (!graph) return;
+    const cols = graph.columns;
+    const numCols = cols.length;
+
+    // Adaptive column widths & gutters so 1-tier, 2-tier, 3-tier, 4-tier all utilize >= 88% width
+    // on both 1440px and 1920px viewports without stretching curves flat.
+    const isWide = window.innerWidth >= 1700;
+    const colWidths = cols.map(c => {
+      if (numCols === 3) {
+        // 1-tier (Source -> Direct -> Dest)
+        if (c.kind === 'source') return isWide ? 250 : 232;
+        if (c.kind === 'dest') return isWide ? 286 : 268;
+        return isWide ? 314 : 292;
+      }
+      if (numCols === 4) {
+        // 2-tier (Source -> Entry -> Exit -> Dest)
+        if (c.kind === 'source') return isWide ? 228 : 216;
+        if (c.kind === 'dest') return isWide ? 268 : 256;
+        return isWide ? 262 : 248;
+      }
+      if (numCols === 5) {
+        // 3-tier (default)
+        if (c.kind === 'source') return isWide ? 204 : 196;
+        if (c.kind === 'dest') return isWide ? 244 : 234;
+        return isWide ? 232 : 224;
+      }
+      // 4-tier (6 cols)
+      if (c.kind === 'source') return isWide ? 196 : 188;
+      if (c.kind === 'dest') return isWide ? 236 : 226;
+      return isWide ? 214 : 206;
+    });
+    const gutter = numCols === 3
+      ? (isWide ? 260 : 236)
+      : numCols === 4
+        ? (isWide ? 148 : 118)
+        : numCols === 5
+          ? (isWide ? 92 : 72)
+          : (isWide ? 68 : 50);
+    const startX = 24;
+    const topHeaderY = 14;
+    const cardsStartY = 66;
+    const cardGap = 8;
+
+    let curX = startX;
+    const colMeta = [];
+
+    cols.forEach((col, cIdx) => {
+      const w = colWidths[cIdx];
+      let y = cardsStartY;
+
+      if (col.kind === 'dest') {
+        col.summaryBox = { x: curX, y, w, h: 46 };
+        y += 46 + 8;
+      }
+
+      const colTop = y;
+      col.nodes.forEach(n => {
+        let h = 50;
+        if (n.kind === 'source') h = 52;
+        else if (n.kind === 'dest') h = 62;
+        else if (n.kind === 'group') h = n.expanded ? 34 : 52;
+        else if (n.kind === 'server') h = n.isHub ? 86 : 54;
+
+        const off = state.customOffsets.get(n.id) || { dx: 0, dy: 0 };
+        n.baseX = curX;
+        n.baseY = y;
+        n.x = curX + off.dx;
+        n.y = y + off.dy;
+        n.w = w;
+        n.h = h;
+        n.cx = n.x + w / 2;
+        n.cy = n.y + h / 2;
+        y += h + cardGap;
+      });
+
+      const colBottom = Math.max(colTop + 60, y - cardGap);
+      col.x = curX;
+      col.w = w;
+      col.headerY = topHeaderY;
+      col.minY = col.summaryBox ? col.summaryBox.y : colTop;
+      col.maxY = colBottom;
+      colMeta.push({ x: curX, w, minY: col.minY, maxY: col.maxY });
+
+      curX += w + gutter;
+    });
+
+    // Vertically center shorter columns relative to tallest column for balanced ops-wall look
+    const maxColHeight = Math.max(...cols.map(c => c.maxY - cardsStartY), 300);
+    cols.forEach(col => {
+      const colH = col.maxY - cardsStartY;
+      if (col.kind !== 'dest' && colH < maxColHeight - 40) {
+        const shift = Math.round((maxColHeight - colH) * 0.42);
+        col.nodes.forEach(n => {
+          n.baseY += shift;
+          n.y += shift;
+          n.cy += shift;
+        });
+        col.minY += shift;
+        col.maxY += shift;
+      }
+    });
+
+    graph.bounds = {
+      minX: startX - 16,
+      minY: 0,
+      maxX: curX - gutter + 24,
+      maxY: Math.max(...cols.map(c => c.maxY)) + 44,
+      gutter,
+      colMeta,
+    };
+
+    computeEdgeGeometry();
+  }
+
+  // =========================================================================
+  // 7. Edge Routing & LUT Precomputation (Never Crosses Any Card!)
+  // =========================================================================
+  function computeEdgeGeometry() {
+    if (!graph) return;
+    const cols = graph.columns;
+    const gutter = graph.bounds.gutter;
+
+    // Sort outgoing & incoming edges per node by peer Y to minimize crossings
+    const outMap = new Map();
+    const inMap = new Map();
+    graph.edges.forEach(e => {
+      if (!outMap.has(e.from)) outMap.set(e.from, []);
+      if (!inMap.has(e.to)) inMap.set(e.to, []);
+      outMap.get(e.from).push(e);
+      inMap.get(e.to).push(e);
+    });
+    outMap.forEach(list => list.sort((a, b) => graph.nodes.get(a.to).cy - graph.nodes.get(b.to).cy));
+    inMap.forEach(list => list.sort((a, b) => graph.nodes.get(a.from).cy - graph.nodes.get(b.from).cy));
+
+    const anchorY = (node, list, edge) => {
+      const idx = list.indexOf(edge);
+      const count = list.length;
+      const pad = Math.min(12, node.h * 0.24);
+      if (count <= 1) return node.cy;
+      const span = Math.max(4, node.h - pad * 2);
+      return node.y + pad + (span * idx) / (count - 1);
+    };
+
+    // Track highway lanes for skip-column edges
+    // Place top highway strictly BELOW column headers (y >= 42) and ABOVE intermediate column cards!
+    let topLane = 0;
+    let botLane = 0;
+    const globalMaxY = Math.max(...cols.map(c => c.maxY));
+
+    // Also compute global max rate for log-width scaling
+    const maxKbps = Math.max(1000, ...graph.edges.map(e => e.kbps));
+
+    // Expand bounds if skip-column highways go above/below
+    let minHighY = graph.bounds.minY;
+    let maxHighY = graph.bounds.maxY;
+
+    edgePaths = graph.edges.map((e, eIdx) => {
+      const src = graph.nodes.get(e.from);
+      const dst = graph.nodes.get(e.to);
+      const x1 = src.x + src.w;
+      const y1 = anchorY(src, outMap.get(e.from), e);
+      const x2 = dst.x;
+      const y2 = anchorY(dst, inMap.get(e.to), e);
+
+      const width = e.offline
+        ? 1.1
+        : 0.95 + (Math.log1p(e.kbps) / Math.log1p(maxKbps)) * 2.1;
+
+      const isSkip = dst.colIdx > src.colIdx + 1 || dst.colIdx < src.colIdx;
+      let pts = []; // sampled polyline points [{x, y, len}]
+
+      if (!isSkip && x2 > x1 + 8) {
+        // Adjacent-column smooth bundled cubic Bezier strictly inside [x1, x2]
+        const dx = x2 - x1;
+        // Slight lane bundling offset so nearby edges form crisp parallel ribbons
+        const outList = outMap.get(e.from);
+        const laneShift = ((outList.indexOf(e) - (outList.length - 1) / 2) * 2.2);
+        const cx1 = x1 + Math.max(10, Math.min(dx - 10, dx * 0.46 + laneShift));
+        const cx2 = x2 - Math.max(10, Math.min(dx - 10, dx * 0.46 - laneShift));
+        pts = sampleCubic(x1, y1, cx1, y1, cx2, y2, x2, y2, 26);
+      } else {
+        // Skip-column edge: compute tightest top/bottom clearance of intermediate columns only
+        const cLo = Math.min(src.colIdx, dst.colIdx) + 1;
+        const cHi = Math.max(src.colIdx, dst.colIdx) - 1;
+        let interMinY = Infinity, interMaxY = -Infinity;
+        for (let ci = cLo; ci <= cHi; ci++) {
+          if (cols[ci]) {
+            interMinY = Math.min(interMinY, cols[ci].minY);
+            interMaxY = Math.max(interMaxY, cols[ci].maxY);
+          }
+        }
+        if (!isFinite(interMinY)) { interMinY = 66; interMaxY = globalMaxY; }
+
+        const srcCol = cols[src.colIdx];
+        const srcColMid = (srcCol.minY + srcCol.maxY) / 2;
+        // Origin in lower half of its column prefers bottom highway; upper half prefers top highway
+        const useTop = y1 <= srcColMid;
+        const lane = useTop ? topLane++ : botLane++;
+        // Keep top highway cleanly between header bottom (y=36) and intermediate cards top (interMinY)
+        const baseTop = Math.max(42, interMinY - 16);
+        const highwayY = useTop
+          ? Math.max(38, baseTop - lane * 5.5)
+          : (interMaxY + 18 + lane * 5.5);
+
+        minHighY = Math.min(minHighY, highwayY - 12);
+        maxHighY = Math.max(maxHighY, highwayY + 12);
+
+        // Keep vertical riser tight near origin/destination cards (separated from central Bezier bundle)
+        const gPad = 10 + (lane % 4) * 4.2;
+        const gx1 = x1 + Math.min(gPad, gutter * 0.24);
+        const gx2 = x2 - Math.min(gPad, gutter * 0.24);
+
+        const waypoints = [
+          { x: x1, y: y1 },
+          { x: gx1, y: y1 },
+          { x: gx1, y: highwayY },
+          { x: gx2, y: highwayY },
+          { x: gx2, y: y2 },
+          { x: x2, y: y2 },
+        ];
+        pts = sampleRoundedPolyline(waypoints, 9);
+      }
+
+      // Compute cumulative arc length
+      let totalLen = 0;
+      pts[0].len = 0;
+      for (let i = 1; i < pts.length; i++) {
+        totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        pts[i].len = totalLen;
+      }
+
+      return { edge: e, pts, totalLen, width, isSkip, idx: eIdx };
+    });
+
+    graph.bounds.minY = Math.min(graph.bounds.minY, minHighY);
+    graph.bounds.maxY = Math.max(graph.bounds.maxY, maxHighY);
+
+    rebuildParticles();
+    edgeCacheDirty = true;
+  }
+
+  function sampleCubic(x0, y0, x1, y1, x2, y2, x3, y3, steps) {
+    const out = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      const x = u*u*u*x0 + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x3;
+      const y = u*u*u*y0 + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y3;
+      out.push({ x, y, len: 0 });
+    }
+    return out;
+  }
+
+  function sampleRoundedPolyline(wp, radius) {
+    const out = [{ x: wp[0].x, y: wp[0].y, len: 0 }];
+    for (let i = 1; i < wp.length - 1; i++) {
+      const p0 = wp[i - 1], p1 = wp[i], p2 = wp[i + 1];
+      const v1x = p0.x - p1.x, v1y = p0.y - p1.y;
+      const v2x = p2.x - p1.x, v2y = p2.y - p1.y;
+      const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      if (l1 < 0.5 || l2 < 0.5) continue;
+      const r = Math.min(radius, l1 * 0.45, l2 * 0.45);
+      const ax = p1.x + (v1x / l1) * r, ay = p1.y + (v1y / l1) * r;
+      const bx = p1.x + (v2x / l2) * r, by = p1.y + (v2y / l2) * r;
+      out.push({ x: ax, y: ay, len: 0 });
+      // Quadratic arc through p1
+      const segs = 5;
+      for (let s = 1; s <= segs; s++) {
+        const t = s / segs, u = 1 - t;
+        out.push({
+          x: u*u*ax + 2*u*t*p1.x + t*t*bx,
+          y: u*u*ay + 2*u*t*p1.y + t*t*by,
+          len: 0,
+        });
+      }
+    }
+    const last = wp[wp.length - 1];
+    out.push({ x: last.x, y: last.y, len: 0 });
+    return out;
+  }
+
+  function sampleAtDist(ep, dist) {
+    const pts = ep.pts;
+    if (dist <= 0) return { x: pts[0].x, y: pts[0].y, dx: pts[1].x - pts[0].x, dy: pts[1].y - pts[0].y };
+    if (dist >= ep.totalLen) {
+      const n = pts.length;
+      return { x: pts[n - 1].x, y: pts[n - 1].y, dx: pts[n - 1].x - pts[n - 2].x, dy: pts[n - 1].y - pts[n - 2].y };
+    }
+    // Binary search
+    let lo = 0, hi = pts.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].len <= dist) lo = mid; else hi = mid;
+    }
+    const a = pts[lo], b = pts[hi];
+    const seg = b.len - a.len || 1;
+    const f = (dist - a.len) / seg;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, dx: b.x - a.x, dy: b.y - a.y };
+  }
+
+  // =========================================================================
+  // 8. Upstream / Downstream Path Highlight Computation
+  // =========================================================================
+  function getFocusSet() {
+    const focusNodeId = state.lockedNode || state.hoveredNode;
+    const focusEdgeId = state.lockedEdge || state.hoveredEdge;
+    if (!focusNodeId && !focusEdgeId) return null;
+
+    const nodes = new Set();
+    const edges = new Set();
+
+    if (focusEdgeId) {
+      const e = graph.edges.find(x => x.id === focusEdgeId);
+      if (e) {
+        edges.add(e.id);
+        nodes.add(e.from);
+        nodes.add(e.to);
+      }
+      return { nodes, edges };
+    }
+
+    // BFS upstream + BFS downstream from focusNodeId
+    nodes.add(focusNodeId);
+    const outAdj = new Map();
+    const inAdj = new Map();
+    graph.edges.forEach(e => {
+      if (!outAdj.has(e.from)) outAdj.set(e.from, []);
+      if (!inAdj.has(e.to)) inAdj.set(e.to, []);
+      outAdj.get(e.from).push(e);
+      inAdj.get(e.to).push(e);
+    });
+
+    const qUp = [focusNodeId];
+    const seenUp = new Set([focusNodeId]);
+    while (qUp.length) {
+      const cur = qUp.shift();
+      for (const e of (inAdj.get(cur) || [])) {
+        edges.add(e.id);
+        nodes.add(e.from);
+        if (!seenUp.has(e.from)) { seenUp.add(e.from); qUp.push(e.from); }
+      }
+    }
+    const qDn = [focusNodeId];
+    const seenDn = new Set([focusNodeId]);
+    while (qDn.length) {
+      const cur = qDn.shift();
+      for (const e of (outAdj.get(cur) || [])) {
+        edges.add(e.id);
+        nodes.add(e.to);
+        if (!seenDn.has(e.to)) { seenDn.add(e.to); qDn.push(e.to); }
+      }
+    }
+    return { nodes, edges };
+  }
+
+  // =========================================================================
+  // 9. Particles & Luminous Glow Sprite Atlas
+  // =========================================================================
+  function getGlowSprite(color, isDark) {
+    const key = `${color}|${isDark ? 1 : 0}`;
+    if (spriteCache.has(key)) return spriteCache.get(key);
+    const size = 24;
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const g = c.getContext('2d');
+    const r = size / 2;
+    const grad = g.createRadialGradient(r, r, 0.5, r, r, r);
+    if (isDark) {
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.24, color);
+      grad.addColorStop(0.55, hexToRgba(color, 0.35));
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+    } else {
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.32, color);
+      grad.addColorStop(0.65, hexToRgba(color, 0.25));
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+    }
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    spriteCache.set(key, c);
+    return c;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const h = hex.replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map(x => x + x).join('') : h, 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  function edgeColor(e, theme) {
+    // Active edges ALWAYS use destination category color (no conflict with health status colors);
+    // health anomalies (warn/error) are shown via explicit midpoint status markers!
+    if (e.health === 'offline') return healthColor('offline', theme);
+    if (e.dominantCat) return catColor(e.dominantCat, theme);
+    return theme === 'light' ? '#0d7a6e' : '#2dd4bf';
+  }
+
+  function rebuildParticles() {
+    particles = [];
+    if (!edgePaths.length) return;
+    const isDark = state.theme === 'dark';
+    const maxKbps = Math.max(1000, ...edgePaths.map(ep => ep.edge.kbps));
+    const dense = edgePaths.length > 150;
+    const rng = mulberry32(777);
+
+    // On very dense graphs (>150 edges), animate top 240 trunks so even software Canvas2D stays >= 50fps
+    const sourceList = dense
+      ? [...edgePaths].filter(ep => !ep.edge.offline && ep.edge.kbps > 0 && ep.totalLen >= 8)
+          .sort((a, b) => b.edge.kbps - a.edge.kbps)
+          .slice(0, 240)
+      : edgePaths;
+
+    sourceList.forEach(ep => {
+      if (ep.edge.offline || ep.edge.kbps <= 0 || ep.totalLen < 8) return;
+      const ratio = Math.log1p(ep.edge.kbps) / Math.log1p(maxKbps);
+      const count = dense ? 1 : Math.max(1, Math.round(1 + ratio * 3.5));
+      const speed = 38 + ratio * 95; // px/sec in world coordinates
+      const fwdCol = edgeColor(ep.edge, state.theme);
+      const revCol = isDark ? '#7dd3fc' : '#0284c7';
+      const fwdSprite = getGlowSprite(fwdCol, isDark);
+      const revSprite = getGlowSprite(revCol, isDark);
+      for (let i = 0; i < count; i++) {
+        // Bidirectional: ~28% reverse (uplink/return) particles with subtle size distinction
+        const reverse = !dense && count >= 2 && i === count - 1;
+        particles.push({
+          ep,
+          phase: (i / count + rng() * 0.25) % 1,
+          speed: reverse ? speed * 0.78 : speed,
+          dir: reverse ? -1 : 1,
+          size: reverse ? 7 : (9 + ratio * 5),
+          col: reverse ? revCol : fwdCol,
+          sprite: reverse ? revSprite : fwdSprite,
+        });
+      }
+    });
+  }
+
+  // =========================================================================
+  // 10. Dual-Canvas Rendering (Static Edge Layer + Lightweight 60fps Particle Layer)
+  // =========================================================================
+  const edgeCanvas = document.getElementById('edge-canvas');
+  const edgeCtx = edgeCanvas.getContext('2d');
+  const partCanvas = document.getElementById('particle-canvas');
+  const partCtx = partCanvas.getContext('2d');
+  let viewW = window.innerWidth, viewH = window.innerHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resizeCanvas() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    edgeCanvas.width = Math.round(viewW * dpr);
+    edgeCanvas.height = Math.round(viewH * dpr);
+    // Keep animated particle layer at 1x CSS pixels (soft radial glow sprites look identical at 1x
+    // while avoiding 4x software clearRect overhead on 1920x1080 HiDPI displays).
+    partCanvas.width = Math.round(viewW);
+    partCanvas.height = Math.round(viewH);
+    partCanvas._dpr = 1;
+    edgeCacheDirty = true;
+  }
+
+  function redrawStaticEdges() {
+    edgeCacheDirty = false;
+    const g = edgeCtx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, edgeCanvas.width, edgeCanvas.height);
+
+    if (!edgePaths.length || state.pageState === 'empty-servers' || state.pageState === 'loading' || state.pageState === 'error') {
+      return;
+    }
+
+    const isDark = state.theme === 'dark';
+    const focus = getFocusSet();
+    const isDense = edgePaths.length > 90;
+
+    g.setTransform(dpr * state.camScale, 0, 0, dpr * state.camScale, dpr * state.camX, dpr * state.camY);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+
+    // Pass 1: subtle luminous under-glow for active/highlighted edges in dark mode
+    if (isDark && (!isDense || focus)) {
+      g.save();
+      g.globalCompositeOperation = 'lighter';
+      for (const ep of edgePaths) {
+        if (ep.edge.offline || ep.edge.kbps <= 0) continue;
+        const isLit = !focus || focus.edges.has(ep.edge.id);
+        if (!isLit) continue;
+        const col = edgeColor(ep.edge, state.theme);
+        g.strokeStyle = hexToRgba(col, focus ? 0.24 : 0.11);
+        g.lineWidth = ep.width * (focus ? 3.2 : 2.4);
+        tracePoints(g, ep.pts);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // Pass 2: crisp main curves
+    for (const ep of edgePaths) {
+      const col = edgeColor(ep.edge, state.theme);
+      const isLit = !focus || focus.edges.has(ep.edge.id);
+      const baseAlpha = isDense ? (isDark ? 0.24 : 0.30) : (isDark ? 0.46 : 0.56);
+      const alpha = ep.edge.offline
+        ? (isLit ? 0.45 : 0.10)
+        : (focus ? (isLit ? 0.92 : 0.07) : baseAlpha);
+
+      g.strokeStyle = hexToRgba(col, alpha);
+      g.lineWidth = focus && isLit ? Math.max(ep.width * 1.25, 1.8) : (isDense ? ep.width * 0.8 : ep.width);
+      g.setLineDash(ep.edge.offline ? [5, 5] : (ep.edge.health === 'error' ? [10, 4] : []));
+      tracePoints(g, ep.pts);
+      g.stroke();
+
+      // Explicit midpoint status marker for high-latency (warn) or packet-loss (error) edges
+      if (!isDense && isLit && (ep.edge.health === 'warn' || ep.edge.health === 'error') && ep.totalLen > 42) {
+        drawEdgeHealthBadge(g, ep, ep.edge.health, state.theme);
+      }
+
+      // If prefers-reduced-motion, draw directional arrowheads on active edges
+      if (state.reducedMotion && !ep.edge.offline && ep.edge.kbps > 0 && isLit) {
+        drawArrowhead(g, ep, 0.52, col, alpha);
+      }
+    }
+    g.setLineDash([]);
+  }
+
+  function drawEdgeHealthBadge(g, ep, health, theme) {
+    const pos = sampleAtDist(ep, ep.totalLen * 0.5);
+    const col = healthColor(health, theme);
+    const bg = theme === 'dark' ? '#0d131a' : '#ffffff';
+    const r = 5.5;
+    g.save();
+    g.setLineDash([]);
+    g.beginPath();
+    g.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+    g.fillStyle = bg;
+    g.fill();
+    g.lineWidth = 1.3;
+    g.strokeStyle = col;
+    g.stroke();
+
+    g.strokeStyle = col;
+    g.fillStyle = col;
+    g.lineWidth = 1.4;
+    if (health === 'warn') {
+      // '!' icon
+      g.beginPath();
+      g.moveTo(pos.x, pos.y - 2.6);
+      g.lineTo(pos.x, pos.y + 0.6);
+      g.stroke();
+      g.beginPath();
+      g.arc(pos.x, pos.y + 2.5, 0.8, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      // 'x' icon
+      g.beginPath();
+      g.moveTo(pos.x - 2.2, pos.y - 2.2);
+      g.lineTo(pos.x + 2.2, pos.y + 2.2);
+      g.moveTo(pos.x + 2.2, pos.y - 2.2);
+      g.lineTo(pos.x - 2.2, pos.y + 2.2);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  function tracePoints(g, pts) {
+    g.beginPath();
+    g.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+  }
+
+  function drawArrowhead(g, ep, frac, col, alpha) {
+    const s = sampleAtDist(ep, ep.totalLen * frac);
+    const ang = Math.atan2(s.dy, s.dx);
+    const sz = 5;
+    g.save();
+    g.translate(s.x, s.y);
+    g.rotate(ang);
+    g.fillStyle = hexToRgba(col, Math.min(1, alpha + 0.3));
+    g.beginPath();
+    g.moveTo(sz, 0);
+    g.lineTo(-sz * 0.7, -sz * 0.55);
+    g.lineTo(-sz * 0.7, sz * 0.55);
+    g.closePath();
+    g.fill();
+    g.restore();
+  }
+
+  let lastTs = 0;
+  let fpsFrames = 0;
+  let fpsLast = performance.now();
+  let currentFPS = 60;
+  let rafId = null;
+
+  function renderFrame(ts) {
+    rafId = requestAnimationFrame(renderFrame);
+    if (!state.pageVisible || window.innerWidth < 768) {
+      lastTs = ts;
+      return;
+    }
+    const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+    lastTs = ts;
+
+    fpsFrames++;
+    if (ts - fpsLast >= 600) {
+      currentFPS = Math.round((fpsFrames * 1000) / (ts - fpsLast));
+      fpsFrames = 0;
+      fpsLast = ts;
+      const fpsEl = document.getElementById('proto-fps');
+      if (fpsEl) fpsEl.textContent = `${currentFPS} fps`;
+    }
+
+    if (edgeCacheDirty) redrawStaticEdges();
+
+    partCtx.setTransform(1, 0, 0, 1, 0, 0);
+    partCtx.clearRect(0, 0, partCanvas.width, partCanvas.height);
+
+    if (state.reducedMotion || !particles.length || state.pageState === 'empty-servers' || state.pageState === 'empty-traffic' || state.pageState === 'loading' || state.pageState === 'error') {
+      return;
+    }
+
+    const isDark = state.theme === 'dark';
+    const focus = getFocusSet();
+    const isDense = edgePaths.length > 150;
+
+    partCtx.setTransform(state.camScale, 0, 0, state.camScale, state.camX, state.camY);
+    if (isDark && !isDense) partCtx.globalCompositeOperation = 'lighter';
+
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      p.phase += (p.dir * p.speed * dt) / p.ep.totalLen;
+      if (p.phase > 1) p.phase -= 1;
+      else if (p.phase < 0) p.phase += 1;
+
+      if (focus && !focus.edges.has(p.ep.edge.id)) continue;
+
+      const dist = p.phase * p.ep.totalLen;
+      const pos = sampleAtDist(p.ep, dist);
+
+      if (!isDense) {
+        const tailDist = Math.max(0, Math.min(p.ep.totalLen, dist - p.dir * 12));
+        const tail = sampleAtDist(p.ep, tailDist);
+        partCtx.strokeStyle = hexToRgba(p.col, isDark ? 0.55 : 0.45);
+        partCtx.lineWidth = p.dir < 0 ? 1.1 : 1.6;
+        partCtx.beginPath();
+        partCtx.moveTo(tail.x, tail.y);
+        partCtx.lineTo(pos.x, pos.y);
+        partCtx.stroke();
+      }
+
+      const half = p.size * 0.5;
+      partCtx.drawImage(p.sprite, pos.x - half, pos.y - half, p.size, p.size);
+    }
+    partCtx.globalCompositeOperation = 'source-over';
+  }
+
+  // =========================================================================
+  // 11. DOM Rendering (Cards, Column Headers, HUD, Mobile View)
+  // =========================================================================
+  const worldEl = document.getElementById('world');
+  const stageEl = document.getElementById('stage');
+
+  function applyCameraTransform() {
+    worldEl.style.transform = `translate3d(${state.camX}px, ${state.camY}px, 0) scale(${state.camScale})`;
+    const gridSz = 24 * state.camScale;
+    stageEl.style.backgroundSize = `${gridSz}px ${gridSz}px`;
+    stageEl.style.backgroundPosition = `${state.camX}px ${state.camY}px`;
+    edgeCacheDirty = true;
+  }
+
+  function stopCameraAnim() {
+    if (state.camAnimId) {
+      cancelAnimationFrame(state.camAnimId);
+      state.camAnimId = null;
+    }
+  }
+
+  function animateCameraTo(tx, ty, ts, durationMs = 220) {
+    stopCameraAnim();
+    if (state.reducedMotion || durationMs <= 0) {
+      state.camX = tx; state.camY = ty; state.camScale = ts;
+      applyCameraTransform();
+      return;
+    }
+    const sx = state.camX, sy = state.camY, ss = state.camScale;
+    const t0 = performance.now();
+    function step(now) {
+      const p = Math.min(1, (now - t0) / durationMs);
+      const ease = 1 - Math.pow(1 - p, 3);
+      state.camX = sx + (tx - sx) * ease;
+      state.camY = sy + (ty - sy) * ease;
+      state.camScale = ss + (ts - ss) * ease;
+      applyCameraTransform();
+      if (p < 1) state.camAnimId = requestAnimationFrame(step);
+      else state.camAnimId = null;
+    }
+    state.camAnimId = requestAnimationFrame(step);
+  }
+
+  function computeFitCamera(withDrawer = !!state.drawerMode) {
+    if (!graph || !graph.bounds) return { x: 0, y: 0, scale: 1 };
+    const b = graph.bounds;
+    const padLeft = 20;
+    const padRight = withDrawer ? 372 : 20;
+    const padTop = 60;
+    const padBottom = 56;
+    const availW = Math.max(280, window.innerWidth - padLeft - padRight);
+    const availH = Math.max(240, window.innerHeight - padTop - padBottom);
+    const gw = Math.max(200, b.maxX - b.minX);
+    const gh = Math.max(200, b.maxY - b.minY);
+    const maxScale = (!withDrawer && window.innerWidth >= 1700) ? 1.26 : 1.08;
+    const scale = Math.min(maxScale, Math.max(0.28, Math.min(availW / gw, availH / gh)));
+    const x = Math.round(padLeft + (availW - gw * scale) / 2 - b.minX * scale);
+    const y = Math.round(padTop + (availH - gh * scale) / 2 - b.minY * scale);
+    return { x, y, scale };
+  }
+
+  function fitToScreen(animate = false) {
+    const cam = computeFitCamera(!!state.drawerMode);
+    if (animate) animateCameraTo(cam.x, cam.y, cam.scale, 220);
+    else {
+      stopCameraAnim();
+      state.camX = cam.x;
+      state.camY = cam.y;
+      state.camScale = cam.scale;
+      applyCameraTransform();
+    }
+  }
+
+  function renderSparklineSVG(pts, color) {
+    if (!pts || pts.length === 0) return '';
+    const w = 112, h = 14;
+    const isWarming = state.pageState === 'warming';
+    if (isWarming) {
+      const xs = [8, 22, 36];
+      const dots = pts.slice(0, 3).map((v, i) => `<circle cx="${xs[i]}" cy="${(h - 2 - v * (h - 4)).toFixed(1)}" r="1.7" fill="${color}"/>`).join('');
+      const poly = pts.slice(0, 3).map((v, i) => `${xs[i]},${(h - 2 - v * (h - 4)).toFixed(1)}`).join(' ');
+      return `<svg class="dest-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        <line x1="0" y1="${h - 2}" x2="${w}" y2="${h - 2}" stroke="${color}" stroke-opacity="0.25" stroke-dasharray="2 3" stroke-width="1"/>
+        <polyline fill="none" stroke="${color}" stroke-width="1.3" points="${poly}"/>
+        ${dots}
+      </svg><span class="warming-hint">正在积累数据</span>`;
+    }
+    const step = w / Math.max(1, pts.length - 1);
+    const coords = pts.map((v, i) => `${(i * step).toFixed(1)},${(h - 1.5 - v * (h - 3)).toFixed(1)}`).join(' ');
+    const area = `0,${h} ${coords} ${w},${h}`;
+    return `<svg class="dest-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <polygon fill="${color}" fill-opacity="0.14" points="${area}"/>
+      <polyline fill="none" stroke="${color}" stroke-width="1.35" stroke-linejoin="round" points="${coords}"/>
+    </svg>`;
+  }
+
+  function renderWorldDOM() {
+    if (!graph) return;
+    if (state.pageState === 'empty-servers' || state.pageState === 'loading' || state.pageState === 'error') {
+      worldEl.innerHTML = '';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const focus = getFocusSet();
+    const isPartial = state.pageState === 'partial';
+
+    graph.columns.forEach(col => {
+      // Column header
+      const hdr = document.createElement('div');
+      hdr.className = 'col-header';
+      hdr.style.left = `${col.x}px`;
+      hdr.style.top = `${col.headerY}px`;
+      hdr.style.width = `${col.w}px`;
+      const countText = col.kind === 'server'
+        ? `${col.rawCount} 台`
+        : `${col.nodes.length} 项`;
+      hdr.innerHTML = `<span class="col-title">${escHtml(col.title)}</span><span class="col-count">${countText}</span>`;
+      frag.appendChild(hdr);
+
+      // Destination column top share bar
+      if (col.kind === 'dest' && col.summaryBox) {
+        const sb = document.createElement('div');
+        sb.className = 'dest-summary-bar';
+        sb.style.left = `${col.summaryBox.x}px`;
+        sb.style.top = `${col.summaryBox.y}px`;
+        sb.style.width = `${col.summaryBox.w}px`;
+        sb.style.height = `${col.summaryBox.h}px`;
+        const segs = col.nodes.filter(d => d.kbps > 0).map(d =>
+          `<span style="width:${Math.max(1.5, d.share).toFixed(2)}%;background:${catColor(d.rawId, state.theme)}" title="${escHtml(d.name)} ${d.share.toFixed(1)}%"></span>`
+        ).join('');
+        sb.innerHTML = `
+          <div class="dest-summary-top">
+            <span>全网出站 · <span class="mono">${fmtInt(graph.totals.conns)}</span> 连接</span>
+            <span class="val mono">${fmtRate(graph.totals.destKbps)}</span>
+          </div>
+          <div class="dest-stacked">${segs || '<span style="width:100%;background:var(--track-bg)"></span>'}</div>
+        `;
+        frag.appendChild(sb);
+      }
+
+      // Cards
+      col.nodes.forEach(n => {
+        const el = document.createElement('div');
+        el.className = 'topo-card';
+        el.dataset.nodeId = n.id;
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('role', 'button');
+        el.style.left = `${n.x}px`;
+        el.style.top = `${n.y}px`;
+        el.style.width = `${n.w}px`;
+        el.style.height = `${n.h}px`;
+
+        if (n.kind === 'server' && n.isHub) el.classList.add('hub');
+        if (n.kind === 'server' && !n.online) el.classList.add('offline');
+        if (n.kind === 'group') el.classList.add('group-card');
+        if (isPartial && n.kind === 'server' && n.partialTimeout) el.classList.add('partial-warn');
+
+        if (focus) {
+          if (focus.nodes.has(n.id)) {
+            el.classList.add(state.lockedNode === n.id ? 'locked' : 'highlighted');
+          } else {
+            el.classList.add('dimmed');
+          }
+        }
+
+        if (n.kind === 'source') {
+          const dotCol = state.theme === 'light' ? n.colorLight : n.colorDark;
+          el.setAttribute('aria-label', `访客来源 ${n.name}，速率 ${fmtRate(n.kbps)}`);
+          el.innerHTML = `
+            <div class="card-row">
+              <div class="card-title-wrap">
+                <span class="dot" style="background:${dotCol}"></span>
+                <span class="card-title">${escHtml(n.name)}</span>
+              </div>
+              <span class="card-rate mono">${fmtRateCompact(n.kbps)}</span>
+            </div>
+            <div class="card-row">
+              <span class="card-sub mono">${fmtInt(n.conns)} 连接 · ${fmtInt(n.ips)} IP</span>
+            </div>
+          `;
+        } else if (n.kind === 'server') {
+          const name = displayServerName(n);
+          const reg = REGION_META[n.region] || REGION_META.HK;
+          let latHtml = '';
+          let lossHtml = '';
+          if (!n.online) {
+            latHtml = `<span class="pill-tag pill-off">离线</span>`;
+          } else {
+            if (n.latencyMs !== null) {
+              // Strictly color latency by latency thresholds only (<120 ok, 120-179 warn, >=180 err)
+              const cls = n.latencyMs >= 180 ? 'lat-err' : (n.latencyMs >= 120 ? 'lat-warn' : 'lat-ok');
+              latHtml = `<span class="card-meta-right mono ${cls}">${n.latencyMs}ms</span>`;
+            }
+            if (n.lossPct !== null && n.lossPct > 0) {
+              const lcls = n.lossPct >= 1 ? 'pill-loss-err' : 'pill-loss-warn';
+              lossHtml = `<span class="pill-tag ${lcls}">丢包 ${n.lossPct}%</span>`;
+            }
+          }
+          const hubBadge = n.isHub ? `<span class="pill-tag pill-hub">核心枢纽</span>` : '';
+          const subText = !n.online
+            ? `已离线 · ${n.roleLabel}`
+            : (n.totalKbps > 0
+                ? `↓${fmtRateCompact(n.downKbps)} ↑${fmtRateCompact(n.upKbps)} · ${fmtInt(n.conns)} 连接`
+                : `空闲 · ${n.roleLabel}`);
+
+          el.setAttribute('aria-label', `服务器 ${name}，${n.online ? '在线' : '离线'}，速率 ${fmtRate(n.totalKbps)}`);
+          el.innerHTML = `
+            <div class="card-row">
+              <div class="card-title-wrap">
+                ${reg.flag}
+                <span class="card-title">${escHtml(name)}</span>
+              </div>
+              <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0">
+                ${lossHtml}${hubBadge || latHtml}
+              </div>
+            </div>
+            <div class="card-row">
+              <span class="card-sub mono">${subText}</span>
+              ${n.isHub ? latHtml : `<span class="card-meta-right">${escHtml(n.roleLabel)}</span>`}
+            </div>
+            ${n.isHub ? `
+              <div class="hub-bars">
+                <div class="hub-bar-item">
+                  <div class="hub-bar-label"><span>CPU</span><span class="mono">${n.cpu}%</span></div>
+                  <div class="hub-bar-track"><div class="hub-bar-fill" style="width:${n.cpu}%"></div></div>
+                </div>
+                <div class="hub-bar-item">
+                  <div class="hub-bar-label"><span>内存</span><span class="mono">${n.mem}%</span></div>
+                  <div class="hub-bar-track"><div class="hub-bar-fill" style="width:${n.mem}%"></div></div>
+                </div>
+              </div>
+            ` : ''}
+          `;
+        } else if (n.kind === 'group') {
+          const reg = REGION_META[n.region] || REGION_META.HK;
+          el.setAttribute('aria-label', `分组 ${n.name}，点击${n.expanded ? '收起' : '展开'}`);
+          el.innerHTML = n.expanded
+            ? `<div class="card-row">
+                 <div class="card-title-wrap">${reg.flag}<span class="card-title">${escHtml(n.name)}</span></div>
+                 <span class="pill-tag pill-group">收起 ▴</span>
+               </div>`
+            : `<div class="card-row">
+                 <div class="card-title-wrap">${reg.flag}<span class="card-title">${escHtml(n.name)}</span></div>
+                 <span class="pill-tag pill-group">展开 ▾</span>
+               </div>
+               <div class="card-row">
+                 <span class="card-sub mono">${n.onlineCount} 在线 · ${fmtRateCompact(n.totalKbps)} · ${fmtInt(n.conns)} 连接</span>
+               </div>`;
+        } else if (n.kind === 'dest') {
+          const colHex = catColor(n.rawId, state.theme);
+          el.setAttribute('aria-label', `目的服务 ${n.name}，速率 ${fmtRate(n.kbps)}，占比 ${n.share.toFixed(1)}%`);
+          el.innerHTML = `
+            <div class="card-row">
+              <div class="card-title-wrap">
+                <span class="dest-icon" style="background:${hexToRgba(colHex, 0.12)};border-color:${hexToRgba(colHex, 0.28)}">${catIconSVG(n.icon, colHex)}</span>
+                <div style="min-width:0;flex:1">
+                  <div class="card-row">
+                    <span class="card-title">${escHtml(n.name)}</span>
+                    <span class="card-rate mono" style="color:${colHex}">${fmtRateCompact(n.kbps)}</span>
+                  </div>
+                  <div class="card-row">
+                    <span class="card-sub">${escHtml(n.sub)}</span>
+                    <span class="card-meta-right mono">${n.share.toFixed(0)}% · ${fmtInt(n.conns)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="dest-spark-wrap">${renderSparklineSVG(n.spark, colHex)}</div>
+          `;
+        }
+
+        bindCardEvents(el, n);
+        frag.appendChild(el);
+      });
+    });
+
+    worldEl.innerHTML = '';
+    worldEl.appendChild(frag);
+  }
+
+  function updateHUD() {
+    const t = graph.totals;
+    document.getElementById('st-online').textContent = `${t.onlineServers}/${t.totalServers}`;
+    document.getElementById('st-rate').textContent = fmtRate(t.exitKbps);
+    document.getElementById('st-conns').textContent = fmtInt(t.conns);
+    document.getElementById('st-mask-badge').style.display = state.masked ? 'inline-flex' : 'none';
+    document.getElementById('btn-mask').classList.toggle('active', state.masked);
+    document.getElementById('btn-overview').classList.toggle('active', state.drawerMode === 'overview');
+
+    const winLabel = state.timeWindow === 'live' ? '实时 5s' : (state.timeWindow === '5m' ? '近 5 分钟' : '近 30 分钟');
+    document.getElementById('live-badge').textContent = winLabel;
+
+    // Theme icon
+    const isDark = state.theme === 'dark';
+    document.getElementById('btn-theme').innerHTML = isDark
+      ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+      : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+    // Populate filter selects
+    const selUser = document.getElementById('sel-user');
+    const curU = state.filterUser;
+    selUser.innerHTML = `<option value="all">全部用户</option>` + USERS.map(u =>
+      `<option value="${u.id}" ${curU === u.id ? 'selected' : ''}>${escHtml(state.masked ? u.masked : u.name)}</option>`
+    ).join('');
+
+    const selSrv = document.getElementById('sel-server');
+    const curS = state.filterServer;
+    selSrv.innerHTML = `<option value="all">全部服务器</option>` + rawData.servers.map(s =>
+      `<option value="${s.id}" ${curS === s.id ? 'selected' : ''}>${escHtml(displayServerName(s))}</option>`
+    ).join('');
+
+    // Partial banner
+    document.getElementById('partial-banner').classList.toggle('visible', state.pageState === 'partial');
+
+    // State overlays
+    const ov = document.getElementById('state-overlay');
+    if (state.pageState === 'empty-servers') {
+      ov.className = 'visible';
+      ov.innerHTML = `
+        <div class="state-box">
+          <div class="state-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><circle cx="6" cy="7" r="1"/><circle cx="6" cy="17" r="1"/></svg></div>
+          <div class="state-title">还没有添加服务器</div>
+          <div class="state-desc">添加并接入至少一台服务器后，这里会自动展示访客来源、服务器转发链路与目的服务流量分布。</div>
+          <button type="button" class="btn-primary" id="btn-empty-add">前往添加服务器</button>
+        </div>`;
+      ov.querySelector('#btn-empty-add').onclick = () => showToast('原型演示：实际面板将跳转到「服务器」页面');
+    } else if (state.pageState === 'empty-traffic') {
+      ov.className = 'visible';
+      ov.innerHTML = `
+        <div class="state-box">
+          <div class="state-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div>
+          <div class="state-title">当前暂无活跃流量</div>
+          <div class="state-desc">已有 ${t.onlineServers} 台服务器在线待命，但选定时间窗内没有活跃连接。有流量经过时连线会自动点亮。</div>
+        </div>`;
+    } else if (state.pageState === 'loading') {
+      ov.className = 'visible';
+      ov.innerHTML = `<div class="skeleton-grid">${Array.from({ length: 4 }).map(() =>
+        `<div class="skeleton-col"><div class="skel-line skel-head"></div><div class="skel-line"></div><div class="skel-line"></div><div class="skel-line"></div><div class="skel-line"></div></div>`
+      ).join('')}</div>`;
+    } else if (state.pageState === 'error') {
+      ov.className = 'visible';
+      ov.innerHTML = `
+        <div class="state-box">
+          <div class="state-icon" style="color:var(--err);border-color:var(--err-border);background:var(--err-soft)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></div>
+          <div class="state-title">获取拓扑数据失败</div>
+          <div class="state-desc">主控接口暂时无法响应（演示状态）。请检查主控服务状态或稍后重试。</div>
+          <button type="button" class="btn-primary" id="btn-err-retry">重新加载</button>
+        </div>`;
+      ov.querySelector('#btn-err-retry').onclick = () => setPageState('normal');
+    } else {
+      ov.className = '';
+      ov.innerHTML = '';
+    }
+  }
+
+  // =========================================================================
+  // 12. Mobile Vertical View (< 768px)
+  // =========================================================================
+  function renderMobileView() {
+    const mEl = document.getElementById('mobile-view');
+    const t = graph.totals;
+    const isDark = state.theme === 'dark';
+
+    let html = `
+      <div class="m-topbar">
+        <div class="m-top-row">
+          <span class="hud-brand">
+            <span class="pulse-dot"></span>
+            <span>网络拓扑</span>
+            <span class="live-badge">${state.timeWindow === 'live' ? '实时 5s' : state.timeWindow === '5m' ? '5 分钟' : '30 分钟'}</span>
+          </span>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button type="button" class="icon-btn" id="m-theme" aria-label="切换亮暗主题">${isDark
+              ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+              : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'}</button>
+            <button type="button" class="icon-btn ${state.masked ? 'active' : ''}" id="m-mask" aria-label="切换脱敏">脱敏</button>
+            <button type="button" class="icon-btn" id="m-overview" aria-label="打开总览">总览</button>
+          </div>
+        </div>
+        <div class="m-controls-row">
+          <div class="seg" id="m-scope">
+            <button type="button" data-scope="backbone" class="${state.scope === 'backbone' ? 'active' : ''}">骨干</button>
+            <button type="button" data-scope="active" class="${state.scope === 'active' ? 'active' : ''}">活跃</button>
+            <button type="button" data-scope="all" class="${state.scope === 'all' ? 'active' : ''}">全量</button>
+          </div>
+          <div class="seg" id="m-win">
+            <button type="button" data-win="live" class="${state.timeWindow === 'live' ? 'active' : ''}">实时</button>
+            <button type="button" data-win="5m" class="${state.timeWindow === '5m' ? 'active' : ''}">5 分</button>
+            <button type="button" data-win="30m" class="${state.timeWindow === '30m' ? 'active' : ''}">30 分</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="m-summary">
+        <div><div class="kpi-label">在线服务器</div><div class="kpi-val mono">${t.onlineServers}/${t.totalServers}</div></div>
+        <div><div class="kpi-label">总吞吐</div><div class="kpi-val mono">${fmtRate(t.exitKbps)}</div></div>
+        <div><div class="kpi-label">活跃连接</div><div class="kpi-val mono">${fmtInt(t.conns)}</div></div>
+      </div>
+    `;
+
+    graph.columns.forEach((col, idx) => {
+      if (idx > 0) html += `<div class="m-flow-arrow">↓ 流向</div>`;
+      html += `<section class="m-section"><div class="m-sec-head"><span>${escHtml(col.title)}</span><span class="mono">${col.nodes.length} 项</span></div>`;
+      col.nodes.forEach(n => {
+        if (n.kind === 'source') {
+          const dotCol = state.theme === 'light' ? n.colorLight : n.colorDark;
+          html += `<div class="m-card" data-m-node="${n.id}" tabindex="0" role="button">
+            <div class="card-row"><div class="card-title-wrap"><span class="dot" style="background:${dotCol}"></span><span class="card-title">${escHtml(n.name)}</span></div><span class="card-rate mono">${fmtRate(n.kbps)}</span></div>
+            <div class="card-sub mono">${fmtInt(n.conns)} 连接 · ${fmtInt(n.ips)} 来源 IP</div>
+          </div>`;
+        } else if (n.kind === 'server') {
+          const reg = REGION_META[n.region] || REGION_META.HK;
+          const lat = !n.online ? `<span class="pill-tag pill-off">离线</span>` : (n.latencyMs !== null ? `<span class="mono ${n.latencyMs >= 180 ? 'lat-err' : n.latencyMs >= 120 ? 'lat-warn' : 'lat-ok'}">${n.latencyMs}ms</span>` : '');
+          const mLoss = n.online && n.lossPct !== null && n.lossPct > 0 ? `<span class="pill-tag ${n.lossPct >= 1 ? 'pill-loss-err' : 'pill-loss-warn'}">丢包 ${n.lossPct}%</span>` : '';
+          html += `<div class="m-card ${n.isHub ? 'hub' : ''} ${!n.online ? 'offline' : ''}" data-m-node="${n.id}" tabindex="0" role="button">
+            <div class="card-row"><div class="card-title-wrap">${reg.flag}<span class="card-title">${escHtml(displayServerName(n))}</span>${n.isHub ? '<span class="pill-tag pill-hub">枢纽</span>' : ''}</div><div style="display:inline-flex;align-items:center;gap:4px">${mLoss}${lat}</div></div>
+            <div class="card-row"><span class="card-sub mono">${n.online ? `↓${fmtRateCompact(n.downKbps)} ↑${fmtRateCompact(n.upKbps)} · ${fmtInt(n.conns)} 连接` : '已离线'}</span><span class="card-meta-right">${escHtml(n.roleLabel)}</span></div>
+          </div>`;
+        } else if (n.kind === 'group') {
+          const reg = REGION_META[n.region] || REGION_META.HK;
+          html += `<div class="m-card" data-m-node="${n.id}" tabindex="0" role="button">
+            <div class="card-row"><div class="card-title-wrap">${reg.flag}<span class="card-title">${escHtml(n.name)}</span></div><span class="pill-tag pill-group">${n.expanded ? '收起' : '展开'}</span></div>
+            <div class="card-sub mono">${n.onlineCount} 在线 · ${fmtRate(n.totalKbps)}</div>
+          </div>`;
+        } else if (n.kind === 'dest') {
+          const colHex = catColor(n.rawId, state.theme);
+          html += `<div class="m-card" data-m-node="${n.id}" tabindex="0" role="button">
+            <div class="card-row"><div class="card-title-wrap"><span class="dest-icon" style="background:${hexToRgba(colHex, 0.12)}">${catIconSVG(n.icon, colHex)}</span><span class="card-title">${escHtml(n.name)}</span></div><span class="card-rate mono" style="color:${colHex}">${fmtRate(n.kbps)}</span></div>
+            <div class="card-row"><span class="card-sub">${escHtml(n.sub)}</span><span class="card-meta-right mono">${n.share.toFixed(1)}% · ${fmtInt(n.conns)} 连接</span></div>
+          </div>`;
+        }
+      });
+      html += `</section>`;
+    });
+
+    mEl.innerHTML = html;
+    mEl.querySelector('#m-theme').onclick = toggleTheme;
+    mEl.querySelector('#m-mask').onclick = toggleMask;
+    mEl.querySelector('#m-overview').onclick = () => openOverviewDrawer();
+    mEl.querySelectorAll('#m-scope button').forEach(b => b.onclick = () => setScope(b.dataset.scope));
+    mEl.querySelectorAll('#m-win button').forEach(b => b.onclick = () => setTimeWindow(b.dataset.win));
+    mEl.querySelectorAll('[data-m-node]').forEach(el => {
+      el.onclick = () => handleNodeActivate(graph.nodes.get(el.dataset.mNode));
+    });
+  }
+
+  // =========================================================================
+  // 13. Right Drawer Rendering (Overview / Server / Source / Dest / Edge)
+  // =========================================================================
+  const drawerEl = document.getElementById('drawer');
+
+  function saveCamBeforeDrawer() {
+    if (!state.drawerMode && !state.savedCam) {
+      state.savedCam = { x: state.camX, y: state.camY, scale: state.camScale };
+    }
+  }
+
+  function openOverviewDrawer() {
+    saveCamBeforeDrawer();
+    state.lockedNode = null;
+    state.lockedEdge = null;
+    state.drawerMode = 'overview';
+    renderWorldDOM();
+    edgeCacheDirty = true;
+    updateHUD();
+    fitToScreen(true);
+
+    const t = graph.totals;
+    document.getElementById('drawer-title').textContent = '全网拓扑总览';
+    document.getElementById('drawer-sub').textContent = `口径：按落地统计一次，不含中转重复计量`;
+    document.getElementById('drawer-foot').style.display = 'none';
+
+    const topDests = [...graph.allDests.values()].sort((a, b) => b.kbps - a.kbps).slice(0, 6);
+    const topSources = [...graph.allSources.values()].sort((a, b) => b.kbps - a.kbps);
+    const maxSrc = Math.max(1, topSources[0]?.kbps || 1);
+
+    document.getElementById('drawer-body').innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-box"><div class="kpi-label">在线服务器</div><div class="kpi-val mono">${t.onlineServers} / ${t.totalServers}</div></div>
+        <div class="kpi-box"><div class="kpi-label">全网总吞吐</div><div class="kpi-val mono">${fmtRate(t.exitKbps)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">活跃连接</div><div class="kpi-val mono">${fmtInt(t.conns)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">当前链路层级</div><div class="kpi-val mono">${rawData.tiers.length} 层</div></div>
+      </div>
+
+      <div class="conservation-note">
+        <div style="font-weight:600;color:var(--primary-ink)">口径一致核对</div>
+        <div class="mono" style="display:flex;justify-content:space-between"><span>访客来源合计</span><strong>${fmtRate(t.sourceKbps)}</strong></div>
+        <div class="mono" style="display:flex;justify-content:space-between"><span>落地出站合计</span><strong>${fmtRate(t.exitKbps)}</strong></div>
+        <div class="mono" style="display:flex;justify-content:space-between"><span>目的服务合计</span><strong>${fmtRate(t.destKbps)}</strong></div>
+      </div>
+
+      <div>
+        <div class="sec-title"><span>访客来源分布</span><span class="mono">${fmtRate(t.sourceKbps)}</span></div>
+        <div class="list-rows">
+          ${topSources.map(s => `
+            <div class="list-row">
+              <div class="list-row-top"><span>${escHtml(s.name)}</span><span class="mono">${fmtRate(s.kbps)}</span></div>
+              <div class="list-row-bar"><span style="width:${(s.kbps / maxSrc * 100).toFixed(1)}%"></span></div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-title"><span>主要目的服务</span><span class="mono">${fmtRate(t.destKbps)}</span></div>
+        <div class="list-rows">
+          ${topDests.map(d => `
+            <div class="list-row">
+              <div class="list-row-top"><span>${escHtml(d.name)}</span><span class="mono">${fmtRate(d.kbps)} (${d.share.toFixed(1)}%)</span></div>
+              <div class="list-row-bar"><span style="width:${d.share.toFixed(1)}%;background:${catColor(d.rawId, state.theme)}"></span></div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+    drawerEl.classList.add('open');
+    drawerEl.setAttribute('aria-hidden', 'false');
+  }
+
+  function openNodeDrawer(n) {
+    saveCamBeforeDrawer();
+    state.lockedNode = n.id;
+    state.lockedEdge = null;
+    state.drawerMode = 'node';
+    renderWorldDOM();
+    edgeCacheDirty = true;
+    updateHUD();
+    fitToScreen(true);
+
+    const titleEl = document.getElementById('drawer-title');
+    const subEl = document.getElementById('drawer-sub');
+    const bodyEl = document.getElementById('drawer-body');
+    const footEl = document.getElementById('drawer-foot');
+
+    if (n.kind === 'server') {
+      const reg = REGION_META[n.region] || REGION_META.HK;
+      titleEl.innerHTML = `${reg.flag}<span>${escHtml(displayServerName(n))}</span>${n.isHub ? '<span class="pill-tag pill-hub">核心枢纽</span>' : ''}`;
+      subEl.textContent = `${n.roleLabel} · ${n.online ? '在线' : '离线'}${state.masked ? '' : ' · ' + n.addr}`;
+
+      const latVal = !n.online ? '离线' : (n.latencyMs !== null ? `${n.latencyMs} ms` : '未配置探测');
+      const lossVal = !n.online ? '—' : (n.lossPct !== null ? `${n.lossPct}%` : '未配置探测');
+
+      const topUsers = [...n.users.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+      const topDests = [...n.dests.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+      const ups = [...n.upstreams.entries()].sort((a, b) => b[1] - a[1]);
+      const dns = [...n.downstreams.entries()].sort((a, b) => b[1] - a[1]);
+
+      const nameOf = (id) => {
+        const node = graph.nodes.get(id) || graph.allServers.get(id.replace('srv:', '')) || graph.allSources.get(id.replace('src:', '')) || graph.allDests.get(id.replace('dest:', ''));
+        if (!node) return id;
+        return node.kind === 'server' ? displayServerName(node) : node.name;
+      };
+
+      bodyEl.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-box"><div class="kpi-label">当前吞吐</div><div class="kpi-val mono">${fmtRate(n.totalKbps)}</div></div>
+          <div class="kpi-box"><div class="kpi-label">活跃连接</div><div class="kpi-val mono">${fmtInt(n.conns)}</div></div>
+          <div class="kpi-box"><div class="kpi-label">探测延迟</div><div class="kpi-val mono">${latVal}</div></div>
+          <div class="kpi-box"><div class="kpi-label">丢包率</div><div class="kpi-val mono">${lossVal}</div></div>
+          <div class="kpi-box"><div class="kpi-label">CPU 使用率</div><div class="kpi-val mono">${n.online ? n.cpu + '%' : '—'}</div></div>
+          <div class="kpi-box"><div class="kpi-label">内存使用率</div><div class="kpi-val mono">${n.online ? n.mem + '%' : '—'}</div></div>
+        </div>
+
+        <div>
+          <div class="sec-title"><span>上游来源（${ups.length}）</span></div>
+          <div class="list-rows">
+            ${ups.length ? ups.map(([id, v]) => `<div class="list-row"><div class="list-row-top"><span>${escHtml(nameOf(id))}</span><span class="mono">${fmtRate(v)}</span></div></div>`).join('') : '<div class="card-sub">暂无上游流量</div>'}
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-title"><span>下游去向（${dns.length}）</span></div>
+          <div class="list-rows">
+            ${dns.length ? dns.map(([id, v]) => `<div class="list-row"><div class="list-row-top"><span>${escHtml(nameOf(id))}</span><span class="mono">${fmtRate(v)}</span></div></div>`).join('') : '<div class="card-sub">暂无下游流量</div>'}
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-title"><span>主要用户（前 ${topUsers.length}）</span></div>
+          <div class="list-rows">
+            ${topUsers.length ? topUsers.map(([uid, v]) => `<div class="list-row"><div class="list-row-top"><span>${escHtml(displayUserName(uid))}</span><span class="mono">${fmtRate(v)}</span></div></div>`).join('') : '<div class="card-sub">暂无活跃用户</div>'}
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-title"><span>主要目的服务（前 ${topDests.length}）</span></div>
+          <div class="list-rows">
+            ${topDests.length ? topDests.map(([cid, v]) => `<div class="list-row"><div class="list-row-top"><span>${escHtml(DEST_MAP[cid]?.name || cid)}</span><span class="mono">${fmtRate(v)}</span></div></div>`).join('') : '<div class="card-sub">暂无出站记录</div>'}
+          </div>
+        </div>
+      `;
+      footEl.style.display = 'flex';
+      footEl.innerHTML = `<button type="button" class="btn-primary" id="btn-view-srv">查看服务器 →</button>`;
+      footEl.querySelector('#btn-view-srv').onclick = () => showToast(`原型演示：将跳转到服务器「${displayServerName(n)}」详情页`);
+    } else if (n.kind === 'source' || n.kind === 'dest') {
+      const isSrc = n.kind === 'source';
+      titleEl.textContent = n.name;
+      subEl.textContent = isSrc ? `访客来源 · ${fmtInt(n.ips)} 个独立来源 IP` : `目的服务 · ${n.sub}`;
+      const srvs = [...n.servers.entries()].sort((a, b) => b[1] - a[1]);
+      const sum = Math.max(1, n.kbps);
+
+      bodyEl.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-box"><div class="kpi-label">实时吞吐</div><div class="kpi-val mono">${fmtRate(n.kbps)}</div></div>
+          <div class="kpi-box"><div class="kpi-label">活跃连接</div><div class="kpi-val mono">${fmtInt(n.conns)}</div></div>
+        </div>
+        <div>
+          <div class="sec-title"><span>关联服务器与占比（${srvs.length}）</span></div>
+          <div class="list-rows">
+            ${srvs.map(([sid, v]) => {
+              const s = graph.allServers.get(sid.replace('srv:', ''));
+              const pct = (v / sum * 100).toFixed(1);
+              return `<div class="list-row">
+                <div class="list-row-top"><span>${escHtml(s ? displayServerName(s) : sid)}</span><span class="mono">${fmtRate(v)} (${pct}%)</span></div>
+                <div class="list-row-bar"><span style="width:${pct}%"></span></div>
+              </div>`;
+            }).join('') || '<div class="card-sub">暂无关联服务器</div>'}
+          </div>
+        </div>
+      `;
+      footEl.style.display = 'none';
+    }
+
+    drawerEl.classList.add('open');
+    drawerEl.setAttribute('aria-hidden', 'false');
+  }
+
+  function openEdgeDrawer(e) {
+    saveCamBeforeDrawer();
+    state.lockedNode = null;
+    state.lockedEdge = null;
+    state.lockedEdge = e.id;
+    state.drawerMode = 'edge';
+    renderWorldDOM();
+    edgeCacheDirty = true;
+    updateHUD();
+    fitToScreen(true);
+
+    const fromNode = graph.nodes.get(e.from);
+    const toNode = graph.nodes.get(e.to);
+    const fName = fromNode.kind === 'server' ? displayServerName(fromNode) : fromNode.name;
+    const tName = toNode.kind === 'server' ? displayServerName(toNode) : toNode.name;
+
+    document.getElementById('drawer-title').textContent = '链路与转发规则';
+    document.getElementById('drawer-sub').textContent = `${fName} → ${tName}`;
+    document.getElementById('drawer-foot').style.display = 'none';
+
+    const statusLabel = e.health === 'offline' ? '已断开（离线）' : e.health === 'error' ? '异常（丢包偏高）' : e.health === 'warn' ? '高延迟' : '正常';
+    document.getElementById('drawer-body').innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi-box"><div class="kpi-label">链路速率</div><div class="kpi-val mono">${fmtRate(e.kbps)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">并发连接</div><div class="kpi-val mono">${fmtInt(e.conns)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">链路状态</div><div class="kpi-val">${statusLabel}</div></div>
+        <div class="kpi-box"><div class="kpi-label">主要目的</div><div class="kpi-val">${escHtml(DEST_MAP[e.dominantCat]?.name || '—')}</div></div>
+      </div>
+      <div>
+        <div class="sec-title"><span>对应转发与出站规则（${e.rulesList.length}）</span></div>
+        <div class="list-rows">
+          ${e.rulesList.map(r => `<div class="list-row"><div class="list-row-top"><span>${escHtml(r)}</span></div></div>`).join('')}
+        </div>
+      </div>
+    `;
+    drawerEl.classList.add('open');
+    drawerEl.setAttribute('aria-hidden', 'false');
+  }
+
+  function clearAllSelectionAndHover() {
+    state.hoveredNode = null;
+    state.hoveredEdge = null;
+    state.lockedNode = null;
+    state.lockedEdge = null;
+    state.suppressHoverUntilMove = true;
+    hideTooltip();
+    applyHoverClasses();
+    edgeCacheDirty = true;
+  }
+
+  function closeDrawer() {
+    const restore = state.savedCam;
+    state.savedCam = null;
+    state.drawerMode = null;
+    drawerEl.classList.remove('open');
+    drawerEl.setAttribute('aria-hidden', 'true');
+    clearAllSelectionAndHover();
+    renderWorldDOM();
+    updateHUD();
+    if (restore) {
+      animateCameraTo(restore.x, restore.y, restore.scale, 220);
+    }
+  }
+
+  // =========================================================================
+  // 14. Interactions (Hover, Click, Drag Card, Pan, Zoom, Keyboard)
+  // =========================================================================
+  const tooltipEl = document.getElementById('tooltip');
+
+  function showTooltip(clientX, clientY, html) {
+    tooltipEl.innerHTML = html;
+    tooltipEl.classList.add('visible');
+    const pad = 14;
+    const rect = tooltipEl.getBoundingClientRect();
+    let x = clientX + pad;
+    let y = clientY + pad;
+    if (x + rect.width > window.innerWidth - 10) x = clientX - rect.width - pad;
+    if (y + rect.height > window.innerHeight - 10) y = clientY - rect.height - pad;
+    tooltipEl.style.left = `${x}px`;
+    tooltipEl.style.top = `${y}px`;
+  }
+  function hideTooltip() {
+    tooltipEl.classList.remove('visible');
+  }
+
+  function handleNodeActivate(n) {
+    if (!n) return;
+    if (n.kind === 'group') {
+      if (state.expandedGroups.has(n.groupKey)) state.expandedGroups.delete(n.groupKey);
+      else state.expandedGroups.add(n.groupKey);
+      refreshAll(false);
+      return;
+    }
+    openNodeDrawer(n);
+  }
+
+  function bindCardEvents(el, n) {
+    let dragStart = null;
+    let moved = false;
+
+    const renderNodeTooltip = (ev) => {
+      if (n.kind === 'server') {
+        const lat = n.latencyMs !== null ? `${n.latencyMs} ms` : '未配置探测';
+        const lossRow = n.online && n.lossPct !== null && n.lossPct > 0
+          ? `<div class="tt-row"><span>丢包率</span><strong class="mono">${n.lossPct}%</strong></div>`
+          : '';
+        showTooltip(ev.clientX, ev.clientY, `
+          <div class="tt-title">${escHtml(displayServerName(n))}</div>
+          <div class="tt-row"><span>总吞吐</span><strong class="mono">${fmtRate(n.totalKbps)}</strong></div>
+          <div class="tt-row"><span>下行 / 上行</span><strong class="mono">↓${fmtRate(n.downKbps)} / ↑${fmtRate(n.upKbps)}</strong></div>
+          <div class="tt-row"><span>连接数</span><strong class="mono">${fmtInt(n.conns)}</strong></div>
+          <div class="tt-row"><span>探测延迟</span><strong class="mono">${n.online ? lat : '离线'}</strong></div>
+          ${lossRow}
+        `);
+      } else if (n.kind === 'source') {
+        showTooltip(ev.clientX, ev.clientY, `
+          <div class="tt-title">${escHtml(n.name)}</div>
+          <div class="tt-row"><span>入站速率</span><strong class="mono">${fmtRate(n.kbps)}</strong></div>
+          <div class="tt-row"><span>连接数</span><strong class="mono">${fmtInt(n.conns)}</strong></div>
+          <div class="tt-row"><span>来源 IP</span><strong class="mono">${fmtInt(n.ips)}</strong></div>
+        `);
+      } else if (n.kind === 'dest') {
+        showTooltip(ev.clientX, ev.clientY, `
+          <div class="tt-title">${escHtml(n.name)}</div>
+          <div class="tt-row"><span>出站速率</span><strong class="mono">${fmtRate(n.kbps)}</strong></div>
+          <div class="tt-row"><span>出站占比</span><strong class="mono">${n.share.toFixed(1)}%</strong></div>
+          <div class="tt-row"><span>连接数</span><strong class="mono">${fmtInt(n.conns)}</strong></div>
+        `);
+      }
+    };
+
+    el.addEventListener('pointerenter', (ev) => {
+      if (dragStart || state.suppressHoverUntilMove) return;
+      state.hoveredNode = n.id;
+      state.hoveredEdge = null;
+      applyHoverClasses();
+      edgeCacheDirty = true;
+      renderNodeTooltip(ev);
+    });
+
+    el.addEventListener('pointermove', (ev) => {
+      if (dragStart) return;
+      if (state.suppressHoverUntilMove) {
+        state.suppressHoverUntilMove = false;
+        state.hoveredNode = n.id;
+        state.hoveredEdge = null;
+        applyHoverClasses();
+        edgeCacheDirty = true;
+        renderNodeTooltip(ev);
+        return;
+      }
+      if (tooltipEl.classList.contains('visible')) {
+        showTooltip(ev.clientX, ev.clientY, tooltipEl.innerHTML);
+      }
+    });
+
+    el.addEventListener('pointerleave', () => {
+      if (state.hoveredNode === n.id) {
+        state.hoveredNode = null;
+        applyHoverClasses();
+        edgeCacheDirty = true;
+      }
+      hideTooltip();
+    });
+
+    el.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      const cur = state.customOffsets.get(n.id) || { dx: 0, dy: 0 };
+      dragStart = { x: ev.clientX, y: ev.clientY, dx: cur.dx, dy: cur.dy };
+      moved = false;
+      el.setPointerCapture(ev.pointerId);
+
+      const onMove = (mEv) => {
+        if (!dragStart) return;
+        const dist = Math.hypot(mEv.clientX - dragStart.x, mEv.clientY - dragStart.y);
+        if (dist > 4) {
+          moved = true;
+          el.classList.add('dragging');
+          hideTooltip();
+          const ndx = dragStart.dx + (mEv.clientX - dragStart.x) / state.camScale;
+          const ndy = dragStart.dy + (mEv.clientY - dragStart.y) / state.camScale;
+          state.customOffsets.set(n.id, { dx: ndx, dy: ndy });
+          n.x = n.baseX + ndx;
+          n.y = n.baseY + ndy;
+          n.cx = n.x + n.w / 2;
+          n.cy = n.y + n.h / 2;
+          el.style.left = `${n.x}px`;
+          el.style.top = `${n.y}px`;
+          computeEdgeGeometry();
+        }
+      };
+      const onUp = () => {
+        el.classList.remove('dragging');
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        if (!moved) handleNodeActivate(n);
+        dragStart = null;
+      };
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+    });
+
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        handleNodeActivate(n);
+      }
+    });
+  }
+
+  function applyHoverClasses() {
+    const focus = getFocusSet();
+    worldEl.querySelectorAll('.topo-card').forEach(el => {
+      const id = el.dataset.nodeId;
+      el.classList.remove('dimmed', 'highlighted', 'locked');
+      if (focus) {
+        if (focus.nodes.has(id)) el.classList.add(state.lockedNode === id ? 'locked' : 'highlighted');
+        else el.classList.add('dimmed');
+      }
+    });
+  }
+
+  // Hit-test edge in world coordinates
+  function hitTestEdge(worldX, worldY) {
+    const thresh = 7 / state.camScale;
+    let best = null, bestD = thresh;
+    for (const ep of edgePaths) {
+      const pts = ep.pts;
+      for (let i = 1; i < pts.length; i++) {
+        const d = pointToSegDist(worldX, worldY, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+        if (d < bestD) { bestD = d; best = ep.edge; }
+      }
+    }
+    return best;
+  }
+  function pointToSegDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const l2 = dx * dx + dy * dy;
+    if (l2 === 0) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  // Stage pan, wheel zoom, edge hover/click
+  let panStart = null;
+  let panMoved = false;
+  stageEl.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || ev.target !== stageEl) return;
+    panStart = { x: ev.clientX, y: ev.clientY, cx: state.camX, cy: state.camY };
+    panMoved = false;
+    stageEl.classList.add('panning');
+    stageEl.setPointerCapture(ev.pointerId);
+  });
+  stageEl.addEventListener('pointermove', (ev) => {
+    if (state.suppressHoverUntilMove) state.suppressHoverUntilMove = false;
+    if (panStart) {
+      stopCameraAnim();
+      if (Math.hypot(ev.clientX - panStart.x, ev.clientY - panStart.y) > 3) panMoved = true;
+      state.camX = panStart.cx + (ev.clientX - panStart.x);
+      state.camY = panStart.cy + (ev.clientY - panStart.y);
+      applyCameraTransform();
+      hideTooltip();
+      return;
+    }
+    if (ev.target === stageEl && !state.hoveredNode) {
+      const wx = (ev.clientX - state.camX) / state.camScale;
+      const wy = (ev.clientY - state.camY) / state.camScale;
+      const hit = hitTestEdge(wx, wy);
+      const hitId = hit ? hit.id : null;
+      if (hitId !== state.hoveredEdge) {
+        state.hoveredEdge = hitId;
+        applyHoverClasses();
+        edgeCacheDirty = true;
+        stageEl.style.cursor = hit ? 'pointer' : 'grab';
+      }
+      if (hit) {
+        const fn = graph.nodes.get(hit.from);
+        const tn = graph.nodes.get(hit.to);
+        const fName = fn.kind === 'server' ? displayServerName(fn) : fn.name;
+        const tName = tn.kind === 'server' ? displayServerName(tn) : tn.name;
+        showTooltip(ev.clientX, ev.clientY, `
+          <div class="tt-title">${escHtml(fName)} → ${escHtml(tName)}</div>
+          <div class="tt-row"><span>速率</span><strong class="mono">${fmtRate(hit.kbps)}</strong></div>
+          <div class="tt-row"><span>连接数</span><strong class="mono">${fmtInt(hit.conns)}</strong></div>
+          <div class="tt-row"><span>规则</span><strong>${escHtml(hit.rulesList[0] || '—')}</strong></div>
+        `);
+      } else {
+        hideTooltip();
+      }
+    }
+  });
+  stageEl.addEventListener('pointerup', (ev) => {
+    if (!panStart) return;
+    stageEl.classList.remove('panning');
+    const wasMoved = panMoved;
+    panStart = null;
+    if (!wasMoved) {
+      const wx = (ev.clientX - state.camX) / state.camScale;
+      const wy = (ev.clientY - state.camY) / state.camScale;
+      const hit = hitTestEdge(wx, wy);
+      if (hit) openEdgeDrawer(hit);
+      else if (state.drawerMode || state.lockedNode || state.lockedEdge) closeDrawer();
+      else clearAllSelectionAndHover();
+    }
+  });
+
+  stageEl.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const factor = ev.deltaY < 0 ? 1.1 : 0.91;
+    zoomAt(ev.clientX, ev.clientY, factor);
+  }, { passive: false });
+
+  function zoomAt(cx, cy, factor) {
+    stopCameraAnim();
+    const next = Math.max(0.28, Math.min(2.4, state.camScale * factor));
+    const ratio = next / state.camScale;
+    state.camX = cx - (cx - state.camX) * ratio;
+    state.camY = cy - (cy - state.camY) * ratio;
+    state.camScale = next;
+    applyCameraTransform();
+  }
+
+  // =========================================================================
+  // 15. Control Wiring
+  // =========================================================================
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  function refreshAll(refit = true) {
+    graph = computeGraph();
+    layoutGraph();
+    renderWorldDOM();
+    updateHUD();
+    renderMobileView();
+    if (refit) fitToScreen();
+    else edgeCacheDirty = true;
+    if (state.drawerMode === 'overview') openOverviewDrawer();
+  }
+
+  function toggleTheme() {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    spriteCache.clear();
+    refreshAll(false);
+  }
+
+  function toggleMask() {
+    state.masked = !state.masked;
+    refreshAll(false);
+    if (state.lockedNode && graph.nodes.has(state.lockedNode)) openNodeDrawer(graph.nodes.get(state.lockedNode));
+  }
+
+  function setScope(s) {
+    state.scope = s;
+    document.querySelectorAll('#seg-scope button').forEach(b => b.classList.toggle('active', b.dataset.scope === s));
+    refreshAll(true);
+  }
+
+  function setTimeWindow(w) {
+    state.timeWindow = w;
+    document.querySelectorAll('#seg-window button').forEach(b => b.classList.toggle('active', b.dataset.win === w));
+    refreshAll(false);
+  }
+
+  function setDataset(dsKey) {
+    state.datasetKey = dsKey;
+    state.expandedGroups.clear();
+    state.customOffsets.clear();
+    state.filterServer = 'all';
+    state.lockedNode = null;
+    state.lockedEdge = null;
+    if (state.drawerMode && state.drawerMode !== 'overview') closeDrawer();
+    rawData = buildDataset(dsKey);
+    document.querySelectorAll('#proto-datasets button').forEach(b => b.classList.toggle('active', b.dataset.ds === dsKey));
+    refreshAll(true);
+  }
+
+  function setPageState(st) {
+    state.pageState = st;
+    document.querySelectorAll('#proto-states button').forEach(b => b.classList.toggle('active', b.dataset.st === st));
+    refreshAll(st === 'normal');
+  }
+
+  document.getElementById('btn-back').onclick = () => showToast('原型演示：实际面板将返回总览页');
+  document.getElementById('btn-theme').onclick = toggleTheme;
+  document.getElementById('btn-mask').onclick = toggleMask;
+  document.getElementById('btn-overview').onclick = () => state.drawerMode === 'overview' ? closeDrawer() : openOverviewDrawer();
+  document.getElementById('drawer-close').onclick = closeDrawer;
+
+  document.querySelectorAll('#seg-scope button').forEach(b => b.onclick = () => setScope(b.dataset.scope));
+  document.querySelectorAll('#seg-window button').forEach(b => b.onclick = () => setTimeWindow(b.dataset.win));
+  document.getElementById('sel-user').onchange = (e) => { state.filterUser = e.target.value; refreshAll(false); };
+  document.getElementById('sel-server').onchange = (e) => { state.filterServer = e.target.value; refreshAll(false); };
+
+  document.getElementById('btn-zoom-in').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.18);
+  document.getElementById('btn-zoom-out').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.84);
+  document.getElementById('btn-fit').onclick = fitToScreen;
+  document.getElementById('btn-reset').onclick = () => {
+    state.customOffsets.clear();
+    refreshAll(true);
+    showToast('已恢复默认布局');
+  };
+
+  // Prototype switcher popover
+  const protoBtn = document.getElementById('btn-proto');
+  const protoPop = document.getElementById('proto-popover');
+  protoBtn.onclick = (e) => {
+    e.stopPropagation();
+    const open = protoPop.classList.toggle('open');
+    protoBtn.setAttribute('aria-expanded', String(open));
+  };
+  document.addEventListener('click', (e) => {
+    if (protoPop.classList.contains('open') && !protoPop.contains(e.target) && e.target !== protoBtn) {
+      protoPop.classList.remove('open');
+      protoBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  document.querySelectorAll('#proto-datasets button').forEach(b => b.onclick = () => setDataset(b.dataset.ds));
+  document.querySelectorAll('#proto-states button').forEach(b => b.onclick = () => setPageState(b.dataset.st));
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (protoPop.classList.contains('open')) {
+        protoPop.classList.remove('open');
+        protoBtn.setAttribute('aria-expanded', 'false');
+      } else if (state.drawerMode || state.lockedNode || state.lockedEdge) {
+        closeDrawer();
+      } else {
+        clearAllSelectionAndHover();
+      }
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    state.pageVisible = !document.hidden;
+    if (state.pageVisible) lastTs = 0;
+  });
+
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', (e) => {
+      state.reducedMotion = e.matches;
+      edgeCacheDirty = true;
+    });
+  }
+
+  window.addEventListener('resize', () => {
+    resizeCanvas();
+    layoutGraph();
+    renderWorldDOM();
+    fitToScreen(false);
+  });
+
+  // =========================================================================
+  // 16. Verification Hook (for Playwright automated checks & FPS benchmark)
+  // =========================================================================
+  window.__TOPO_DEBUG__ = {
+    getState: () => ({
+      theme: state.theme,
+      datasetKey: state.datasetKey,
+      pageState: state.pageState,
+      scope: state.scope,
+      totals: graph.totals,
+      nodeCount: graph.nodes.size,
+      edgeCount: graph.edges.length,
+      currentFPS,
+      drawerMode: state.drawerMode,
+      hoveredNode: state.hoveredNode,
+      hoveredEdge: state.hoveredEdge,
+      lockedNode: state.lockedNode,
+      lockedEdge: state.lockedEdge,
+    }),
+    getCamera: () => ({ x: state.camX, y: state.camY, scale: state.camScale }),
+    setCamera: (x, y, s) => { stopCameraAnim(); state.camX = x; state.camY = y; state.camScale = s; applyCameraTransform(); },
+    getWidthMetrics: () => {
+      const availW = window.innerWidth - 40;
+      const cards = [...graph.nodes.values()];
+      const minX = Math.min(...cards.map(c => c.x));
+      const maxX = Math.max(...cards.map(c => c.x + c.w));
+      const renderedW = (maxX - minX) * state.camScale;
+      return { availW, renderedW: Math.round(renderedW), ratio: Number((renderedW / availW).toFixed(3)), scale: Number(state.camScale.toFixed(3)) };
+    },
+    getNodeScreenRect: (id) => {
+      const el = worldEl.querySelector(`[data-node-id="${id}"]`);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    },
+    getDrawerRect: () => {
+      const r = drawerEl.getBoundingClientRect();
+      return { open: drawerEl.classList.contains('open'), left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    },
+    getTooltipVisible: () => tooltipEl.classList.contains('visible'),
+    getHighlightedCount: () => worldEl.querySelectorAll('.topo-card.highlighted, .topo-card.locked').length,
+    setTheme: (t) => { if (state.theme !== t) toggleTheme(); },
+    setDataset,
+    setPageState,
+    setScope,
+    expandAllGroups: () => {
+      rawData.tiers.forEach((_, tIdx) => {
+        Object.keys(REGION_META).forEach(r => state.expandedGroups.add(`${tIdx}:${r}`));
+      });
+      refreshAll(true);
+    },
+    setMasked: (m) => { if (state.masked !== m) toggleMask(); },
+    openNode: (id) => { const n = graph.nodes.get(id); if (n) openNodeDrawer(n); },
+    hoverNode: (id) => { state.suppressHoverUntilMove = false; state.hoveredNode = id; applyHoverClasses(); edgeCacheDirty = true; },
+    clearHover: () => clearAllSelectionAndHover(),
+    closeDrawer,
+    fitToScreen,
+    // Geometry self-check: card overlap + edge-card crossing
+    checkGeometry: () => {
+      const cards = [...graph.nodes.values()];
+      const overlaps = [];
+      for (let i = 0; i < cards.length; i++) {
+        for (let j = i + 1; j < cards.length; j++) {
+          const a = cards[i], b = cards[j];
+          if (a.x < b.x + b.w - 0.5 && a.x + a.w > b.x + 0.5 && a.y < b.y + b.h - 0.5 && a.y + a.h > b.y + 0.5) {
+            overlaps.push([a.id, b.id]);
+          }
+        }
+      }
+      const crossings = [];
+      for (const ep of edgePaths) {
+        const pts = ep.pts;
+        // Skip first and last point which touch src/dst card border
+        for (let k = 1; k < pts.length - 1; k++) {
+          const px = pts[k].x, py = pts[k].y;
+          for (const c of cards) {
+            if (c.id === ep.edge.from || c.id === ep.edge.to) continue;
+            if (px > c.x + 1 && px < c.x + c.w - 1 && py > c.y + 1 && py < c.y + c.h - 1) {
+              crossings.push({ edge: ep.edge.id, card: c.id, x: Math.round(px), y: Math.round(py) });
+              break;
+            }
+          }
+          if (crossings.length > 0 && crossings[crossings.length - 1].edge === ep.edge.id) break;
+        }
+      }
+      return { overlaps, crossings, edgeCount: edgePaths.length, cardCount: cards.length };
+    },
+  };
+
+  // Boot
+  resizeCanvas();
+  refreshAll(true);
+  rafId = requestAnimationFrame(renderFrame);
+})();
+</script>
+</body>
+</html>

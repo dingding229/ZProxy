@@ -2,6 +2,7 @@ export interface OrderableNode {
   id: number
   name: string
   country_code?: string
+  effective_country_code?: string
   online?: boolean
 }
 
@@ -26,11 +27,16 @@ export function sortNodesByName<T extends OrderableNode>(nodes: readonly T[]): T
   })
 }
 
-/** 按地区（country_code）排序；同地区再按名称自然排序，无地区排最后。 */
+/** 生效地区：手动设置优先，否则用自动识别结果。 */
+function regionOf(n: OrderableNode): string {
+  return (n.effective_country_code || n.country_code || '').trim().toUpperCase()
+}
+
+/** 按生效地区排序；同地区再按名称自然排序，无地区排最后。 */
 export function sortNodesByRegion<T extends OrderableNode>(nodes: readonly T[]): T[] {
   return [...nodes].sort((a, b) => {
-    const ra = (a.country_code ?? '').trim().toUpperCase()
-    const rb = (b.country_code ?? '').trim().toUpperCase()
+    const ra = regionOf(a)
+    const rb = regionOf(b)
     if (ra === '' && rb !== '') return 1
     if (ra !== '' && rb === '') return -1
     if (ra !== rb) return ra < rb ? -1 : 1

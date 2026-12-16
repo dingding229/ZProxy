@@ -216,7 +216,7 @@ export function ForwardFormDialog({
           label: formatUpstreamForwardOptionLabel(f),
           disabled: sameNode || createsCycle || tooLong,
           badge: sameNode
-            ? '同节点不可选'
+            ? '同服务器不可选'
             : createsCycle
               ? '会形成环路'
               : tooLong
@@ -280,7 +280,7 @@ export function ForwardFormDialog({
     const nextErrs: Record<string, string> = {}
 
     if (!isEdit && !Number(nodeId)) {
-      nextErrs.node_id = '请选择所属节点'
+      nextErrs.node_id = '请选择所属服务器'
     }
     if (!name.trim()) {
       nextErrs.name = '请输入规则名称'

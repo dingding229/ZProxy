@@ -370,7 +370,7 @@ func (s *Server) handlePatchIPBlock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if effectiveEnabled && !existing.AllNodes && len(existing.NodeIDs) == 0 && req.NodeIDs == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "该屏蔽条目原有生效节点已全部删除，请重新选择生效节点范围")
+		writeError(w, http.StatusBadRequest, "bad_request", "该屏蔽条目原有生效服务器已全部删除，请重新选择生效服务器范围")
 		return
 	}
 

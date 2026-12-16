@@ -43,7 +43,7 @@ export function ForwardStatusBadge({ forward }: { forward: Forward }) {
     return (
       <Badge variant="warning">
         <StatusDot variant="warning" />
-        节点离线
+        服务器离线
       </Badge>
     )
   }

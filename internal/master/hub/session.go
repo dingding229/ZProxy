@@ -490,7 +490,7 @@ func (s *session) handleReportedPublicIPs(rawV4, rawV6 string, nowUnix int64) {
 			"node_id":     s.nodeID,
 			"old_address": curNode.Address,
 			"address":     chosen,
-			"message":     "节点地址已由 Agent 上报自动填入",
+			"message":     "服务器地址已由 Agent 上报自动填入",
 		}, s.remoteIP)
 	}
 	s.mu.Lock()

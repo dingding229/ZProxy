@@ -161,7 +161,7 @@ export function ReorderInboundsDialog({
       onOpenChange(false)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        toast.error(err.message || '该节点的入站列表已变化，请刷新后重新排序')
+        toast.error(err.message || '该服务器的入站列表已变化，请刷新后重新排序')
         const latest = await qc
           .fetchQuery({
             queryKey: inboundKeys.byNode(selectedNodeId),
@@ -186,7 +186,7 @@ export function ReorderInboundsDialog({
         open={open}
         onOpenChange={onOpenChange}
         title="调整入站顺序"
-        description="影响面板各处该节点入站的显示顺序，不影响用户订阅中的节点顺序，也不会重启节点监听。"
+        description="影响面板各处该服务器入站的显示顺序，不影响用户订阅中的节点顺序，也不会重启服务器监听。"
         wide
         dirty={dirty && hasChanged}
         footer={({ requestClose }) => (
@@ -221,7 +221,7 @@ export function ReorderInboundsDialog({
                   value={String(selectedNodeId)}
                   onChange={handleSelectNode}
                   options={nodes.map((n) => ({ value: String(n.id), label: n.name }))}
-                  ariaLabel="选择排序节点"
+                  ariaLabel="选择排序服务器"
                   disabled={reorderMut.isPending}
                 />
               </div>
@@ -271,7 +271,7 @@ export function ReorderInboundsDialog({
             </div>
           ) : displayInbounds.length === 0 ? (
             <div className="rounded-[8px] border border-border bg-muted/30 py-8 text-center text-[13px] text-muted-foreground">
-              该节点暂无入站配置
+              该服务器暂无入站配置
             </div>
           ) : (
             <div
@@ -415,7 +415,7 @@ export function ReorderInboundsDialog({
           if (!v) setPendingSwitchNodeId(null)
         }}
         title="放弃当前排序修改？"
-        description="当前节点的入站顺序尚未保存，切换节点将丢失这些修改。"
+        description="当前服务器的入站顺序尚未保存，切换服务器将丢失这些修改。"
         confirmLabel="放弃并切换"
         onConfirm={() => {
           if (pendingSwitchNodeId !== null) {

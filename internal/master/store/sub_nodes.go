@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	SubNodeKindDirect = "direct"
-	SubNodeKindRelay  = "relay"
+	SubNodeKindDirect   = "direct"
+	SubNodeKindRelay    = "relay"
+	SubNodeKindExternal = "external"
 
 	MaxSubNodeNameLen = 64
 )
@@ -38,12 +39,14 @@ func ValidateSubNodeName(raw string) (string, error) {
 	return s, nil
 }
 
-// SubNode 表示一个订阅节点实体：每个入站的直连节点（kind=direct）以及每条中转转发对应的中转节点（kind=relay）。
+// SubNode 表示一个订阅节点实体：每个入站的直连节点（kind=direct）、每条中转转发对应的中转节点（kind=relay）
+// 以及每个外部入口对应的外部节点（kind=external）。
 type SubNode struct {
 	ID          int64  `json:"id"`
-	Kind        string `json:"kind"` // direct | relay
+	Kind        string `json:"kind"` // direct | relay | external
 	InboundID   int64  `json:"inbound_id"`
 	ForwardID   *int64 `json:"forward_id,omitempty"`
+	ExtEntryID  *int64 `json:"ext_entry_id,omitempty"`
 	Name        string `json:"name"`         // 自定义名称（空表示使用全局模板）
 	DefaultName string `json:"default_name"` // 按当前全局模板渲染出的默认名称（非落库）
 	DisplayName string `json:"display_name"` // 最终展示名称（按自定义名优先于全局模板渲染，非落库）
@@ -60,31 +63,37 @@ type SubNode struct {
 	LandingNodeReportedIPv4 string  `json:"-"`
 	LandingNodeReportedIPv6 string  `json:"-"`
 	LandingNodeEnabled      bool    `json:"landing_node_enabled"`
-	InboundTag         string  `json:"inbound_tag"`
-	InboundName        string  `json:"inbound_name"`
-	InboundProtocol    string  `json:"inbound_protocol"`
-	InboundPort        int     `json:"inbound_port"`
-	InboundPortEnd     int     `json:"inbound_port_end,omitempty"`
-	InboundEnabled     bool    `json:"inbound_enabled"`
-	InboundSettings    string  `json:"-"`
-	RelayNodeID        int64   `json:"relay_node_id,omitempty"`
-	RelayNodeName      string  `json:"relay_node_name,omitempty"`
-	RelayNodeAddress   string  `json:"relay_node_address,omitempty"`
-	RelayNodeEnabled   bool    `json:"relay_node_enabled,omitempty"`
-	ForwardName        string  `json:"forward_name,omitempty"`
-	ForwardPort        int     `json:"forward_port,omitempty"`
-	ForwardPortEnd     int     `json:"forward_port_end,omitempty"`
-	ForwardEnabled     bool    `json:"forward_enabled,omitempty"`
-	PlanIDs            []int64 `json:"plan_ids"`
-	UserPort           int     `json:"user_port,omitempty"`
-	MappedPort         int     `json:"mapped_port,omitempty"`
+	InboundTag              string  `json:"inbound_tag"`
+	InboundName             string  `json:"inbound_name"`
+	InboundProtocol         string  `json:"inbound_protocol"`
+	InboundPort             int     `json:"inbound_port"`
+	InboundPortEnd          int     `json:"inbound_port_end,omitempty"`
+	InboundEnabled          bool    `json:"inbound_enabled"`
+	InboundSettings         string  `json:"-"`
+	RelayNodeID             int64   `json:"relay_node_id,omitempty"`
+	RelayNodeName           string  `json:"relay_node_name,omitempty"`
+	RelayNodeAddress        string  `json:"relay_node_address,omitempty"`
+	RelayNodeEnabled        bool    `json:"relay_node_enabled,omitempty"`
+	ForwardName             string  `json:"forward_name,omitempty"`
+	ForwardPort             int     `json:"forward_port,omitempty"`
+	ForwardPortEnd          int     `json:"forward_port_end,omitempty"`
+	ForwardEnabled          bool    `json:"forward_enabled,omitempty"`
+	ExtEntryName            string  `json:"ext_entry_name,omitempty"`
+	ExtEntryHost            string  `json:"ext_entry_host,omitempty"`
+	ExtEntryPort            int     `json:"ext_entry_port,omitempty"`
+	ExtEntryPortEnd         int     `json:"ext_entry_port_end,omitempty"`
+	ExtEntryEnabled         bool    `json:"ext_entry_enabled,omitempty"`
+	ExtEntryTargetForwardID *int64  `json:"ext_entry_target_forward_id,omitempty"`
+	PlanIDs                 []int64 `json:"plan_ids"`
+	UserPort                int     `json:"user_port,omitempty"`
+	MappedPort              int     `json:"mapped_port,omitempty"`
 }
 
 // SubNodeFilter 是 ListSubNodes 的过滤条件。
 type SubNodeFilter struct {
 	NodeID    int64  // 按落地节点或中转节点过滤
 	InboundID int64  // 按落地入站过滤
-	Kind      string // direct | relay | ""
+	Kind      string // direct | relay | external | ""
 	Visible   *bool  // nil 表示全部
 }
 
@@ -95,28 +104,31 @@ type SubNodeSortItem struct {
 }
 
 const subNodeSelectSQL = `
-SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.name, sn.visible, sn.sort, sn.created_at, sn.updated_at,
+SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.ext_entry_id, sn.name, sn.visible, sn.sort, sn.created_at, sn.updated_at,
        ln.id, ln.name, COALESCE(ln.country_code, ''), ln.address, COALESCE(ln.reported_ipv4, ''), COALESCE(ln.reported_ipv6, ''), ln.enabled,
        i.tag, i.name, i.protocol, i.port, i.settings_json, i.enabled,
        COALESCE(rn.id, 0), COALESCE(rn.name, ''), COALESCE(rn.address, ''), COALESCE(rn.enabled, 0),
-       COALESCE(f.name, ''), COALESCE(f.port, 0), COALESCE(f.port_span, 1), COALESCE(f.enabled, 0)
+       COALESCE(f.name, ''), COALESCE(f.port, 0), COALESCE(f.port_span, 1), COALESCE(f.enabled, 0),
+       COALESCE(ee.name, ''), COALESCE(ee.host, ''), COALESCE(ee.port, 0), COALESCE(ee.enabled, 0), ee.forward_id
   FROM sub_nodes sn
   JOIN inbounds i ON i.id = sn.inbound_id
   JOIN nodes ln ON ln.id = i.node_id
-  LEFT JOIN forwards f ON f.id = sn.forward_id
+  LEFT JOIN ext_entries ee ON ee.id = sn.ext_entry_id
+  LEFT JOIN forwards f ON f.id = COALESCE(sn.forward_id, ee.forward_id)
   LEFT JOIN nodes rn ON rn.id = f.node_id`
 
 func scanSubNode(scan func(...any) error) (SubNode, error) {
 	var sn SubNode
-	var fwdID sql.NullInt64
-	var visible, lnEnabled, inbEnabled, rnEnabled, fwdEnabled int
+	var fwdID, extEntryID, extTargetFwdID sql.NullInt64
+	var visible, lnEnabled, inbEnabled, rnEnabled, fwdEnabled, extEnabled int
 	var fwdSpan int
 	err := scan(
-		&sn.ID, &sn.Kind, &sn.InboundID, &fwdID, &sn.Name, &visible, &sn.Sort, &sn.CreatedAt, &sn.UpdatedAt,
+		&sn.ID, &sn.Kind, &sn.InboundID, &fwdID, &extEntryID, &sn.Name, &visible, &sn.Sort, &sn.CreatedAt, &sn.UpdatedAt,
 		&sn.LandingNodeID, &sn.LandingNodeName, &sn.LandingNodeCountryCode, &sn.LandingNodeAddress, &sn.LandingNodeReportedIPv4, &sn.LandingNodeReportedIPv6, &lnEnabled,
 		&sn.InboundTag, &sn.InboundName, &sn.InboundProtocol, &sn.InboundPort, &sn.InboundSettings, &inbEnabled,
 		&sn.RelayNodeID, &sn.RelayNodeName, &sn.RelayNodeAddress, &rnEnabled,
 		&sn.ForwardName, &sn.ForwardPort, &fwdSpan, &fwdEnabled,
+		&sn.ExtEntryName, &sn.ExtEntryHost, &sn.ExtEntryPort, &extEnabled, &extTargetFwdID,
 	)
 	if err != nil {
 		return SubNode{}, err
@@ -125,17 +137,43 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 		v := fwdID.Int64
 		sn.ForwardID = &v
 	}
+	if extEntryID.Valid {
+		v := extEntryID.Int64
+		sn.ExtEntryID = &v
+	}
+	if extTargetFwdID.Valid {
+		v := extTargetFwdID.Int64
+		sn.ExtEntryTargetForwardID = &v
+	}
 	sn.Visible = visible != 0
 	sn.LandingNodeEnabled = lnEnabled != 0
 	sn.InboundEnabled = inbEnabled != 0
 	sn.RelayNodeEnabled = rnEnabled != 0
 	sn.ForwardEnabled = fwdEnabled != 0
+	sn.ExtEntryEnabled = extEnabled != 0
 	if start, end, isRange := InboundPortRange(sn.InboundProtocol, sn.InboundSettings); isRange {
 		sn.InboundPort = start
 		sn.InboundPortEnd = end
 	}
 	if sn.ForwardPort > 0 && fwdSpan > 1 {
 		sn.ForwardPortEnd = sn.ForwardPort + fwdSpan - 1
+	}
+	if sn.Kind == SubNodeKindExternal && sn.ExtEntryPort > 0 {
+		span := 1
+		if sn.ExtEntryTargetForwardID != nil {
+			if fwdSpan > 1 {
+				span = fwdSpan
+			}
+		} else if sn.InboundPortEnd > sn.InboundPort {
+			span = sn.InboundPortEnd - sn.InboundPort + 1
+		}
+		if span > 1 {
+			endPort := sn.ExtEntryPort + span - 1
+			if endPort > 65535 {
+				endPort = 65535
+			}
+			sn.ExtEntryPortEnd = endPort
+		}
 	}
 	sn.PlanIDs = []int64{}
 	return sn, nil
@@ -188,7 +226,28 @@ func ensureRelaySubNodeTx(ctx context.Context, tx *sql.Tx, landingInboundID, for
 	return id, nil
 }
 
-// updateRelaySubNodeInboundTx 在转发切换目标入站/上游转发时同步更新对应中转订阅节点的落地 inbound_id。
+// ensureExternalSubNodeTx 在创建外部入口的同一事务内自动插入对应的外部订阅节点。
+func ensureExternalSubNodeTx(ctx context.Context, tx *sql.Tx, landingInboundID, extEntryID, now int64) (int64, error) {
+	if landingInboundID <= 0 || extEntryID <= 0 {
+		return 0, nil
+	}
+	sortVal, err := nextSubNodeSortTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO sub_nodes (kind, inbound_id, forward_id, ext_entry_id, visible, sort, created_at, updated_at)
+		 VALUES (?, ?, NULL, ?, 1, ?, ?, ?)`,
+		SubNodeKindExternal, landingInboundID, extEntryID, sortVal, now, now,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: insert external sub_node for ext_entry %d: %w", extEntryID, err)
+	}
+	id, _ := res.LastInsertId()
+	return id, nil
+}
+
+// updateRelaySubNodeInboundTx 在转发切换目标入站/上游转发时同步更新对应中转订阅节点及指向该转发的外部入口订阅节点的落地 inbound_id。
 func updateRelaySubNodeInboundTx(ctx context.Context, tx *sql.Tx, forwardID, landingInboundID, now int64) error {
 	if forwardID <= 0 || landingInboundID <= 0 {
 		return nil
@@ -198,6 +257,15 @@ func updateRelaySubNodeInboundTx(ctx context.Context, tx *sql.Tx, forwardID, lan
 		landingInboundID, now, SubNodeKindRelay, forwardID,
 	); err != nil {
 		return fmt.Errorf("store: update relay sub_node inbound for forward %d: %w", forwardID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE sub_nodes
+		    SET inbound_id = ?, updated_at = ?
+		  WHERE kind = ?
+		    AND ext_entry_id IN (SELECT id FROM ext_entries WHERE forward_id = ?)`,
+		landingInboundID, now, SubNodeKindExternal, forwardID,
+	); err != nil {
+		return fmt.Errorf("store: update external sub_node inbound for forward %d: %w", forwardID, err)
 	}
 	return nil
 }

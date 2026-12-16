@@ -74,10 +74,10 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
     const raw = serverName.trim()
     if (!raw) return ''
     if (!isValidTlsDomain(raw)) {
-      return '节点域名格式无效，请填写合法域名（如 hk.example.com）'
+      return '服务器域名格式无效，请填写合法域名（如 hk.example.com）'
     }
     if (activeCertDomains.length > 0 && !certCoversDomain(activeCertDomains, raw)) {
-      return `节点域名「${normalizeTlsDomain(raw)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${activeCertDomains.join(', ')}）`
+      return `服务器域名「${normalizeTlsDomain(raw)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${activeCertDomains.join(', ')}）`
     }
     return ''
   }, [serverName, activeCertDomains])
@@ -89,7 +89,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
     if (exactDomains.length > 0) {
       return `留空自动使用 ${exactDomains[0]}`
     }
-    return '留空自动根据证书或节点地址选择'
+    return '留空自动根据证书或服务器地址选择'
   }, [wildcardDomains, exactDomains])
 
   const handleGenSelfSigned = async () => {
@@ -236,7 +236,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
                 form.setValue('tls.selfSignedHost', e.target.value, { shouldDirty: true })
                 form.clearErrors('tls.selfSignedHost')
               }}
-              placeholder="例如：example.com 或节点 IP"
+              placeholder="例如：example.com 或服务器 IP"
             />
             <Button
               variant="outline"
@@ -314,7 +314,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
 
       <div className="flex flex-col gap-1.5 rounded-[6px] border border-border bg-muted/50 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label htmlFor="ib-tls-server-name">节点域名（选填）</Label>
+          <Label htmlFor="ib-tls-server-name">服务器域名（选填）</Label>
           {wildcardDomains.length > 0 && (
             <span className="tabular-mono text-[11px] text-muted-foreground">
               {wildcardDomains[0]} → 输入子域名
@@ -332,7 +332,7 @@ export function TlsSecuritySection({ form, isEdit }: SectionProps) {
           placeholder={domainPlaceholder}
         />
         <p className="text-[11.5px] text-muted-foreground">
-          客户端连接与 TLS SNI 使用的域名，需解析到该节点
+          客户端连接与 TLS SNI 使用的域名，需解析到该服务器
         </p>
 
         {wildcardDomains.length > 0 && (

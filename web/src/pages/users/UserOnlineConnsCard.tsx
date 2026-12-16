@@ -29,13 +29,13 @@ export function UserOnlineNodesCard({
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>在线节点分布（{user.online_nodes.length}）</CardTitle>
-          <CardDescription>来自各在线节点的实时活跃会话上报</CardDescription>
+          <CardTitle>在线服务器分布（{user.online_nodes.length}）</CardTitle>
+          <CardDescription>来自各在线服务器的实时活跃会话上报</CardDescription>
         </div>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2.5">
         {user.online_nodes.map((on) => {
-          const name = nodeNameMap.get(on.node_id) ?? `节点 #${on.node_id}`
+          const name = nodeNameMap.get(on.node_id) ?? `服务器 #${on.node_id}`
           return (
             <Link
               key={on.node_id}
@@ -104,7 +104,7 @@ export function UserOnlineConnsCard({
       <CardHeader>
         <div>
           <CardTitle>当前在线连接（{conns.length}）</CardTitle>
-          <CardDescription>汇总所有在线节点上属于该用户的实时代理会话，每 5 秒自动刷新</CardDescription>
+          <CardDescription>汇总所有在线服务器上属于该用户的实时代理会话，每 5 秒自动刷新</CardDescription>
         </div>
         <Button
           variant="outline"
@@ -121,7 +121,7 @@ export function UserOnlineConnsCard({
         <div className="flex items-center gap-2 border-b border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning md:px-5">
           <AlertTriangle className="size-4 shrink-0" />
           <span>
-            部分节点未响应（
+            部分服务器未响应（
             {partialNodes.map((nid) => nodeNameMap.get(nid) ?? `#${nid}`).join('、')}
             ），连接列表可能不完整
           </span>
@@ -152,7 +152,7 @@ export function UserOnlineConnsCard({
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>节点 / 入站</TableHead>
+                  <TableHead>服务器 / 入站</TableHead>
                   <TableHead>传输</TableHead>
                   <TableHead>来源地址</TableHead>
                   <TableHead>目标地址</TableHead>
@@ -168,7 +168,7 @@ export function UserOnlineConnsCard({
                     <TableRow key={`${c.node_id}-${c.id}`}>
                       <TableCell className="whitespace-nowrap">
                         <div className="font-medium text-foreground">
-                          {nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`}
+                          {nodeNameMap.get(c.node_id) ?? `服务器 #${c.node_id}`}
                         </div>
                         <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                           {c.is_forward ? (

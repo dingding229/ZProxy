@@ -65,7 +65,7 @@ export function DashboardKpiRow({
       {/* 1. 在线节点 */}
       <KpiCard
         className="h-full justify-between"
-        label="在线节点"
+        label="在线服务器"
         badge={
           offlineCount > 0 ? (
             <Badge variant="warning">{offlineCount} 离线</Badge>
@@ -87,7 +87,7 @@ export function DashboardKpiRow({
               ? `${offlineCount} 离线${pendingCount > 0 ? ` · ${pendingCount} 待接入` : ''}`
               : pendingCount > 0
                 ? `${pendingCount} 台等待接入`
-                : '已接入节点全部在线'}
+                : '已接入服务器全部在线'}
           </span>
         }
       />
@@ -226,7 +226,7 @@ export function DashboardKpiRow({
               '—'
             )
           }
-          meta={<span className="truncate">全网节点今日最高吞吐</span>}
+          meta={<span className="truncate">全网服务器今日最高吞吐</span>}
         />
       )}
     </div>

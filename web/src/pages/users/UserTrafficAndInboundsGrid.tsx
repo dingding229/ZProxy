@@ -154,7 +154,7 @@ export function UserTrafficAndInboundsGrid({
               {chartMode === 'inbound'
                 ? ' · 按入站堆叠'
                 : chartMode === 'node'
-                  ? ' · 按节点堆叠'
+                  ? ' · 按服务器堆叠'
                   : ' · 总趋势'}
             </CardDescription>
           </div>
@@ -164,7 +164,7 @@ export function UserTrafficAndInboundsGrid({
               onChange={setChartMode}
               items={[
                 { value: 'inbound', label: '按入站' },
-                { value: 'node', label: '按节点' },
+                { value: 'node', label: '按服务器' },
                 { value: 'total', label: '趋势' },
               ]}
             />
@@ -200,7 +200,7 @@ export function UserTrafficAndInboundsGrid({
           ) : (
             <CategoryBarChart
               items={groupedCategoryItems}
-              ariaLabel={chartMode === 'inbound' ? '按入站流量分布' : '按节点流量分布'}
+              ariaLabel={chartMode === 'inbound' ? '按入站流量分布' : '按服务器流量分布'}
               emptyText={
                 range === '24h' ? '过去 24 小时暂无分组流量记录' : '过去 30 天暂无分组流量记录'
               }

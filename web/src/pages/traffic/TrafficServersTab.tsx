@@ -154,7 +154,7 @@ export function TrafficServersTab({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[18%]">节点</TableHead>
+                <TableHead className="w-[18%]">服务器</TableHead>
                 <TableHead className="w-[12%] whitespace-nowrap">网卡总量</TableHead>
                 <TableHead className="w-[12%] whitespace-nowrap">代理流量</TableHead>
                 <TableHead className="w-[12%] whitespace-nowrap">转发流量</TableHead>

@@ -250,7 +250,7 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
                 variant={hasNewVersion ? 'default' : 'outline'}
                 size="sm"
                 disabled={buttonDisabled}
-                title={!node.online ? '节点离线，无法在线升级' : undefined}
+                title={!node.online ? '服务器离线，无法在线升级' : undefined}
                 onClick={() => void handleUpgrade()}
               >
                 {inProgress || triggerUpgrade.isPending ? (
@@ -272,7 +272,7 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
 
         {!node.online && (
           <p className="m-0 text-[12px] text-muted-foreground">
-            节点当前离线，上线后方可执行在线升级。
+            服务器当前离线，上线后方可执行在线升级。
           </p>
         )}
 
@@ -311,7 +311,7 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
         open={cancelConfirmOpen}
         onOpenChange={setCancelConfirmOpen}
         title="标记升级失败并释放槽位"
-        description={`确认将节点「${node.name}」当前的升级任务${upgrade ? ` #${upgrade.id}（目标 ${upgrade.target_version}，状态 ${upgrade.state}）` : ''}标记为失败并释放升级槽吗？若 Agent 实际仍在后台升级，请先确认节点状态后再重新派发。`}
+        description={`确认将服务器「${node.name}」当前的升级任务${upgrade ? ` #${upgrade.id}（目标 ${upgrade.target_version}，状态 ${upgrade.state}）` : ''}标记为失败并释放升级槽吗？若 Agent 实际仍在后台升级，请先确认服务器状态后再重新派发。`}
         confirmLabel="标记失败并释放"
         destructive
         loading={cancelUpgrade.isPending}

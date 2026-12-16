@@ -107,7 +107,7 @@ export function EditCertDialog({
     }
     try {
       await updateMut.mutateAsync(payload)
-      toast.success(replaceMaterial ? '已更新证书并通知关联节点热替换' : '已保存证书设置')
+      toast.success(replaceMaterial ? '已更新证书并通知关联服务器热替换' : '已保存证书设置')
       onOpenChange(false)
     } catch (err) {
       setErrMsg(err instanceof ApiError ? err.message : '更新证书失败')
@@ -121,7 +121,7 @@ export function EditCertDialog({
       dirty={isDirty}
       closeable={!updateMut.isPending}
       title={`编辑证书${cert ? `：${cert.name}` : ''}`}
-      description="修改名称、自动续期开关，或替换证书与私钥内容（替换后将自动热下发至引用此证书的节点）。"
+      description="修改名称、自动续期开关，或替换证书与私钥内容（替换后将自动热下发至引用此证书的服务器）。"
       wide={replaceMaterial}
       footer={({ requestClose }) => (
         <>
@@ -303,7 +303,7 @@ export function RenewCertDialog({
       description={
         taskId
           ? '实时跟踪 ACME 续期步骤日志。'
-          : '将使用已关联的 DNS 凭据发起 ACME DNS-01 续期，成功后自动热替换到所有关联节点。'
+          : '将使用已关联的 DNS 凭据发起 ACME DNS-01 续期，成功后自动热替换到所有关联服务器。'
       }
       wide={Boolean(taskId)}
       footer={

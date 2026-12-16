@@ -49,7 +49,7 @@ export function InboundDetailExtraCards({
             <div>
               <CardTitle>上下行分离（XHTTP Split）</CardTitle>
               <CardDescription>
-                上行通过 CDN 回源至本入站，下行直连同节点 REALITY 入站
+                上行通过 CDN 回源至本入站，下行直连同服务器 REALITY 入站
               </CardDescription>
             </div>
           </CardHeader>
@@ -74,7 +74,7 @@ export function InboundDetailExtraCards({
               <div className="flex flex-col gap-0.5">
                 <span className="text-[12px] text-muted-foreground">下行地址</span>
                 <span className="tabular-mono font-medium">
-                  {ib.xhttp_split.download_host || '（默认节点公网地址）'}
+                  {ib.xhttp_split.download_host || '（默认服务器公网地址）'}
                 </span>
               </div>
             </div>
@@ -190,7 +190,7 @@ export function InboundDetailExtraCards({
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>转发节点 / 路径</TableHead>
+                      <TableHead>转发服务器 / 路径</TableHead>
                       <TableHead>监听</TableHead>
                       <TableHead>状态</TableHead>
                       <TableHead>落地可达性</TableHead>
@@ -257,7 +257,7 @@ export function InboundDetailExtraCards({
                               {!ib.enabled || !rf.enabled ? (
                                 <span className="text-muted-foreground">—</span>
                               ) : rf.status === 'offline' ? (
-                                <Badge variant="warning">节点离线</Badge>
+                                <Badge variant="warning">服务器离线</Badge>
                               ) : !rf.health_check ? (
                                 <Badge>未开启</Badge>
                               ) : !h ? (

@@ -44,7 +44,7 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
     const nextId = Number(selected) || 0
     try {
       await updateNode.mutateAsync({ route_set_id: nextId })
-      toast.success(nextId > 0 ? '已绑定路由方案并下发至节点' : '已解除该节点的路由方案绑定')
+      toast.success(nextId > 0 ? '已绑定路由方案并下发至服务器' : '已解除该服务器的路由方案绑定')
     } catch (err) {
       toast.error(formatRoutingError(err))
     }
@@ -66,7 +66,7 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
             {dirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
-            为该节点选择路由分流方案，并查看该节点的自动 WARP 账户状态
+            为该服务器选择路由分流方案，并查看该服务器的自动 WARP 账户状态
           </CardDescription>
         </div>
         <Link to="/routing" className="text-[12px] text-primary-ink hover:underline">
@@ -81,7 +81,7 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
             onChange={setSelected}
             options={options}
             className="min-w-[240px]"
-            ariaLabel="选择节点路由方案"
+            ariaLabel="选择服务器路由方案"
           />
           {dirty && (
             <Button
@@ -108,7 +108,7 @@ export function NodeRoutingCard({ node }: { node: NodeItem }) {
           <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/30 p-3">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
               <Sparkles className="size-3.5 text-primary-ink" />
-              <span>本节点 WARP 账户状态（{warpStatuses.length}）</span>
+              <span>本服务器 WARP 账户状态（{warpStatuses.length}）</span>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {warpStatuses.map((ws) => (

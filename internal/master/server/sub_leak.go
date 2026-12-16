@@ -173,6 +173,14 @@ func (d *subLeakDetector) buildNodeIPSet(ctx context.Context, st *store.Store, l
 			addCandidate(ip)
 		}
 	}
+	if extEntries, err := st.ListEnabledExtEntrySourceIPs(ctx); err == nil {
+		for _, ee := range extEntries {
+			addCandidate(ee.Host)
+			for _, ip := range ee.SourceIPs {
+				addCandidate(ip)
+			}
+		}
+	}
 	if lookup != nil && len(domains) > 0 {
 		const maxDNSConcurrency = 8
 		sem := make(chan struct{}, maxDNSConcurrency)

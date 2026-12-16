@@ -63,8 +63,8 @@ export type IPBlockSubTab =
 const PAGE_SIZE = 20
 
 function formatScopeLabel(item: IPBlockItem, nodeNameMap: Map<number, string>): string {
-  if (item.all_nodes) return '全部节点'
-  if (item.node_ids.length === 0) return '节点已删（已停用）'
+  if (item.all_nodes) return '全部服务器'
+  if (item.node_ids.length === 0) return '服务器已删（已停用）'
   const names = item.node_ids.map((id) => nodeNameMap.get(id) ?? `#${id}`)
   if (names.length <= 2) return names.join('、')
   return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`
@@ -212,7 +212,7 @@ export function IPBlocksTab({
           asTabs
           className="flex-nowrap"
           items={[
-            { value: 'node-blocks', label: '节点屏蔽', badge: total },
+            { value: 'node-blocks', label: '服务器屏蔽', badge: total },
             { value: 'lists', label: '名单', badge: listsQ.data?.length ?? 0 },
             { value: 'sub-bans', label: '订阅封禁', badge: subBansQ.data?.length ?? 0 },
             { value: 'kicked', label: '踢出的 IP', badge: kickedQ.data?.length ?? 0 },
@@ -233,9 +233,9 @@ export function IPBlocksTab({
           <Card>
             <CardHeader className="flex-wrap gap-3">
               <div>
-                <CardTitle>节点屏蔽列表</CardTitle>
+                <CardTitle>服务器屏蔽列表</CardTitle>
                 <CardDescription>
-                  拦截的是「连节点」：按来源 IP / CIDR 在节点入口处拦截连接，支持手动添加与自动检测封禁。
+                  拦截的是「连服务器」：按来源 IP / CIDR 在服务器入口处拦截连接，支持手动添加与自动检测封禁。
                 </CardDescription>
               </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -658,7 +658,7 @@ export function IPBlocksTab({
         title="删除 IP 屏蔽规则"
         description={
           deletingItem
-            ? `确定删除对「${formatDisplayPrefix(deletingItem.prefix)}」的屏蔽吗？删除后将立即同步至节点解除拦截。`
+            ? `确定删除对「${formatDisplayPrefix(deletingItem.prefix)}」的屏蔽吗？删除后将立即同步至服务器解除拦截。`
             : ''
         }
         confirmLabel="删除"
@@ -670,7 +670,7 @@ export function IPBlocksTab({
         open={batchDeleteOpen}
         onOpenChange={setBatchDeleteOpen}
         title="批量删除 IP 屏蔽规则"
-        description={`确定删除已选中的 ${selectedIds.length} 条 IP 屏蔽规则吗？删除后将立即同步至节点解除拦截。`}
+        description={`确定删除已选中的 ${selectedIds.length} 条 IP 屏蔽规则吗？删除后将立即同步至服务器解除拦截。`}
         confirmLabel="批量删除"
         loading={batchDeleteM.isPending}
         onConfirm={() => void handleBatchDelete()}

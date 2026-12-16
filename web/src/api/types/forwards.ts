@@ -122,6 +122,7 @@ export const forwardSchema = z.object({
     .nullish()
     .transform((v) => v ?? []),
   no_assigned_users: z.boolean().optional().default(false),
+  ext_entry_count: z.number().int().optional().default(0),
   today_up: z.number().int().default(0),
   today_down: z.number().int().default(0),
   month_up: z.number().int().default(0),

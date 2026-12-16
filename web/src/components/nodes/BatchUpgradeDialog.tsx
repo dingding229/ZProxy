@@ -69,7 +69,7 @@ export function BatchUpgradeDialog({
       .filter((n) => checkedSet.has(n.id) || !n.online)
       .map((n) => n.id)
     if (effectiveChecked.length === 0) {
-      toast.warning('请至少勾选一个在线节点')
+      toast.warning('请至少勾选一台在线服务器')
       return
     }
     try {
@@ -80,7 +80,7 @@ export function BatchUpgradeDialog({
       setDispatchedIds(res.node_ids ?? [])
       setSkippedList(res.skipped ?? [])
       toast.success(
-        `已触发 ${res.node_ids.length} 个节点升级至 ${res.target_version}${
+        `已触发 ${res.node_ids.length} 台服务器升级至 ${res.target_version}${
           (res.skipped?.length ?? 0) > 0 ? `，跳过 ${res.skipped?.length} 个` : ''
         }`,
       )
@@ -107,10 +107,10 @@ export function BatchUpgradeDialog({
     <Dialog
       open={open}
       onOpenChange={handleClose}
-      title="批量升级节点 Agent"
+      title="批量升级服务器 Agent"
       description={
         targetVersion
-          ? `目标版本：${targetVersion}（后台最多 2 个节点并发升级，离线节点自动跳过）`
+          ? `目标版本：${targetVersion}（后台最多 2 台服务器并发升级，离线服务器自动跳过）`
           : '当前无可用的兼容 Agent 版本'
       }
       wide
@@ -119,7 +119,7 @@ export function BatchUpgradeDialog({
           <span className="text-[12px] text-muted-foreground">
             {hasStarted
               ? `已下发 ${dispatchedIds.length} 个，跳过 ${skippedList.length} 个`
-              : `已勾选 ${effectiveChecked.length} / ${candidateNodes.length} 个待升级节点`}
+              : `已勾选 ${effectiveChecked.length} / ${candidateNodes.length} 台待升级服务器`}
           </span>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => handleClose(false)}>
@@ -147,7 +147,7 @@ export function BatchUpgradeDialog({
       {trackingNodes.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-8 text-center text-[13px] text-muted-foreground">
           <CheckCircle2 className="size-6 text-success" />
-          <span>所有节点均已是最新 Agent 版本</span>
+          <span>所有服务器均已是最新 Agent 版本</span>
         </div>
       ) : (
         <div className="flex max-h-[340px] flex-col gap-2 overflow-y-auto">
@@ -179,7 +179,7 @@ export function BatchUpgradeDialog({
                 <div className="flex shrink-0 items-center gap-1.5">
                   {skipReason ? (
                     <Badge variant="warning">
-                      已跳过：{skipReason === 'node is offline' ? '节点离线' : skipReason}
+                      已跳过：{skipReason === 'node is offline' ? '服务器离线' : skipReason}
                     </Badge>
                   ) : offline ? (
                     <Badge variant="warning" className="gap-1">

@@ -27,6 +27,7 @@ type ExpandInput struct {
 	Nodes           map[int64]store.Node
 	Inbounds        []store.Inbound
 	Relays          map[int64][]store.RelayEntry
+	ExtEntries      map[int64][]store.ExtEntrySub
 	UserPorts       map[int64]int                    // inbound_id -> port
 	Certs           map[int64]store.Certificate      // cert_id -> cert
 	XHTTPSplits     map[int64]store.XHTTPSplitDetail // inbound_id -> #12 split detail
@@ -94,6 +95,11 @@ func BuildNodesForUserWithResolver(ctx context.Context, st *store.Store, user st
 			return nil, fmt.Errorf("subscription: list relay entries: %w", err)
 		}
 
+		extEntries, err := st.ListExtEntriesForInbounds(ctx, inboundIDs)
+		if err != nil {
+			return nil, fmt.Errorf("subscription: list ext entries: %w", err)
+		}
+
 		userPorts, err := st.ListUserPortsByUser(ctx, user.ID)
 		if err != nil {
 			return nil, fmt.Errorf("subscription: list user ports: %w", err)
@@ -123,6 +129,7 @@ func BuildNodesForUserWithResolver(ctx context.Context, st *store.Store, user st
 			Nodes:           nodeMap,
 			Inbounds:        inbounds,
 			Relays:          relays,
+			ExtEntries:      extEntries,
 			UserPorts:       userPorts,
 			Certs:           certs,
 			XHTTPSplits:     xhttpSplits,
@@ -175,9 +182,11 @@ func ExpandNodes(in ExpandInput) []Node {
 	filterSubNodes := in.SubNodes != nil
 	var directSN map[int64]store.SubNode
 	var relaySN map[int64]store.SubNode
+	var extSN map[int64]store.SubNode
 	if filterSubNodes {
 		directSN = make(map[int64]store.SubNode)
 		relaySN = make(map[int64]store.SubNode)
+		extSN = make(map[int64]store.SubNode)
 		for _, sn := range in.SubNodes {
 			if !sn.Visible {
 				continue
@@ -186,6 +195,8 @@ func ExpandNodes(in ExpandInput) []Node {
 				directSN[sn.InboundID] = sn
 			} else if sn.Kind == store.SubNodeKindRelay && sn.ForwardID != nil {
 				relaySN[*sn.ForwardID] = sn
+			} else if sn.Kind == store.SubNodeKindExternal && sn.ExtEntryID != nil {
+				extSN[*sn.ExtEntryID] = sn
 			}
 		}
 	}
@@ -193,6 +204,7 @@ func ExpandNodes(in ExpandInput) []Node {
 	type rankedNode struct {
 		node        Node
 		forwardID   int64
+		extEntryID  int64
 		subNodeSort int
 		subNodeID   int64
 	}
@@ -304,6 +316,62 @@ func ExpandNodes(in ExpandInput) []Node {
 				relay.Name = renderSubNodeName(sn.Name, relayTmpl, relay)
 				ranked = append(ranked, rankedNode{node: relay, forwardID: re.ForwardID, subNodeSort: sn.Sort, subNodeID: sn.ID})
 			}
+
+			for _, ee := range in.ExtEntries[inb.ID] {
+				if !ee.EffectiveEnabled || ee.Host == "" || ee.Port <= 0 {
+					continue
+				}
+				var sn store.SubNode
+				if filterSubNodes {
+					var okExt bool
+					sn, okExt = extSN[ee.ID]
+					if !okExt {
+						continue
+					}
+				}
+				extPort := ee.Port
+				if isRange {
+					pU := in.UserPorts[inb.ID]
+					if pU < rangeStart || pU > rangeEnd {
+						continue
+					}
+					offset := pU - rangeStart
+					if ee.PortSpan > 0 && offset >= ee.PortSpan {
+						continue
+					}
+					extPort = ee.Port + offset
+					if extPort < 1 || extPort > 65535 {
+						continue
+					}
+				}
+				ext := base
+				ext.Entry = EntryExternal
+				ext.OrderKey = fmt.Sprintf("zp:x:%d:%d", inb.ID, ee.ID)
+				ext.RelayNode = ee.Name
+				ext.EntryNode = ee.Name
+				ext.Server = ee.Host
+				ext.Port = extPort
+				stripAddrs := make([]string, 0, len(ee.StripAddrs)+2)
+				if landingNode.Address != "" {
+					stripAddrs = append(stripAddrs, landingNode.Address)
+				}
+				if landingNode.RelayAddress != "" {
+					stripAddrs = append(stripAddrs, landingNode.RelayAddress)
+				}
+				stripAddrs = append(stripAddrs, ee.StripAddrs...)
+				sanitizeExternalEntryNode(&ext, stripAddrs, ee.Host)
+				// Hysteria2 经外部入口时不下发端口跳跃参数
+				if ext.Protocol == wire.ProtoHysteria2 && ext.PortHopping != "" {
+					ext.PortHopping = ""
+					if ext.Obfs == "salamander" {
+						ext.Combo = ComboHysteria2Salamander
+					} else {
+						ext.Combo = ComboHysteria2
+					}
+				}
+				ext.Name = renderSubNodeName(sn.Name, relayTmpl, ext)
+				ranked = append(ranked, rankedNode{node: ext, extEntryID: ee.ID, subNodeSort: sn.Sort, subNodeID: sn.ID})
+			}
 		}
 	}
 
@@ -327,12 +395,25 @@ func ExpandNodes(in ExpandInput) []Node {
 				return a.node.NodeID < b.node.NodeID
 			}
 			if a.node.Entry != b.node.Entry {
-				return a.node.Entry == EntryDirect
+				rank := func(e string) int {
+					switch e {
+					case EntryDirect:
+						return 0
+					case EntryRelay:
+						return 1
+					default:
+						return 2
+					}
+				}
+				return rank(a.node.Entry) < rank(b.node.Entry)
 			}
 			if a.node.InboundID != b.node.InboundID {
 				return a.node.InboundID < b.node.InboundID
 			}
-			return a.forwardID < b.forwardID
+			if a.forwardID != b.forwardID {
+				return a.forwardID < b.forwardID
+			}
+			return a.extEntryID < b.extEntryID
 		})
 	}
 
@@ -535,6 +616,16 @@ func RenderSubNodeNamesWithResolver(sn store.SubNode, directTmpl, relayTmpl stri
 			n.Port = sn.ForwardPort
 		}
 		tmpl = rTmpl
+	} else if sn.Kind == store.SubNodeKindExternal {
+		n.Entry = EntryExternal
+		n.RelayNode = sn.ExtEntryName
+		n.EntryNode = sn.ExtEntryName
+		if sn.MappedPort > 0 {
+			n.Port = sn.MappedPort
+		} else if sn.ExtEntryPort > 0 {
+			n.Port = sn.ExtEntryPort
+		}
+		tmpl = rTmpl
 	}
 	defaultName = renderNodeName(tmpl, n)
 	displayName = renderSubNodeName(sn.Name, tmpl, n)
@@ -587,7 +678,8 @@ func Render(target Target, nodes []Node) RenderResult {
 
 	preview := make([]PreviewNode, 0, len(nodes))
 	included := make([]Node, 0, len(nodes))
-	for _, n := range nodes {
+	includedIdx := make([]int, 0, len(nodes))
+	for i, n := range nodes {
 		ok, reason := CheckNodeSupport(eff, n)
 		preview = append(preview, PreviewNode{
 			Name:      n.Name,
@@ -599,6 +691,7 @@ func Render(target Target, nodes []Node) RenderResult {
 		})
 		if ok {
 			included = append(included, n)
+			includedIdx = append(includedIdx, i)
 		}
 	}
 
@@ -609,11 +702,12 @@ func Render(target Target, nodes []Node) RenderResult {
 		Nodes:           preview,
 	}
 
+	var links []string
 	switch eff {
 	case TargetClash, TargetMihomo, TargetStash:
 		res.ContentType = "text/yaml; charset=utf-8"
 		res.FileExt = ".yaml"
-		res.Content = renderClash(eff, included)
+		res.Content, links = renderClashWithLinks(eff, included)
 	case TargetSingBox:
 		res.ContentType = "application/json; charset=utf-8"
 		res.FileExt = ".json"
@@ -621,15 +715,15 @@ func Render(target Target, nodes []Node) RenderResult {
 	case TargetSurge:
 		res.ContentType = "text/plain; charset=utf-8"
 		res.FileExt = ".conf"
-		res.Content = renderSurge(included)
+		res.Content, links = renderSurgeWithLinks(included)
 	case TargetQX:
 		res.ContentType = "text/plain; charset=utf-8"
 		res.FileExt = ".txt"
-		res.Content = renderQuanX(included)
+		res.Content, links = renderQuanXWithLinks(included)
 	case TargetLoon:
 		res.ContentType = "text/plain; charset=utf-8"
 		res.FileExt = ".conf"
-		res.Content = renderLoon(included)
+		res.Content, links = renderLoonWithLinks(included)
 	case TargetEgern:
 		res.ContentType = "text/yaml; charset=utf-8"
 		res.FileExt = ".yaml"
@@ -638,7 +732,12 @@ func Render(target Target, nodes []Node) RenderResult {
 		// uri / v2ray / shadowrocket
 		res.ContentType = "text/plain; charset=utf-8"
 		res.FileExt = ".txt"
-		res.Content = renderURI(eff, included)
+		res.Content, links = renderURIWithLinks(eff, included)
+	}
+	for j, link := range links {
+		if link != "" {
+			res.Nodes[includedIdx[j]].Link = link
+		}
 	}
 	return res
 }
@@ -897,6 +996,68 @@ func sanitizeRelayNode(n *Node, landingAddr, splitDownloadNodeAddr, relayAddr st
 		st := *n.ShadowTLS
 		if matchesLanding(st.SNI) {
 			st.SNI = relayHostForSNI
+		}
+		n.ShadowTLS = &st
+	}
+}
+
+// sanitizeExternalEntryNode 按中转规则改写外部入口节点中指向落地服务器或中转服务器地址的 SNI/Host 字段：
+// - 显式设置的「服务器域名」（ExplicitServerName）予以保留；
+// - REALITY 的 SNI 保持不变；
+// - XHTTP 上下行分离（XHTTPSplit）的下行地址保持直连原地址，绝不改写为外部 host。
+func sanitizeExternalEntryNode(n *Node, stripAddrs []string, extHost string) {
+	extHost = strings.TrimSpace(extHost)
+	cleanStrip := make([]string, 0, len(stripAddrs))
+	for _, a := range stripAddrs {
+		if s := strings.TrimSpace(a); s != "" {
+			cleanStrip = append(cleanStrip, s)
+		}
+	}
+	if len(cleanStrip) == 0 {
+		return
+	}
+
+	matchesStrip := func(v string) bool {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return false
+		}
+		host := v
+		if h, _, err := net.SplitHostPort(v); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		for _, s := range cleanStrip {
+			sc := strings.Trim(s, "[]")
+			if strings.EqualFold(v, sc) || strings.EqualFold(host, sc) {
+				return true
+			}
+		}
+		return false
+	}
+
+	extHostForSNI := ""
+	if extHost != "" && net.ParseIP(strings.Trim(extHost, "[]")) == nil {
+		extHostForSNI = extHost
+	}
+
+	isExplicitSN := func(v string) bool {
+		return n.ExplicitServerName != "" && strings.EqualFold(strings.TrimSpace(v), n.ExplicitServerName)
+	}
+
+	if n.Security != "reality" && matchesStrip(n.SNI) && !isExplicitSN(n.SNI) {
+		n.SNI = extHostForSNI
+	}
+	if matchesStrip(n.WSHost) && !isExplicitSN(n.WSHost) {
+		n.WSHost = extHostForSNI
+	}
+	if matchesStrip(n.XHTTPHost) && !isExplicitSN(n.XHTTPHost) {
+		n.XHTTPHost = extHostForSNI
+	}
+	if n.ShadowTLS != nil {
+		st := *n.ShadowTLS
+		if matchesStrip(st.SNI) {
+			st.SNI = extHostForSNI
 		}
 		n.ShadowTLS = &st
 	}

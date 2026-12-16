@@ -11,9 +11,10 @@ const (
 	DefaultNameTemplateDirect = "{flag} {landing} | {protocol}"
 	DefaultNameTemplateRelay  = "{flag} {entry} -> {landing} | {protocol}"
 
-	EntryDirect = "direct"
-	EntryRelay  = "relay"
-	EntryInfo   = "info"
+	EntryDirect   = "direct"
+	EntryRelay    = "relay"
+	EntryExternal = "external"
+	EntryInfo     = "info"
 
 	SourceExternal = "external"
 
@@ -195,6 +196,8 @@ type XHTTPSplitDownload struct {
 }
 
 // PreviewNode 是订阅预览接口中单个展开节点的状态说明。
+// Link 含用户专属凭据，默认不参与 JSON 序列化（json:"-"），避免误泄到门户或未来新增接口；
+// 仅管理端订阅预览通过专用 DTO 显式输出。
 type PreviewNode struct {
 	Name      string `json:"name"`
 	Entry     string `json:"entry"`
@@ -202,6 +205,7 @@ type PreviewNode struct {
 	Protocol  string `json:"protocol"`
 	Included  bool   `json:"included"`
 	Reason    string `json:"reason"`
+	Link      string `json:"-"`
 }
 
 // RenderResult 是一次订阅渲染的完整结果。

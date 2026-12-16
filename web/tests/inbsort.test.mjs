@@ -175,12 +175,12 @@ test('INBSORT-C: 界面列表与详情不再在日常视图展示内部标识 Ta
 test('INBSORT-D: formatBindErrorMessage 翻译 address already in use 并保留原文', () => {
   const r1 = formatBindErrorMessage('listen tcp [::]:443: bind: address already in use')
   assert.equal(r1.translated, true)
-  assert.equal(r1.friendly, '端口 443 已被节点上的其他程序占用')
+  assert.equal(r1.friendly, '端口 443 已被服务器上的其他程序占用')
   assert.equal(r1.raw, 'listen tcp [::]:443: bind: address already in use')
 
   const r2 = formatBindErrorMessage('bind: address already in use', 18443)
   assert.equal(r2.translated, true)
-  assert.equal(r2.friendly, '端口 18443 已被节点上的其他程序占用')
+  assert.equal(r2.friendly, '端口 18443 已被服务器上的其他程序占用')
 
   const r3 = formatBindErrorMessage('connection refused', 443)
   assert.equal(r3.translated, false)

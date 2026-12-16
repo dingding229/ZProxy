@@ -11,7 +11,7 @@ export function formatRelayApiError(err: unknown, fallback: string): string {
       case 'relay_locked':
         return '转发的目标与负载均衡由落地入站锁定，无法手动修改'
       case 'relay_port_conflict':
-        return err.message || '端口范围调整后与转发节点上的已有端口冲突，请先调整对应转发的起始端口'
+        return err.message || '端口范围调整后与转发服务器上的已有端口冲突，请先调整对应转发的起始端口'
       case 'forward_chain_too_long':
         return '转发链路总跳数不能超过 5 跳'
       case 'forward_chain_cycle':
@@ -19,9 +19,9 @@ export function formatRelayApiError(err: unknown, fallback: string): string {
       case 'forward_in_use':
         return formatForwardDeleteError(err)
       case 'port_conflict':
-        return err.message || '监听端口与该节点上的其他入站或转发冲突'
+        return err.message || '监听端口与该服务器上的其他入站或转发冲突'
       case 'no_free_port':
-        return '该中转节点已无可用连续空闲端口，请手动指定起始端口或释放已有端口'
+        return '该中转服务器已无可用连续空闲端口，请手动指定起始端口或释放已有端口'
       default:
         return err.message || fallback
     }
@@ -211,7 +211,7 @@ export function getForwardLandingInboundId(fwd: Forward): number | null {
 
 /** 格式化单跳节点（可选包含端口） */
 function formatRelayHopSegment(hop: ForwardChainHop, includePort: boolean): string {
-  const node = hop.node_name || (hop.node_id ? `节点 #${hop.node_id}` : '—')
+  const node = hop.node_name || (hop.node_id ? `服务器 #${hop.node_id}` : '—')
   if (includePort && hop.port > 0) {
     return `${node} :${formatPortRange(hop.port, hop.port_end)}`
   }

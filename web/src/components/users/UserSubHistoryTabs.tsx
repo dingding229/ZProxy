@@ -51,7 +51,7 @@ export function UserSubSourcesTab({
             </Badge>
             <span className="tabular-mono text-muted-foreground">
               近 {subRisk.window_hours}h：{subRisk.distinct_ips} IP / {subRisk.distinct_countries} 国家
-              {subRisk.via_node_count > 0 ? `（已排除 ${subRisk.via_node_count} 经节点）` : ''}
+              {subRisk.via_node_count > 0 ? `（已排除 ${subRisk.via_node_count} 经服务器）` : ''}
             </span>
           </div>
         )}
@@ -72,7 +72,7 @@ export function UserSubSourcesTab({
         <EmptyState
           icon={<History />}
           title="该时间窗口内暂无拉取来源"
-          description="客户端拉取该用户订阅后，将按来源 IP 聚合展示国家/地区、次数、UA 与是否经节点。"
+          description="客户端拉取该用户订阅后，将按来源 IP 聚合展示国家/地区、次数、UA 与是否经服务器。"
         />
       ) : (
         <>
@@ -124,7 +124,7 @@ export function UserSubSourcesTab({
                       <TableCell className="whitespace-nowrap">
                         {row.via_node ? (
                           <Badge variant="info" className="text-[11px]">
-                            经节点
+                            经服务器
                           </Badge>
                         ) : (
                           <span className="text-[12px] text-muted-foreground">直连</span>
@@ -154,7 +154,7 @@ export function UserSubSourcesTab({
                     <div className="flex items-center gap-1">
                       {row.via_node && (
                         <Badge variant="info" className="text-[10px]">
-                          经节点
+                          经服务器
                         </Badge>
                       )}
                       <Badge className="tabular-mono text-[10px]">{row.count} 次</Badge>

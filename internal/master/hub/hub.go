@@ -541,7 +541,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 				ID:   strconv.FormatInt(node.ID, 10),
 				Name: node.Name,
 			},
-			Message: fmt.Sprintf("节点 %s 的 Agent 疑似异常退出并重启（已应用版本 %d 重置为 0）", node.Name, node.AppliedRev),
+			Message: fmt.Sprintf("服务器 %s 的 Agent 疑似异常退出并重启（已应用版本 %d 重置为 0）", node.Name, node.AppliedRev),
 			Fields: map[string]string{
 				"previous_rev":  strconv.FormatInt(node.AppliedRev, 10),
 				"agent_version": hello.AgentVersion,

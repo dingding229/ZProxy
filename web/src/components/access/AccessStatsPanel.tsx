@@ -115,7 +115,7 @@ export function AccessStatsPanel({
         <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span>
-            部分节点离线或查询失败（
+            部分服务器离线或查询失败（
             {failedNodes.map((n) => `${n.node_name}: ${n.reason}`).join('；')}
             ），统计结果可能不完整
           </span>
@@ -151,15 +151,15 @@ export function AccessStatsPanel({
         <KpiCard
           label="去重注册域"
           value={summary.domains.toLocaleString()}
-          meta={<span>跨节点去重统计</span>}
+          meta={<span>跨服务器去重统计</span>}
         />
         <KpiCard
-          label="统计节点数"
+          label="统计服务器数"
           value={String(nodesDist.length)}
           meta={
             <span>
               {failedNodes.length > 0
-                ? `${failedNodes.length} 个节点失败`
+                ? `${failedNodes.length} 台服务器失败`
                 : '全部参与统计'}
             </span>
           }
@@ -279,14 +279,14 @@ export function AccessStatsPanel({
             <div>
               <CardTitle className="flex items-center gap-1.5">
                 <Server className="size-4 text-primary-ink" />
-                <span>按节点分布</span>
+                <span>按服务器分布</span>
               </CardTitle>
-              <CardDescription>各节点承载的访问次数与流量占比</CardDescription>
+              <CardDescription>各服务器承载的访问次数与流量占比</CardDescription>
             </div>
           </CardHeader>
           <CardContent>
             {nodesDist.length === 0 ? (
-              <EmptyState title="暂无节点分布数据" description="暂无支持访问统计的在线节点数据" />
+              <EmptyState title="暂无服务器分布数据" description="暂无支持访问统计的在线服务器数据" />
             ) : (
               <div className="flex flex-col gap-3">
                 {nodesDist.map((n) => {

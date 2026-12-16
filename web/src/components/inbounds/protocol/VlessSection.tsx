@@ -61,7 +61,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
   }
 
   const flowField = allowVision ? (
-    <div className="flex flex-col gap-1.5">
+    <div className={security === 'reality' ? 'flex flex-col gap-1.5' : 'flex flex-col gap-1.5 sm:col-span-2'}>
       <Label>流控（Flow）</Label>
       <Select
         value={flow || 'none'}
@@ -142,7 +142,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
         <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-muted/40 p-3 sm:col-span-2">
           <SwitchRow
             title="启用上下行分离（XHTTP Split）"
-            description="上行经 CDN 回源到本 XHTTP 入站，下行直连同节点的 VLESS TCP + REALITY 入站"
+            description="上行经 CDN 回源到本 XHTTP 入站，下行直连同服务器的 VLESS TCP + REALITY 入站"
             checked={xhttpSplit.enabled}
             onChange={(v) => {
               form.setValue('xhttpSplit.enabled', v, { shouldDirty: true })
@@ -153,12 +153,12 @@ export function VlessSection({ form, isEdit }: SectionProps) {
           {xhttpSplit.enabled && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <Label>下行 REALITY 入站（同节点 VLESS + TCP + REALITY）</Label>
+                <Label>下行 REALITY 入站（同服务器 VLESS + TCP + REALITY）</Label>
                 {nodeInboundsQ.isLoading ? (
-                  <p className="text-[12px] text-muted-foreground">正在加载同节点入站…</p>
+                  <p className="text-[12px] text-muted-foreground">正在加载同服务器入站…</p>
                 ) : realityDownloadCandidates.length === 0 ? (
                   <p className="text-[12px] text-warning">
-                    当前节点暂无可用的 VLESS（TCP + REALITY）入站，请先在该节点创建一个作为下行入站。
+                    当前服务器暂无可用的 VLESS（TCP + REALITY）入站，请先在该服务器创建一个作为下行入站。
                   </p>
                 ) : (
                   <Select
@@ -229,7 +229,7 @@ export function VlessSection({ form, isEdit }: SectionProps) {
                     form.setValue('xhttpSplit.downloadHost', e.target.value, { shouldDirty: true })
                     form.clearErrors('xhttpSplit.downloadHost')
                   }}
-                  placeholder="留空默认使用节点公网地址"
+                  placeholder="留空默认使用服务器公网地址"
                 />
                 {splitErrors?.downloadHost?.message && (
                   <p className="text-[12px] text-destructive">{splitErrors.downloadHost.message}</p>

@@ -101,11 +101,12 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 
 type subNodeTrafficItemDTO struct {
 	ID              int64  `json:"id"`
-	Kind            string `json:"kind"` // direct | relay
+	Kind            string `json:"kind"` // direct | relay | external
 	DisplayName     string `json:"display_name"`
 	Protocol        string `json:"protocol"`
 	InboundID       int64  `json:"inbound_id"`
 	ForwardID       *int64 `json:"forward_id,omitempty"`
+	ExtEntryID      *int64 `json:"ext_entry_id,omitempty"`
 	LandingNodeID   int64  `json:"landing_node_id"`
 	LandingNodeName string `json:"landing_node_name"`
 	RelayNodeID     int64  `json:"relay_node_id,omitempty"`
@@ -115,6 +116,7 @@ type subNodeTrafficItemDTO struct {
 	Up              int64  `json:"up"`
 	Down            int64  `json:"down"`
 	Estimated       bool   `json:"estimated"`
+	MergedTarget    string `json:"merged_target,omitempty"` // direct | relay（仅外部入口）
 }
 
 func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +162,8 @@ func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
 	for i, st := range stats {
 		sn := snList[i]
 		disabled := !sn.InboundEnabled || !sn.LandingNodeEnabled ||
-			(sn.Kind == store.SubNodeKindRelay && (!sn.ForwardEnabled || !sn.RelayNodeEnabled))
+			(sn.Kind == store.SubNodeKindRelay && (!sn.ForwardEnabled || !sn.RelayNodeEnabled)) ||
+			(sn.Kind == store.SubNodeKindExternal && (!sn.ExtEntryEnabled || (sn.ExtEntryTargetForwardID != nil && (!sn.ForwardEnabled || !sn.RelayNodeEnabled))))
 		// 已隐藏或已停用的订阅节点仅在有用量时列出并标记
 		if (!sn.Visible || disabled) && st.Up+st.Down == 0 {
 			continue
@@ -177,6 +180,7 @@ func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
 			Protocol:        sn.InboundProtocol,
 			InboundID:       sn.InboundID,
 			ForwardID:       sn.ForwardID,
+			ExtEntryID:      sn.ExtEntryID,
 			LandingNodeID:   sn.LandingNodeID,
 			LandingNodeName: sn.LandingNodeName,
 			RelayNodeID:     sn.RelayNodeID,
@@ -186,6 +190,7 @@ func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
 			Up:              st.Up,
 			Down:            st.Down,
 			Estimated:       st.Estimated,
+			MergedTarget:    st.MergedTarget,
 		})
 	}
 
@@ -345,6 +350,12 @@ type aggregatedConnDTO struct {
 	connEnrichment
 }
 
+// isClientCanceled 判断 RPC 失败是否源于调用方主动取消请求（如浏览器离开页面），
+// 与服务端/节点真正超时（context.DeadlineExceeded）区分开，避免误报 WARN 进入问题库。
+func isClientCanceled(reqCtx context.Context, err error) bool {
+	return reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled) && errors.Is(err, context.Canceled)
+}
+
 func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var userID, nodeID int64
@@ -407,7 +418,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 			// 随后在主控侧按 c.UserID == userID || c.ResolvedUserID == userID 过滤。
 			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: 0})
 			if err != nil {
-				if !errors.Is(err, hub.ErrNodeOffline) {
+				if !errors.Is(err, hub.ErrNodeOffline) && !isClientCanceled(r.Context(), err) {
 					s.log.Warn("conn.list rpc failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
 				}
 				mu.Lock()
@@ -505,6 +516,9 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: 0})
 	if err != nil {
+		if isClientCanceled(r.Context(), err) {
+			return
+		}
 		if errors.Is(err, hub.ErrNodeOffline) {
 			writeError(w, http.StatusConflict, "node_offline", "node is offline")
 			return

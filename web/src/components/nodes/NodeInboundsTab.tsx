@@ -88,14 +88,14 @@ export function NodeInboundsTab({
       {/* 1. 本节点入站（完整表格；空时折叠成一行灰字） */}
       <Card>
         <CardHeader>
-          <CardTitle>本节点入站（{inbounds.length}）</CardTitle>
+          <CardTitle>本服务器入站（{inbounds.length}）</CardTitle>
           <Link to="/inbounds" className="text-[12px] text-primary-ink hover:underline">
             入站管理 →
           </Link>
         </CardHeader>
         {inbounds.length === 0 ? (
           <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-            该节点暂无入站配置
+            该服务器暂无入站配置
           </CardContent>
         ) : (
           <>
@@ -225,7 +225,7 @@ export function NodeInboundsTab({
         </CardHeader>
         {!node.online ? (
           <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-            节点离线，无法拉取实时连接
+            服务器离线，无法拉取实时连接
           </CardContent>
         ) : conns.length === 0 ? (
           <CardContent className="py-3.5 text-[13px] text-muted-foreground">

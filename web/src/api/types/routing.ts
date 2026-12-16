@@ -204,18 +204,18 @@ export function formatRoutingError(err: unknown): string {
     return `该出站正被 ${err.references.length} 处路由规则引用，无法删除`
   }
   if (err instanceof RouteSetInUseError) {
-    return `该路由方案正被 ${err.nodeIDs.length} 个节点使用，请先解绑后再删除`
+    return `该路由方案正被 ${err.nodeIDs.length} 台服务器使用，请先解绑后再删除`
   }
   if (err instanceof ApiError) {
     switch (err.code) {
       case 'outbound_in_use':
         return '该出站正被路由规则引用，无法删除'
       case 'route_set_in_use':
-        return '该路由方案正被节点使用，请先在节点详情解绑'
+        return '该路由方案正被服务器使用，请先在服务器详情解绑'
       case 'outbound_loop':
         return `检测到出站链路成环：${err.message}`
       case 'node_offline':
-        return '目标节点当前离线，无法执行操作'
+        return '目标服务器当前离线，无法执行操作'
       case 'warp_register_failed':
         return `WARP 自动注册失败：${err.message}`
       case 'geodata_update_failed':

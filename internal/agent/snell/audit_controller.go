@@ -44,6 +44,9 @@ type AuditController struct {
 	sniffLastErr      string
 	hadAuditNFT       bool
 	idleReconciled    bool
+	lastNFTFailMsg    string
+	lastCTFailMsg     string
+	lastSniffFailMsg  string
 	warnings          []string
 	closed            bool
 	rawRules          wire.AccessRulesApply
@@ -108,6 +111,16 @@ func (c *AuditController) Warnings() []string {
 		out = append(out, c.ctMon.Warnings()...)
 	}
 	return out
+}
+
+// ResetSniffProbe 重置嗅探能力探测缓存，供 nftables 自动恢复后重新探测嗅探器能力。
+func (c *AuditController) ResetSniffProbe() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.sniffProbed = false
+	c.mu.Unlock()
 }
 
 // SniffStatus 返回节点 Snell 透明协议识别的理论支持能力、当前实际运行态与最近错误（N11）。
@@ -281,10 +294,19 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 				sn, deg, err := startSnellSniffer(c, c.sniffUDPOK, c.dataDir, c.log)
 				if err != nil {
 					sniffWarn = "snell protocol sniffer start failed: " + err.Error()
-					c.log.Warn(sniffWarn)
+					if c.lastSniffFailMsg != sniffWarn {
+						c.log.Warn(sniffWarn)
+						c.lastSniffFailMsg = sniffWarn
+					} else {
+						c.log.Debug(sniffWarn)
+					}
 					warns = append(warns, sniffWarn)
 					degradeReason = sniffWarn
 				} else {
+					if c.lastSniffFailMsg != "" {
+						c.log.Info("snell protocol sniffer recovered")
+						c.lastSniffFailMsg = ""
+					}
 					newSniffer = sn
 					targetPorts = sn.Ports()
 					degradeReason = deg
@@ -300,18 +322,26 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		mon, err := startConntrackMonitor(c.handleCompletedFlow, c.log)
 		if err != nil {
 			msg := "snell audit conntrack monitor failed: " + err.Error()
-			c.log.Warn(msg)
+			if c.lastCTFailMsg != msg {
+				c.log.Warn(msg)
+				c.lastCTFailMsg = msg
+			} else {
+				c.log.Debug(msg)
+			}
 			warns = append(warns, msg)
 		} else {
+			if c.lastCTFailMsg != "" {
+				c.log.Info("snell audit conntrack monitor recovered")
+				c.lastCTFailMsg = ""
+			}
 			c.ctMon = mon
 		}
 	}
 	c.mu.Unlock()
 
-	// 5. C02 / N02：先提交 nft；失败时完整回滚新增的 DNS 代理与新建的 sniffer，旧 bindings/代理/会话保持一致
+	// 5. C02 / N02 / DIAGFIX2-#6：先提交 nft；失败时完整回滚新增的 DNS 代理与新建的 sniffer，相同错误仅首次记 WARN 其余降为 DEBUG
 	if nftErr := syncAuditNFT(ctx, nftRules, targetPorts); nftErr != nil {
 		msg := "snell audit nft sync failed: " + nftErr.Error()
-		c.log.Warn(msg)
 		warns = append(warns, msg)
 		for _, p := range newProxies {
 			p.Close()
@@ -320,14 +350,34 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 			newSniffer.Close(ctx, true)
 		}
 		c.mu.Lock()
+		sameErr := c.lastNFTFailMsg == msg
+		c.lastNFTFailMsg = msg
 		c.sniffLastErr = msg
 		c.warnings = warns
 		out := c.WarningsLocked()
 		c.mu.Unlock()
+		if !sameErr {
+			c.log.Warn(msg)
+		} else {
+			c.log.Debug(msg)
+		}
 		return out
 	}
 
-	// 6. nft 提交成功：原子提交新 bindings 与新 DNS 代理，并摘除旧资源
+	// 6. nft 提交成功：此时内核 ct 规则已装载（触发 nf_conntrack 模块加载），再尝试开启 conntrack sysctl（B.4）
+	c.mu.Lock()
+	wasNFTFail := c.lastNFTFailMsg != ""
+	c.lastNFTFailMsg = ""
+	ctMon := c.ctMon
+	c.mu.Unlock()
+	if wasNFTFail {
+		c.log.Info("snell audit nft sync recovered")
+	}
+	if ctMon != nil {
+		ctMon.EnsureSysctls()
+	}
+
+	// 原子提交新 bindings 与新 DNS 代理，并摘除旧资源
 	var removedProxies []*UserDNSProxy
 	var revokedUserIDs []int64
 	var stopOld *snellSniffer

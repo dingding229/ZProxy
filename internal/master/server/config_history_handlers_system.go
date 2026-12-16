@@ -218,7 +218,7 @@ func (s *Server) restoreNodeFromHistory(ctx context.Context, objectID string, sn
 	return HistoryRestoreResult{
 		ObjectID:  strconv.FormatInt(created.ID, 10),
 		Recreated: true,
-		Message:   fmt.Sprintf("已重建节点，新 ID 为 %d（已生成全新节点令牌）", created.ID),
+		Message:   fmt.Sprintf("已重建服务器，新 ID 为 %d（已生成全新服务器令牌）", created.ID),
 	}, nil
 }
 

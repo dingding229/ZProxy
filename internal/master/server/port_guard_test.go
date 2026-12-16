@@ -726,7 +726,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	waitForPGCond(t, 3*time.Second, "explicit mismatch reason on backup restore active", func() bool {
 		recGet := doAdminJSON(t, srv, cookie, http.MethodGet, "/api/nodes/"+idStr+"/port-guard", nil)
 		_ = json.Unmarshal(recGet.Body.Bytes(), &pgResp)
-		return pgResp.Status.State == store.PortGuardStateActive && pgResp.Status.Reason == "节点实际生效的规则比主控记录新，请重新编辑保存"
+		return pgResp.Status.State == store.PortGuardStateActive && pgResp.Status.Reason == "服务器实际生效的规则比主控记录新，请重新编辑保存"
 	})
 
 	// #10: 主控重启后 live 为空且 DB last_state=pending（且超时）-> 不得一直 409

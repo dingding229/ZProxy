@@ -34,6 +34,7 @@ func (s *Server) handleGetInbound(w http.ResponseWriter, r *http.Request) {
 	dtos := []inboundDTO{dto}
 	s.attachInboundRelays(r.Context(), dtos)
 	s.attachInboundXHTTPSplits(r.Context(), dtos)
+	s.attachInboundExtEntryCounts(r.Context(), dtos)
 	writeJSON(w, http.StatusOK, dtos[0])
 }
 
@@ -62,6 +63,7 @@ func (s *Server) handleListAllInbounds(w http.ResponseWriter, r *http.Request) {
 	s.enrichInboundCertRefBatch(r.Context(), out, inbounds)
 	s.attachInboundRelays(r.Context(), out)
 	s.attachInboundXHTTPSplits(r.Context(), out)
+	s.attachInboundExtEntryCounts(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})
 }
 
@@ -92,6 +94,7 @@ func (s *Server) handleListNodeInbounds(w http.ResponseWriter, r *http.Request) 
 	s.enrichInboundCertRefBatch(r.Context(), out, inbounds)
 	s.attachInboundRelays(r.Context(), out)
 	s.attachInboundXHTTPSplits(r.Context(), out)
+	s.attachInboundExtEntryCounts(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"inbounds": out})
 }
 
@@ -498,7 +501,7 @@ func (s *Server) appendSnellCapabilityWarning(ctx context.Context, dto *inboundD
 		node = &n
 	}
 	if s.hub != nil && s.hub.Online(node.ID) && !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapSnell) {
-		dto.Warnings = append(dto.Warnings, "snell_unavailable_on_node: 该节点当前在线 Agent 不支持 Snell（缺少 snell.v1 能力），请升级 Agent")
+		dto.Warnings = append(dto.Warnings, "snell_unavailable_on_node: 该服务器当前在线 Agent 不支持 Snell（缺少 snell.v1 能力），请升级 Agent")
 	}
 }
 
@@ -571,7 +574,7 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRandomNodePort(w http.ResponseWriter, r *http.Request) {
 	nodeID, err := parseIDParam(r, "id")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "无效的节点 ID")
+		writeError(w, http.StatusBadRequest, "bad_request", "无效的服务器 ID")
 		return
 	}
 	q := r.URL.Query()
@@ -612,7 +615,7 @@ func (s *Server) handleRandomNodePort(w http.ResponseWriter, r *http.Request) {
 	node, err := s.store.GetNode(ctx, nodeID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+			writeError(w, http.StatusNotFound, "not_found", "服务器不存在")
 			return
 		}
 		s.serverError(w, r, "handleRandomNodePort", err)
@@ -632,7 +635,7 @@ func (s *Server) handleRandomNodePort(w http.ResponseWriter, r *http.Request) {
 	port, checked, warning, err := s.findLiveConfirmedRandomPort(ctx, node, ports, hostPorts, normNet, listen, count, excludeInboundID, excludeForwardID)
 	if err != nil {
 		if errors.Is(err, store.ErrNoFreePort) {
-			writeError(w, http.StatusConflict, "no_free_port", "该节点 10000–32767 范围内已无连续可用的空闲端口")
+			writeError(w, http.StatusConflict, "no_free_port", "该服务器 10000–32767 范围内已无连续可用的空闲端口")
 			return
 		}
 		if errors.Is(err, store.ErrInvalidInput) {
@@ -673,11 +676,11 @@ func (s *Server) handleReorderInbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+			writeError(w, http.StatusNotFound, "not_found", "服务器不存在")
 			return
 		}
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "conflict", "该节点的入站列表已变化，请刷新后重新排序")
+			writeError(w, http.StatusConflict, "conflict", "该服务器的入站列表已变化，请刷新后重新排序")
 			return
 		}
 		s.serverError(w, r, "handleReorderInbounds", err)

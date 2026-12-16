@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"runtime"
 	"runtime/metrics"
+	"sort"
 	"strings"
 	"time"
 
@@ -239,8 +242,9 @@ func isHexDigit(b byte) bool {
 	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
-// redactIPsInText 按完整地址分词并经 netip 校验，将文本中的完整 IPv4/IPv6（含压缩写法、方括号+端口、CIDR、zone）脱敏为前缀（DIAGFIX-E / FIX107-S02）。
-// 同时识别 JSON 序列化产生的转义序列（如 \n、\t、\"、\u003e 等），避免 `a->b` 经 json.Marshal 变为 `a-\u003eb` 或多行文本 `ip1\nip2` 粘连导致漏脱敏。
+// redactIPsInText 按完整地址分词并经 netip 校验，将文本中的完整 IPv4/IPv6（含压缩写法、方括号+端口、CIDR、zone）脱敏为前缀（DIAGFIX-E / FIX107-S02 / DIAGFIX2-C1）。
+// 支持任意层数的反斜杠转义序列（如 \n、\\n、\u003e、\\u003e、\\\\u003e、\"、\\\" 等），
+// 避免嵌套 JSON 字符串里的 `-\u003e` / `-\\u003e` 导致后续 IP:端口 粘连漏脱敏。
 func redactIPsInText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -248,22 +252,27 @@ func redactIPsInText(s string) string {
 	i := 0
 	for i < n {
 		if s[i] == '\\' {
-			if i+6 <= n && s[i+1] == 'u' &&
-				isHexDigit(s[i+2]) && isHexDigit(s[i+3]) && isHexDigit(s[i+4]) && isHexDigit(s[i+5]) {
-				b.WriteString(s[i : i+6])
-				i += 6
+			// 连续吃掉任意层数的反斜杠，再判断紧随其后的转义尾缀
+			j := i
+			for j < n && s[j] == '\\' {
+				j++
+			}
+			if j+5 <= n && s[j] == 'u' &&
+				isHexDigit(s[j+1]) && isHexDigit(s[j+2]) && isHexDigit(s[j+3]) && isHexDigit(s[j+4]) {
+				b.WriteString(s[i : j+5])
+				i = j + 5
 				continue
 			}
-			if i+2 <= n {
-				switch s[i+1] {
-				case 'n', 'r', 't', '"', '\\', '/':
-					b.WriteString(s[i : i+2])
-					i += 2
+			if j < n {
+				switch s[j] {
+				case 'n', 'r', 't', '"', '/':
+					b.WriteString(s[i : j+1])
+					i = j + 1
 					continue
 				}
 			}
-			b.WriteByte(s[i])
-			i++
+			b.WriteString(s[i:j])
+			i = j
 			continue
 		}
 		if isIPTokenDelimiter(s[i]) {
@@ -278,6 +287,91 @@ func redactIPsInText(s string) string {
 		b.WriteString(redactIPToken(s[start:i]))
 	}
 	return b.String()
+}
+
+func extractDomainHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var host string
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		host = u.Hostname()
+	} else {
+		if h, _, err := net.SplitHostPort(raw); err == nil {
+			host = h
+		} else {
+			host = strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "[")
+		}
+	}
+	host = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(host, ".")))
+	if host == "" || host == "localhost" {
+		return ""
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return ""
+	}
+	if !strings.Contains(host, ".") {
+		return ""
+	}
+	return host
+}
+
+// collectDiagnosticsPanelHosts 汇总面板自有域名（PublicURL、请求 Host 与设置中的面板/订阅/门户主机名），
+// 按长度降序去重，供 mode=redacted 脱敏为 <panel-host>（DIAGFIX2-C2）。
+func collectDiagnosticsPanelHosts(publicURL, reqHost string, allSettings map[string]string) []string {
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		if h := extractDomainHost(raw); h != "" {
+			seen[h] = struct{}{}
+		}
+	}
+	add(publicURL)
+	add(reqHost)
+	for k, v := range allSettings {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "panel_url", "sub_url", "public_url", "master_url", "portal_url", "status_page_url", "site_url", "base_url":
+			add(v)
+		default:
+			if strings.Contains(lk, "panel") || strings.Contains(lk, "sub_url") || strings.Contains(lk, "portal_url") || strings.Contains(lk, "master_url") {
+				add(v)
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	hosts := make([]string, 0, len(seen))
+	for h := range seen {
+		hosts = append(hosts, h)
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		if len(hosts[i]) != len(hosts[j]) {
+			return len(hosts[i]) > len(hosts[j])
+		}
+		return hosts[i] < hosts[j]
+	})
+	return hosts
+}
+
+// redactPanelHosts 将文本中出现的面板自有主机名（大小写不敏感，含 wss://、https:// 等 URL 中）替换为 <panel-host>。
+func redactPanelHosts(s string, hosts []string) string {
+	if len(hosts) == 0 || s == "" {
+		return s
+	}
+	for _, host := range hosts {
+		re, err := regexp.Compile(`(?i)` + regexp.QuoteMeta(host))
+		if err != nil {
+			continue
+		}
+		s = re.ReplaceAllString(s, "<panel-host>")
+	}
+	return s
 }
 
 // redactDiagnosticsPaths 脱敏当前与历史自定义管理/门户路径（FIX107-S01）：
@@ -353,10 +447,25 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 	adminPath := s.AdminPath()
 	portalPath := s.PortalPath()
 
+	var allSettings map[string]string
+	var allSettingsErr error
+	if s.store != nil {
+		allSettings, allSettingsErr = s.store.GetAllSettings(ctx)
+	}
+	var publicURL string
+	if s.cfg != nil {
+		publicURL = s.cfg.PublicURL
+	}
+	var panelHosts []string
+	if redactIPs {
+		panelHosts = collectDiagnosticsPanelHosts(publicURL, r.Host, allSettings)
+	}
+
 	addRedacted := func(name string, content []byte) error {
 		text := logx.RedactString(logx.StripURLSecrets(string(content)))
 		text = redactDiagnosticsPaths(text, adminPath, portalPath)
 		if redactIPs {
+			text = redactPanelHosts(text, panelHosts)
 			text = redactIPsInText(text)
 		}
 		redacted := []byte(text)
@@ -503,9 +612,8 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 
 	// 7. 设置项（敏感值脱敏为 ***）
 	if s.store != nil {
-		allSettings, err := s.store.GetAllSettings(ctx)
-		if err != nil {
-			_ = addJSON("settings.json", map[string]any{"error": err.Error()})
+		if allSettingsErr != nil {
+			_ = addJSON("settings.json", map[string]any{"error": allSettingsErr.Error()})
 		} else {
 			safe := make(map[string]string, len(allSettings))
 			for k, v := range allSettings {

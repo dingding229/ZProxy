@@ -25,8 +25,14 @@ var uriRenderers = map[string]uriRenderer{
 
 // RenderURILines 返回未 Base64 编码的逐行分享链接（便于测试与客户端校验）。
 func RenderURILines(target Target, nodes []Node) []string {
+	lines, _ := renderURILinesWithLinks(target, nodes)
+	return lines
+}
+
+func renderURILinesWithLinks(target Target, nodes []Node) ([]string, []string) {
 	lines := make([]string, 0, len(nodes))
-	for _, n := range nodes {
+	links := make([]string, len(nodes))
+	for i, n := range nodes {
 		if n.InfoOnly {
 			cred := base64.RawURLEncoding.EncodeToString([]byte(infoNodeMethod + ":" + infoNodePassword))
 			lines = append(lines, "ss://"+cred+"@"+infoNodeServer+":1#"+encodeFragment(n.Name))
@@ -38,18 +44,24 @@ func RenderURILines(target Target, nodes []Node) []string {
 		}
 		if line, ok := fn(target, n); ok && line != "" {
 			lines = append(lines, line)
+			links[i] = line
 		}
 	}
-	return lines
+	return lines, links
+}
+
+func renderURIWithLinks(target Target, nodes []Node) (string, []string) {
+	lines, links := renderURILinesWithLinks(target, nodes)
+	if len(lines) == 0 {
+		return "", links
+	}
+	raw := strings.Join(lines, "\n")
+	return base64.StdEncoding.EncodeToString([]byte(raw)), links
 }
 
 func renderURI(target Target, nodes []Node) string {
-	lines := RenderURILines(target, nodes)
-	if len(lines) == 0 {
-		return ""
-	}
-	raw := strings.Join(lines, "\n")
-	return base64.StdEncoding.EncodeToString([]byte(raw))
+	content, _ := renderURIWithLinks(target, nodes)
+	return content
 }
 
 // encodeFragment 对 URI 片段（# 后节点名称）进行安全百分比编码，保留可读空格为 %20。

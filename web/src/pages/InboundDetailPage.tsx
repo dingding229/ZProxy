@@ -10,6 +10,7 @@ import {
   useUpdateInbound,
 } from '@/api/inbounds'
 import { useDeleteForward, useForwards, useInboundRelays } from '@/api/forwards'
+import { useInboundExtEntries } from '@/api/extEntries'
 import { ApiError } from '@/api/http'
 import type { Forward } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
@@ -39,6 +40,7 @@ import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { Tabs } from '@/components/ui/tabs'
 import { ConfigHistoryPanel } from '@/components/history/ConfigHistoryPanel'
+import { ExtEntriesCard } from '@/components/extEntries/ExtEntriesCard'
 import { InboundDetailExtraCards } from './inbounds/InboundDetailExtraCards'
 
 const InboundFormDialog = lazy(() =>
@@ -67,6 +69,9 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
     undefined,
     { enabled: Boolean(inboundQ.data) && isOverviewTab },
   )
+  const extEntriesQ = useInboundExtEntries(inboundId, {
+    enabled: Boolean(inboundQ.data) && isOverviewTab,
+  })
 
   const updateInboundMut = useUpdateInbound(inboundId)
   const deleteInboundMut = useDeleteInbound()
@@ -136,7 +141,7 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
   }
 
   const landingNode = nodeMap.get(ib.node_id)
-  const landingNodeName = ib.node_name || landingNode?.name || `节点 #${ib.node_id}`
+  const landingNodeName = ib.node_name || landingNode?.name || `服务器 #${ib.node_id}`
   const landingAddr = landingNode?.relay_address || landingNode?.address || ''
   const listen = formatInboundListen(ib.listen, ib.port, ib.protocol, ib.settings, ib.public_port)
   const layerTags = getInboundLayerTags(ib.protocol, ib.settings)
@@ -189,11 +194,38 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
     }
   }
 
+  const extEntries = extEntriesQ.data ?? []
+  const extEntryCount = extEntries.length || ib.ext_entry_count || 0
+  const inboundPortStart =
+    typeof ib.settings.port_range_start === 'number' && ib.settings.port_range_start > 0
+      ? ib.settings.port_range_start
+      : ib.port
+  const inboundPortEnd =
+    typeof ib.settings.port_range_end === 'number' && ib.settings.port_range_end >= inboundPortStart
+      ? ib.settings.port_range_end
+      : inboundPortStart
+  const inboundPortSpan = portRange ? inboundPortEnd - inboundPortStart + 1 : 1
+  const inboundDefaultNetwork =
+    ib.protocol === 'hysteria2'
+      ? 'udp'
+      : ib.protocol === 'snell' || ib.protocol === 'ss2022' || ib.protocol === 'socks5'
+        ? 'tcp+udp'
+        : 'tcp'
+
+  const deleteConfirmParts: string[] = []
+  if (relays.length > 0) {
+    deleteConfirmParts.push(
+      `以下 ${relays.length} 个关联转发将一并级联删除：${relays
+        .map((rf) => `${rf.node_name} :${formatPortRange(rf.port, rf.port_end)}`)
+        .join('、')}`,
+    )
+  }
+  if (extEntryCount > 0) {
+    deleteConfirmParts.push(`同时会一并删除 ${extEntryCount} 个关联外部入口`)
+  }
   const deleteConfirmDesc =
-    relays.length > 0
-      ? `确定删除入站「${getInboundDisplayName(ib)}」吗？以下 ${relays.length} 个关联转发将一并级联删除：${relays
-          .map((rf) => `${rf.node_name} :${formatPortRange(rf.port, rf.port_end)}`)
-          .join('、')}。`
+    deleteConfirmParts.length > 0
+      ? `确定删除入站「${getInboundDisplayName(ib)}」吗？${deleteConfirmParts.join('；')}。`
       : `确定删除入站「${getInboundDisplayName(ib)}」吗？此操作不可撤销。`
 
   return (
@@ -338,8 +370,8 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         />
         <KpiCard
           label="入口概况"
-          value={`1 + ${relays.length}`}
-          meta={`1 直连 · ${relays.length} 个转发`}
+          value={`1 + ${relays.length}${extEntries.length > 0 ? ` + ${extEntries.length}` : ''}`}
+          meta={`1 直连 · ${relays.length} 个转发${extEntries.length > 0 ? ` · ${extEntries.length} 个外部入口` : ''}`}
         />
         <KpiCard
           label="今日经转发流量"
@@ -364,6 +396,27 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
         onAddRelay={() => setAddRelayOpen(true)}
         onEditRelay={setEditRelayTarget}
         onDeleteRelay={setDeleteRelayTarget}
+      />
+
+      <ExtEntriesCard
+        entries={extEntries}
+        loading={extEntriesQ.isLoading}
+        target={{
+          kind: 'inbound',
+          id: ib.id,
+          targetNodeName: landingNodeName,
+          targetNodeAddress: landingNode?.address ?? '',
+          targetNodeRelayAddress: landingNode?.relay_address ?? '',
+          targetNodeReportedIPv4: landingNode?.reported_ipv4 ?? '',
+          targetNodeReportedIPv6: landingNode?.reported_ipv6 ?? '',
+          targetListenPort: inboundPortStart,
+          targetPublicPort: ib.public_port,
+          targetNetwork: inboundDefaultNetwork,
+          portSpan: inboundPortSpan,
+          landingNodeName,
+          landingInboundPort: inboundPortStart,
+          landingInboundPortEnd: portRange ? inboundPortEnd : undefined,
+        }}
       />
         </>
       )}

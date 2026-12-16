@@ -118,7 +118,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
         priority: prio,
         note: grantNote.trim(),
       })
-      toast.success('已为用户开通套餐并同步节点配置')
+      toast.success('已为用户开通套餐并同步服务器配置')
       setGrantOpen(false)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '开通套餐失败')
@@ -458,7 +458,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
         title="删除用户套餐"
         description={
           deleteTarget
-            ? `确定移除用户持有的「${deleteTarget.plan_name}」套餐吗？移除后将立即重新计算该用户可用入站并下发节点。`
+            ? `确定移除用户持有的「${deleteTarget.plan_name}」套餐吗？移除后将立即重新计算该用户可用入站并下发服务器。`
             : ''
         }
         confirmLabel="确认删除"

@@ -68,10 +68,10 @@ export const PROBE_ERROR_ZH: Record<string, string> = {
 export function formatRealityProbeApiError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     if (err.status === 409 || err.code === 'node_offline') {
-      return '所选检测节点当前离线，请切换在线节点后再试'
+      return '所选检测服务器当前离线，请切换在线服务器后再试'
     }
     if (err.status === 429 || err.code === 'probe_in_progress') {
-      return '该节点正在执行其他探测任务，请稍后再试'
+      return '该服务器正在执行其他探测任务，请稍后再试'
     }
     if (err.status === 504 || err.code === 'timeout') {
       return '探测超时（超过 30 秒），可减少单次检测目标数量后重试'

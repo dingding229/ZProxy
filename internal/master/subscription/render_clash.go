@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"bytes"
+	"encoding/json"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -40,13 +42,29 @@ var clashReservedNames = map[string]bool{
 	"外部节点":        true,
 }
 
+func formatClashFlowLink(item map[string]any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(item); err != nil {
+		return ""
+	}
+	return "- " + strings.TrimRight(buf.String(), "\r\n")
+}
+
 func renderClash(target Target, nodes []Node) string {
+	content, _ := renderClashWithLinks(target, nodes)
+	return content
+}
+
+func renderClashWithLinks(target Target, nodes []Node) (string, []string) {
 	proxies := make([]map[string]any, 0, len(nodes))
+	links := make([]string, len(nodes))
 	realNames := make([]string, 0, len(nodes))
 	allNames := make([]string, 0, len(nodes))
 	externalNames := make([]string, 0)
 	usedNames := make(map[string]bool, len(nodes))
-	for _, n := range nodes {
+	for i, n := range nodes {
 		if n.InfoOnly {
 			name := allocateUniqueTag(n.Name, "Node", " #", usedNames, clashReservedNames)
 			proxies = append(proxies, map[string]any{
@@ -68,6 +86,7 @@ func renderClash(target Target, nodes []Node) string {
 			name := allocateUniqueTag(n.Name, "Node", " #", usedNames, clashReservedNames)
 			item["name"] = name
 			proxies = append(proxies, item)
+			links[i] = formatClashFlowLink(item)
 			realNames = append(realNames, name)
 			allNames = append(allNames, name)
 			if n.Source == SourceExternal {
@@ -123,5 +142,5 @@ func renderClash(target Target, nodes []Node) string {
 	enc.SetIndent(2)
 	_ = enc.Encode(cfg)
 	_ = enc.Close()
-	return buf.String()
+	return buf.String(), links
 }

@@ -152,19 +152,19 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
 
           <SwitchField
             title="启用规则"
-            description="停用后保留记录但不再在节点生效"
+            description="停用后保留记录但不再在服务器生效"
             checked={enabled}
             onChange={setEnabled}
           />
 
           <div className="flex flex-col gap-2">
-            <Label>生效节点范围</Label>
+            <Label>生效服务器范围</Label>
             <SegmentedControl
               value={scope}
               onChange={setScope}
               items={[
-                { value: 'all', label: '全部节点' },
-                { value: 'selected', label: '指定节点' },
+                { value: 'all', label: '全部服务器' },
+                { value: 'selected', label: '指定服务器' },
               ]}
             />
             {scope === 'selected' && (
@@ -184,7 +184,7 @@ export function IPBlockEditDialog({ item, onClose }: IPBlockEditDialogProps) {
                   </label>
                 ))}
                 {selectedNodeIds.length === 0 && (
-                  <p className="m-0 w-full text-[11px] text-destructive">请至少选择一个节点</p>
+                  <p className="m-0 w-full text-[11px] text-destructive">请至少选择一台服务器</p>
                 )}
               </div>
             )}

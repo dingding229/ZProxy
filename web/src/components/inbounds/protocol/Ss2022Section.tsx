@@ -83,7 +83,7 @@ export function Ss2022Section({
                   variant="outline"
                   size="sm"
                   disabled={randomPortBusy || !nodeId || nodeId <= 0}
-                  title={!nodeId || nodeId <= 0 ? '请先选择所属节点' : '随机生成一段连续可用端口'}
+                  title={!nodeId || nodeId <= 0 ? '请先选择所属服务器' : '随机生成一段连续可用端口'}
                   aria-label="随机生成可用端口范围"
                   onClick={() =>
                     onRequestRandomRange({

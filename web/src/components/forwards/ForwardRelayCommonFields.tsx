@@ -8,7 +8,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { PortCheckStatusHint, useLivePortCheck } from '@/components/inbounds/useLivePortCheck'
+import {
+  PortCheckMessage,
+  PortCheckStatusHint,
+  useLivePortCheck,
+} from '@/components/inbounds/useLivePortCheck'
 import { cn } from '@/lib/utils'
 import { ForwardListenIPField, ForwardSendThroughField } from './ForwardIPSelectors'
 import { RelayNetworkPicker, type RelayNetworkOption } from './RelayNetworkPicker'
@@ -318,7 +322,7 @@ export function ForwardRelayCommonFields({
             variant="outline"
             size="sm"
             disabled={randomBusy || nodeId <= 0}
-            title={nodeId <= 0 ? '请先选择转发节点' : '随机生成可用端口'}
+            title={nodeId <= 0 ? '请先选择转发服务器' : '随机生成可用端口'}
             aria-label="随机生成可用端口"
             onClick={() => void handleRandomPort()}
           >
@@ -328,32 +332,36 @@ export function ForwardRelayCommonFields({
         </div>
         {errors.port ? (
           <p className="text-[12px] text-destructive">{errors.port}</p>
-        ) : portSpan > 0 ? (
-          <div className="flex flex-col gap-0.5 text-[11px]">
-            <span
-              className={cn(
-                'tabular-mono',
-                rangeInvalid ? 'text-destructive' : 'text-muted-foreground',
-              )}
-            >
-              {computedEnd > 0
-                ? rangeInvalid
-                  ? `${parsedPort}–${computedEnd}（超出 65535）`
-                  : `占用 ${parsedPort}–${computedEnd}（共 ${portSpan} 个端口，跨度随入站锁定）`
-                : allowAutoPort
-                  ? `将按上游跨度占用 ${portSpan} 个连续端口`
-                  : `共 ${portSpan} 个端口，最大起始端口 ${65535 - portSpan + 1}`}
-            </span>
-            {allowAutoPort && (
-              <span className="text-muted-foreground">
-                每个用户的中转端口 = 起点 + (用户落地端口 − 落地起点)
-              </span>
-            )}
-          </div>
         ) : (
-          <p className="text-[11px] text-muted-foreground">
-            {portHint ?? (allowAutoPort ? '范围 1–65535；留空或填 0 由主控自动分配空闲端口' : '范围 1–65535')}
-          </p>
+          <PortCheckMessage state={portCheck}>
+            {portSpan > 0 ? (
+              <div className="flex flex-col">
+                <span
+                  className={cn(
+                    'tabular-mono',
+                    rangeInvalid ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                >
+                  {computedEnd > 0
+                    ? rangeInvalid
+                      ? `${parsedPort}–${computedEnd}（超出 65535）`
+                      : `占用 ${parsedPort}–${computedEnd}（共 ${portSpan} 个端口，跨度随入站锁定）`
+                    : allowAutoPort
+                      ? `将按上游跨度占用 ${portSpan} 个连续端口`
+                      : `共 ${portSpan} 个端口，最大起始端口 ${65535 - portSpan + 1}`}
+                </span>
+                {allowAutoPort && (
+                  <span className="text-muted-foreground">
+                    每个用户的中转端口 = 起点 + (用户落地端口 − 落地起点)
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p>
+                {portHint ?? (allowAutoPort ? '范围 1–65535；留空或填 0 由主控自动分配空闲端口' : '范围 1–65535')}
+              </p>
+            )}
+          </PortCheckMessage>
         )}
       </div>
 

@@ -348,6 +348,8 @@ func (s *Service) Start(ctx context.Context) {
 			return
 		case <-initTimer.C:
 			safego.Run(s.log, "certs.check_renewals", func() {
+				done := watchdog.Begin("cert_renew")
+				defer done(nil)
 				s.CheckRenewals(ctx)
 			})
 		}

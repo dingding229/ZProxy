@@ -228,6 +228,14 @@ func NewWithRunner(runner Runner, log *slog.Logger) *Manager {
 	}
 }
 
+// SetPortHopBackoffForTest 覆盖端口跳跃对账退避参数（仅用于跨包单元测试）。
+func (m *Manager) SetPortHopBackoffForTest(base, maxDelay time.Duration) {
+	m.mu.Lock()
+	m.probeBackoffBase = base
+	m.probeBackoffMax = maxDelay
+	m.mu.Unlock()
+}
+
 func (m *Manager) now() time.Time {
 	if m.nowFn != nil {
 		return m.nowFn()
@@ -321,11 +329,11 @@ func (m *Manager) applyPortHopsLocked(ctx context.Context, hops []PortHopRule, i
 		if !m.portHopProbeNextAt.IsZero() && now.Before(m.portHopProbeNextAt) {
 			return nil
 		}
-		// M28 / R2-21 / R4-M04：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
-		// 仅明确「不存在」才记为已对账；超时、无权限、nft 暂不可用等错误保留待办并指数退避重试；
-		// 若链存在则必须执行一次空期望 flush 清理残留规则。
+		// M28 / R2-21 / R4-M04 / DIAGFIX2-B1：启动/接管后首次遇到空期望集合时，主动探测内核是否存在残留的 inet zproxy prerouting 链；
+		// 仅明确「不存在」或本机未安装 nft（ErrUnavailable）才记为已对账（未装 nft 不可能存在残留跳跃链，不应反复重试刷屏）；
+		// 超时、无权限、其他临时错误保留待办并指数退避重试；若链存在则必须执行一次空期望 flush 清理残留规则。
 		if _, err := m.runner.Run(ctx, "", "list", "chain", "inet", TableName, "prerouting"); err != nil {
-			if isNFTNotFoundErr(err) {
+			if isNFTNotFoundErr(err) || errors.Is(err, ErrUnavailable) {
 				m.clearPortHopPendingLocked()
 				return nil
 			}

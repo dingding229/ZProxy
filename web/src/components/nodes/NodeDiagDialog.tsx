@@ -80,8 +80,8 @@ function statusBadge(status: string) {
 
 function formatPlainTextReport(node: NodeItem, res: NodeDiagResult): string {
   const lines: string[] = [
-    `=== ZProxy 节点自检报告 ===`,
-    `节点：${node.name} (#${node.id})`,
+    `=== ZProxy 服务器自检报告 ===`,
+    `服务器：${node.name} (#${node.id})`,
     `地址：${node.address || '—'}`,
     `Agent：${node.agent_version || '—'}`,
     `检测时间：${fmtTime(res.checked_at)}（耗时 ${res.duration_ms} ms）`,
@@ -154,11 +154,11 @@ export function NodeDiagDialog({
       const msg =
         err instanceof ApiError
           ? err.code === 'node_offline'
-            ? '节点当前离线，无法执行自检。'
+            ? '服务器当前离线，无法执行自检。'
             : err.message
           : err instanceof Error
             ? err.message
-            : '执行节点自检失败'
+            : '执行服务器自检失败'
       setRunError(msg)
       toast.error(msg)
     }
@@ -195,11 +195,11 @@ export function NodeDiagDialog({
       open={open}
       onOpenChange={onOpenChange}
       className="sm:max-w-[740px]"
-      title={`节点自检 · ${node.name}`}
+      title={`服务器自检 · ${node.name}`}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-[12px] text-muted-foreground">
-            {result ? `最近检测：${fmtTime(result.checked_at)}（${result.duration_ms} ms）` : '仅执行只读检查，不修改节点配置'}
+            {result ? `最近检测：${fmtTime(result.checked_at)}（${result.duration_ms} ms）` : '仅执行只读检查，不修改服务器配置'}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {result && (
@@ -227,7 +227,7 @@ export function NodeDiagDialog({
           <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive-border bg-destructive-soft px-4 py-3 text-[13px] text-destructive">
             <XCircle className="mt-0.5 size-4 shrink-0" />
             <div>
-              <div className="font-semibold">节点当前离线</div>
+              <div className="font-semibold">服务器当前离线</div>
               <div className="mt-0.5 text-[12px]">无法发起新的自检；若下方有内容，为离线前最近一次内存缓存结果。</div>
             </div>
           </div>
@@ -243,14 +243,14 @@ export function NodeDiagDialog({
         {runDiag.isPending && !result && (
           <div className="flex flex-col items-center justify-center gap-2.5 py-10 text-muted-foreground">
             <Loader2 className="size-6 animate-spin text-primary" />
-            <div className="text-[13px]">正在向节点发起只读自检（最长约 20 秒）…</div>
+            <div className="text-[13px]">正在向服务器发起只读自检（最长约 20 秒）…</div>
           </div>
         )}
 
         {!runDiag.isPending && !result && node.online && !runError && (
           <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center text-muted-foreground">
             <Stethoscope className="size-7 opacity-60" />
-            <div className="text-[13px]">尚未执行自检，点击下方「重新检测」开始检查节点状态。</div>
+            <div className="text-[13px]">尚未执行自检，点击下方「重新检测」开始检查服务器状态。</div>
           </div>
         )}
 

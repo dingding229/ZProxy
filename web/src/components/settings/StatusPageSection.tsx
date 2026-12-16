@@ -228,11 +228,11 @@ export function StatusPageSection() {
       return '状态页副标题最长 128 个字符'
     }
     if (selectedNodes.length > 200) {
-      return '最多配置 200 个展示节点'
+      return '最多配置 200 台展示服务器'
     }
     for (const item of selectedNodes) {
       const a = item.alias.trim()
-      if (!a) return '已勾选节点的对外别名不能为空'
+      if (!a) return '已勾选服务器的对外别名不能为空'
       if (Array.from(a).length > 64) return `别名「${a}」超过 64 个字符`
       if (Array.from((item.region_label ?? '').trim()).length > 32) {
         return `地区标签「${item.region_label}」超过 32 个字符`
@@ -448,15 +448,15 @@ export function StatusPageSection() {
               {/* Nodes Selection, Alias & Ordering */}
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label>展示节点与对外别名（已选 {selectedNodes.length} 台，按顺序展示）</Label>
+                  <Label>展示服务器与对外别名（已选 {selectedNodes.length} 台，按顺序展示）</Label>
                   <span className="text-[11.5px] text-muted-foreground">
-                    未勾选的节点不会出现在公开接口中；请使用中性别名，勿暴露真实主机名或 IP
+                    未勾选的服务器不会出现在公开接口中；请使用中性别名，勿暴露真实主机名或 IP
                   </span>
                 </div>
 
                 {selectedNodes.length === 0 ? (
                   <div className="rounded-[8px] border border-dashed border-border py-5 text-center text-[12.5px] text-muted-foreground">
-                    暂未勾选任何节点，请从下方可用节点列表点击添加
+                    暂未勾选任何服务器，请从下方可用服务器列表点击添加
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
@@ -469,7 +469,7 @@ export function StatusPageSection() {
                         >
                           <div className="min-w-0">
                             <div className="truncate text-[12.5px] font-semibold text-foreground">
-                              {realNode ? realNode.name : `节点 #${item.node_id}`}
+                              {realNode ? realNode.name : `服务器 #${item.node_id}`}
                             </div>
                             <div className="tabular-mono text-[11px] text-muted-foreground">
                               ID #{item.node_id} · {realNode?.online ? '在线' : '离线'}
@@ -519,7 +519,7 @@ export function StatusPageSection() {
                               type="button"
                               variant="ghost"
                               size="icon-sm"
-                              aria-label="移除节点"
+                              aria-label="移除服务器"
                               className="text-destructive hover:bg-destructive-soft hover:text-destructive"
                               onClick={() => removeNode(item.node_id)}
                             >
@@ -534,7 +534,7 @@ export function StatusPageSection() {
 
                 {unselectedNodes.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[11.5px] text-muted-foreground">添加节点：</span>
+                    <span className="text-[11.5px] text-muted-foreground">添加服务器：</span>
                     {unselectedNodes.map((n) => (
                       <Button
                         key={n.id}

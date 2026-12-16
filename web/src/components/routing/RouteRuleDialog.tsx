@@ -112,7 +112,7 @@ export function RouteRuleDialog({
         return {
           value: o.tag,
           label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
-          badge: o.node_id ? '单节点' : '全局',
+          badge: o.node_id ? '单服务器' : '全局',
         }
       }),
     ],

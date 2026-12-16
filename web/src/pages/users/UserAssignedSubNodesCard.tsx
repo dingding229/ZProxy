@@ -75,7 +75,7 @@ export function UserAssignedSubNodesCard({
               !hasPlans
                 ? '请先在下方「用户套餐」卡片中为该用户开通套餐，凭据与订阅节点才会下发。'
                 : !hasActivePlan
-                  ? '当前没有处于生效状态的套餐（可能已过期、用尽或暂停），订阅为空且节点无该用户凭据。'
+                  ? '当前没有处于生效状态的套餐（可能已过期、用尽或暂停），订阅为空且服务器无该用户凭据。'
                   : '请前往「套餐」页面为对应套餐勾选订阅节点。'
             }
           />
@@ -111,10 +111,16 @@ export function UserAssignedSubNodesCard({
                     </div>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
                       <Badge
-                        variant={sn.kind === 'direct' ? 'teal' : 'default'}
+                        variant={
+                          sn.kind === 'direct'
+                            ? 'teal'
+                            : sn.kind === 'external'
+                              ? 'warning'
+                              : 'default'
+                        }
                         className="shrink-0 px-1.5 py-0 text-[10.5px] leading-4"
                       >
-                        {sn.kind === 'direct' ? '直连' : '中转'}
+                        {sn.kind === 'direct' ? '直连' : sn.kind === 'external' ? '外部' : '中转'}
                       </Badge>
                       <ProtocolBadge protocol={sn.protocol} />
                       <span className="min-w-0 truncate" title={route}>

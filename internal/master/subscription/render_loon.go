@@ -32,13 +32,19 @@ var loonReservedNames = map[string]bool{
 // renderLoon 按 Loon [Proxy] 节点列表格式渲染订阅。
 // 参考官方文档：https://nsloon.app/docs/Node
 func renderLoon(nodes []Node) string {
+	content, _ := renderLoonWithLinks(nodes)
+	return content
+}
+
+func renderLoonWithLinks(nodes []Node) (string, []string) {
 	var proxyLines []string
+	links := make([]string, len(nodes))
 	usedNames := make(map[string]bool, len(nodes))
 	uniqueName := func(raw string) string {
 		base := sanitizeLoonName(raw)
 		return allocateUniqueTag(base, "Node", " ", usedNames, loonReservedNames)
 	}
-	for _, n := range nodes {
+	for i, n := range nodes {
 		if n.InfoOnly {
 			sName := uniqueName(n.Name)
 			proxyLines = append(proxyLines, fmt.Sprintf(
@@ -54,7 +60,9 @@ func renderLoon(nodes []Node) string {
 		if line, ok := fn(sanitizeNodeForLoon(n)); ok && line != "" {
 			line = strings.NewReplacer("\r", "", "\n", "").Replace(line)
 			sName := uniqueName(n.Name)
-			proxyLines = append(proxyLines, sName+" = "+line)
+			fullLine := sName + " = " + line
+			proxyLines = append(proxyLines, fullLine)
+			links[i] = fullLine
 		}
 	}
 
@@ -64,7 +72,7 @@ func renderLoon(nodes []Node) string {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	return b.String()
+	return b.String(), links
 }
 
 func renderShadowsocksLoon(n Node) (string, bool) {

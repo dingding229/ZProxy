@@ -31,6 +31,7 @@ export const subPreviewNodeSchema = z.object({
   protocol: z.string(),
   included: z.boolean(),
   reason: z.string().default(''),
+  link: z.string().optional().default(''),
 })
 export type SubPreviewNode = z.infer<typeof subPreviewNodeSchema>
 

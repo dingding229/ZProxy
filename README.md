@@ -1,6 +1,6 @@
 # ZProxy
 
-ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 **「主控单镜像 + 被控端 Agent」** 架构，面向个人与小团队自建场景，开箱即用、低资源占用、安全可控。
+ZProxy 是一款轻量级、多服务器代理与端口转发管理面板，采用 **「主控单镜像 + 被控端 Agent」** 架构，面向个人与小团队自建场景，开箱即用、低资源占用、安全可控。
 
 ## 核心功能
 
@@ -18,14 +18,14 @@ ZProxy 是一款轻量级、多节点代理与端口转发管理面板，采用 
   - 统一用户批量操作（最多 500 人预览并批量启停、续期、加流量、重置用量、开通/更换套餐与删除）；
   - 可选用户自助门户（独立登录与 TOTP，查看用量、在线设备与订阅链接）；
   - 服务器月流量额度（网卡累计差值防回绕、校准偏移、往期归档、近 7 天日均预测、超额自动暂停入站并重置恢复）。
-- **多维度流量明细与探测**：按服务器（含未归属流量）、按用户、按节点/入站、连接来源 IP（离线 IP 归属地与运营商）、网速峰值、转发流量六维统计；内置节点主动探测矩阵与延迟曲线。
-- **多客户端订阅与节点防护**：
+- **多维度流量明细与探测**：按服务器（含未归属流量）、按用户、按服务器/入站、连接来源 IP（离线 IP 归属地与运营商）、网速峰值、转发流量六维统计；内置服务器主动探测矩阵与延迟曲线。
+- **多客户端订阅与服务器防护**：
   - 支持 Clash / Mihomo、Sing-box、Surge、Shadowrocket、V2Ray / URI 等多目标导出与自定义节点命名模板；
   - 统一使用 `/sub/{token}`，支持无效令牌暴力封禁、按 IP 频率限制、订阅泄露检测、内网豁免与「仅限代理客户端 UA」开关；
-  - 节点来源 IP 屏蔽（手动/自动）、按国家/ASN/外部黑名单的 IP 名单屏蔽、访问控制规则（默认严格模式，可选远端 DNS 兼容）、在线 IP 上限、节点端口防护（nftables 防锁死 120s 确认）及首页伪装服务器状态页。
+  - 服务器来源 IP 屏蔽（手动/自动）、按国家/ASN/外部黑名单的 IP 名单屏蔽、访问控制规则（默认严格模式，可选远端 DNS 兼容）、在线 IP 上限、服务器端口防护（nftables 防锁死 120s 确认）及首页伪装服务器状态页。
 - **证书与运维可观测**：
   - 集中式 TLS 证书管理（Cloudflare DNS-01 ACME 自动签发续期、自定义上传、自签证书，支持 Reality「偷自己」）；
-  - 日志中心（主控持久化日志、主控/节点/网页运行问题库、后台任务看门狗、一键脱敏诊断包、临时调试日志与操作审计）与面板实时 SSE 日志流；
+  - 日志中心（主控持久化日志、主控/服务器/网页运行问题库、后台任务看门狗、一键脱敏诊断包、临时调试日志与操作审计）与面板实时 SSE 日志流；
   - 在线 SQLite 热备（含远程备份）与 512 MiB 恢复、管理员 TOTP 两步验证与会话管理、配置变更历史与事件记录。
 - **主控与 Agent 独立发版**：
   - 主控单镜像（内置 Nginx + 前端 + 主控 + 默认内置 Agent），支持 `linux/amd64` / `linux/arm64`、只读根文件系统、子路径部署（`ZPROXY_BASE_PATH`）与自适应 `GOMEMLIMIT` 内存上限（实测 128 MiB / 256 MiB 容器可稳定运行）；
@@ -90,12 +90,12 @@ curl -fsS http://127.0.0.1:8080/healthz
      chmod 600 ./secret.key.bak
      ```
 
-5. **各节点彻底卸载旧 Agent 并重新安装**（详见 [docs/DEPLOY.md](docs/DEPLOY.md) §3.1、§3.4）：
-   - 在每台旧节点执行彻底卸载（清理服务、二进制、配置、数据与日志）：
+5. **各服务器彻底卸载旧 Agent 并重新安装**（详见 [docs/DEPLOY.md](docs/DEPLOY.md) §3.1、§3.4）：
+   - 在每台旧服务器执行彻底卸载（清理服务、二进制、配置、数据与日志）：
      ```sh
      curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninstall --purge
      ```
-   - 在面板 **节点管理 → 新建节点** 创建节点并复制新的一键安装命令，在节点上执行：
+   - 在面板 **服务器 → 新建服务器** 创建服务器并复制新的一键安装命令，在服务器上执行：
      ```sh
      curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN>
      ```
@@ -107,7 +107,7 @@ curl -fsS http://127.0.0.1:8080/healthz
    # 1. 验证主控健康检查（预期输出 {"ok":true}）
    curl -fsS http://127.0.0.1:8080/healthz
    ```
-   - 在面板 **节点管理** 确认全部节点状态为「在线」；
+   - 在面板 **服务器** 页确认全部服务器状态为「在线」；
    - 在用户详情页复制订阅链接，验证 `curl -fsSI https://panel.example.com/sub/<USER_TOKEN>` 返回 `200` 且客户端可正常拉取与连通。
 
 ## 版本说明
@@ -115,12 +115,12 @@ curl -fsS http://127.0.0.1:8080/healthz
 主控（Docker 镜像）与 Agent（被控端二进制）采用**独立版本号**与两条发布线（首个正式版本均为 `1.0.0`）：
 
 - **主控**：Git 标签 `master-v<semver>` → Docker Hub 镜像标签 `<semver>` / `<主.次>` / `latest`（`main` 分支开发预览为 `edge`）；
-- **Agent**：Git 标签 `agent-v<semver>` → GitHub Release 签名二进制包；已部署主控无需更换镜像，可直接从 GitHub Releases 拉取并验签新版本 Agent 后一键灰度升级节点。
+- **Agent**：Git 标签 `agent-v<semver>` → GitHub Release 签名二进制包；已部署主控无需更换镜像，可直接从 GitHub Releases 拉取并验签新版本 Agent 后一键灰度升级服务器。
 
 ## 文档导航
 
 - [更新日志（CHANGELOG.md）](CHANGELOG.md) — 各版本变更记录
-- [部署与运维手册（docs/DEPLOY.md）](docs/DEPLOY.md) — 从零部署主控、外层反代、TLS 证书、接入节点、日常运维、故障排查与完整配置项表
+- [部署与运维手册（docs/DEPLOY.md）](docs/DEPLOY.md) — 从零部署主控、外层反代、TLS 证书、接入服务器、日常运维、故障排查与完整配置项表
 - [发布与升级运维手册（docs/RELEASE.md）](docs/RELEASE.md) — Ed25519 签名密钥管理、GitHub Actions 双线发布、金丝雀升级与回滚
 - [外层反向代理示例（scripts/proxy/README.md）](scripts/proxy/README.md) — Nginx、Caddy v2 与 XHTTP 上下行分离配置模板
 - [接口文档（docs/API.md）](docs/API.md) / [数据库文档（docs/DB.md）](docs/DB.md) — 面向二次开发与运维的 API 与表结构参考

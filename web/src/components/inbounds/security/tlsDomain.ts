@@ -66,3 +66,8 @@ export function hasOnlyWildcardDomains(certDomains: readonly string[]): boolean 
   const { exact, wildcards } = splitCertDomains(certDomains)
   return wildcards.length > 0 && exact.length === 0
 }
+
+/** 判断后端返回的错误文案是否应映射到 TLS 表单的「服务器域名（tls.serverName）」字段。 */
+export function isTlsServerNameApiError(msg: string): boolean {
+  return msg.includes('服务器域名') || msg.toLowerCase().includes('server_name')
+}

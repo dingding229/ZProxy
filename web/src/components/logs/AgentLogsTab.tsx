@@ -73,7 +73,7 @@ export function AgentLogsTab() {
   if (isError) {
     return (
       <ErrorState
-        title="加载节点列表失败"
+        title="加载服务器列表失败"
         message={error instanceof Error ? error.message : '请稍后重试'}
         onRetry={() => void refetch()}
       />
@@ -86,8 +86,8 @@ export function AgentLogsTab() {
         <CardContent className="p-0">
           <EmptyState
             icon={<Server />}
-            title="暂无节点"
-            description="请先在节点管理中添加并安装 Agent，随后即可在此查看节点实时日志。"
+            title="暂无服务器"
+            description="请先在服务器管理中添加并安装 Agent，随后即可在此查看服务器实时日志。"
           />
         </CardContent>
       </Card>
@@ -99,14 +99,14 @@ export function AgentLogsTab() {
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-3.5">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-[12.5px] font-medium text-muted-foreground">目标节点</span>
+            <span className="text-[12.5px] font-medium text-muted-foreground">目标服务器</span>
             <Select
-              ariaLabel="选择节点"
+              ariaLabel="选择服务器"
               value={String(selectedNode.id)}
               onChange={setNodeParam}
               options={nodeOptions}
               searchable
-              searchPlaceholder="搜索节点名称或地址…"
+              searchPlaceholder="搜索服务器名称或地址…"
               className="w-[240px]"
               menuClassName="min-w-[260px]"
             />
@@ -137,7 +137,7 @@ export function AgentLogsTab() {
               disabled={isFetching}
             >
               <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-              刷新节点
+              刷新服务器
             </Button>
             <Link
               to="/nodes/$nodeId"
@@ -145,7 +145,7 @@ export function AgentLogsTab() {
               className={buttonVariants({ variant: 'outline', size: 'sm' })}
             >
               <ExternalLink className="size-3.5" />
-              节点详情
+              服务器详情
             </Link>
           </div>
         </CardContent>

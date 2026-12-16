@@ -11,6 +11,7 @@ import {
   Inbox,
   LayoutGrid,
   ListTree,
+  Network,
   Package,
   Search,
   Server,
@@ -40,7 +41,8 @@ const STATIC_PAGES: CmdItem[] = [
   { id: 'p-traffic', label: '流量明细', sub: '/traffic', group: '页面', icon: Activity, to: '/traffic' },
   { id: 'p-conns', label: '实时连接', sub: '/connections', group: '页面', icon: GitFork, to: '/connections' },
   { id: 'p-probes', label: '线路质量', sub: '/probes', group: '页面', icon: Gauge, to: '/probes' },
-  { id: 'p-nodes', label: '节点管理', sub: '/nodes', group: '页面', icon: Server, to: '/nodes' },
+  { id: 'p-topology', label: '网络拓扑', sub: '/topology', group: '页面', icon: Network, to: '/topology' },
+  { id: 'p-nodes', label: '服务器管理', sub: '/nodes', group: '页面', icon: Server, to: '/nodes' },
   { id: 'p-users', label: '用户管理', sub: '/users', group: '页面', icon: Users, to: '/users' },
   { id: 'p-plans', label: '套餐管理', sub: '/plans', group: '页面', icon: Package, to: '/plans' },
   { id: 'p-sub-nodes', label: '订阅节点', sub: '/sub-nodes', group: '页面', icon: ListTree, to: '/sub-nodes' },
@@ -55,7 +57,7 @@ const STATIC_PAGES: CmdItem[] = [
   { id: 'p-settings-sub', label: '系统设置 · 订阅与安全', sub: '/settings?tab=subscription', group: '设置', icon: Settings, to: '/settings', search: { tab: 'subscription' } },
   { id: 'p-settings-sec', label: '系统设置 · 管理员安全', sub: '/settings?tab=security', group: '设置', icon: Settings, to: '/settings', search: { tab: 'security' } },
   { id: 'p-settings-alerts', label: '系统设置 · 通知告警', sub: '/settings?tab=alerts', group: '设置', icon: Settings, to: '/settings', search: { tab: 'alerts' } },
-  { id: 'p-settings-nodes', label: '系统设置 · 节点与数据', sub: '/settings?tab=nodes', group: '设置', icon: Settings, to: '/settings', search: { tab: 'nodes' } },
+  { id: 'p-settings-nodes', label: '系统设置 · 服务器与数据', sub: '/settings?tab=nodes', group: '设置', icon: Settings, to: '/settings', search: { tab: 'nodes' } },
   { id: 'p-settings-backup', label: '系统设置 · 备份与关于', sub: '/settings?tab=backup', group: '设置', icon: Settings, to: '/settings', search: { tab: 'backup' } },
 ]
 
@@ -86,9 +88,9 @@ export function CommandPalette({
   const items = useMemo<CmdItem[]>(() => {
     const nodeItems: CmdItem[] = nodes.map((n) => ({
       id: `n-${n.id}`,
-      label: `节点 · ${n.name}`,
+      label: `服务器 · ${n.name}`,
       sub: n.address,
-      group: '节点',
+      group: '服务器',
       icon: Server,
       to: `/nodes/${n.id}`,
     }))
@@ -147,7 +149,7 @@ export function CommandPalette({
               if (target) selectItem(target)
             }
           }}
-          placeholder="搜索页面、节点或用户..."
+          placeholder="搜索页面、服务器或用户..."
           className="pl-8"
         />
       </div>

@@ -393,7 +393,7 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 	nextNodeIDs := cur.NodeIDs
 	nextAllNodes := cur.AllNodes
 	if nextEnabled && !cur.AllNodes && len(cur.NodeIDs) == 0 && req.NodeIDs == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "该名单原有生效节点已全部删除，请重新选择生效节点范围")
+		writeError(w, http.StatusBadRequest, "bad_request", "该名单原有生效服务器已全部删除，请重新选择生效服务器范围")
 		return
 	}
 	if req.NodeIDs != nil {
@@ -728,7 +728,7 @@ func parseASNQueryList(raw string) []uint32 {
 func (s *Server) handleListIPListNodes(w http.ResponseWriter, r *http.Request) {
 	items, err := s.ipList.ListNodeStatuses(r.Context())
 	if err != nil {
-		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点状态失败", "handleListIPListNodes", err)
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询服务器状态失败", "handleListIPListNodes", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -740,7 +740,7 @@ func (s *Server) validateNodeIDsExist(ctx context.Context, nodeIDs []int64) erro
 	}
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
-		return fmt.Errorf("校验节点失败: %w", err)
+		return fmt.Errorf("校验服务器失败: %w", err)
 	}
 	exists := make(map[int64]bool, len(nodes))
 	for _, n := range nodes {
@@ -748,7 +748,7 @@ func (s *Server) validateNodeIDsExist(ctx context.Context, nodeIDs []int64) erro
 	}
 	for _, nid := range nodeIDs {
 		if !exists[nid] {
-			return fmt.Errorf("节点 #%d 不存在", nid)
+			return fmt.Errorf("服务器 #%d 不存在", nid)
 		}
 	}
 	return nil

@@ -63,7 +63,7 @@ export function useUserAssignedInbounds(
       if (!inboundToPlans.has(ib.id)) continue
       result.push({
         nodeId: ib.node_id,
-        nodeName: nodeNameMap.get(ib.node_id) ?? `节点 #${ib.node_id}`,
+        nodeName: nodeNameMap.get(ib.node_id) ?? `服务器 #${ib.node_id}`,
         inbound: ib,
         planNames: inboundToPlans.get(ib.id) ?? [],
       })

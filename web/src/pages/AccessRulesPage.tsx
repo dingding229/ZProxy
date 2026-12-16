@@ -345,7 +345,7 @@ export function AccessRulesPage() {
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {activeTab === 'ip-blocks'
-              ? '按来源 IP / CIDR 在节点入口处拦截恶意连接，支持手动封禁、试运行观察与自动屏蔽。'
+              ? '按来源 IP / CIDR 在服务器入口处拦截恶意连接，支持手动封禁、试运行观察与自动屏蔽。'
               : '按优先级匹配并拦截（block）或仅记录（log）指定域名、IP/CIDR、端口及协议，优先于用户分流规则执行。'}
           </p>
         </div>
@@ -386,9 +386,9 @@ export function AccessRulesPage() {
             <div className="flex items-start gap-2.5 rounded-[8px] border border-warning-border bg-warning-soft p-3 text-sm text-warning">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <span>
-                部分节点 Agent 版本过低，正则规则未生效（
+                部分服务器 Agent 版本过低，正则规则未生效（
                 {unsupportedRegexNodes.map((n) => n.name || `#${n.id}`).join('、')}
-                ）。请将对应节点 Agent 升级至 1.0.2 及以上。
+                ）。请将对应服务器 Agent 升级至 1.0.2 及以上。
               </span>
             </div>
           )}
@@ -704,7 +704,7 @@ export function AccessRulesPage() {
         title="删除访问规则"
         description={
           deletingRule
-            ? `确定删除规则「${deletingRule.name || deletingRule.pattern}」吗？删除后将立即同步下发到节点。`
+            ? `确定删除规则「${deletingRule.name || deletingRule.pattern}」吗？删除后将立即同步下发到服务器。`
             : ''
         }
         confirmLabel="删除规则"

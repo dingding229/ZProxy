@@ -4,7 +4,10 @@ import path from 'node:path'
 import test from 'node:test'
 import {
   aggregateProtocolShares,
+  allocateProtocolBreakdownRows,
   computeBalancedRankLimit,
+  computeInsightsRowLimit,
+  visibleSubNodes,
   computeComparisonDelta,
   computeSharePct,
   findTightestQuotaNode,
@@ -170,7 +173,11 @@ test('OVERVIEW: sortExpiryAndQuotaEntries sorts by severity then urgencyScore as
 
 test('OVERVIEW: layout widens only DashboardPage and removes old 3 blocks & unused queries', () => {
   const layout = readWeb('src/components/AppLayout.tsx')
-  assert.match(layout, /pathname === '\/' \|\| pathname === '' \? 'max-w-\[1920px\]' : 'max-w-\[1280px\]'/, 'AppLayout should widen only overview to 1920px and keep 1280px on other pages')
+  assert.match(
+    layout,
+    /pathname === '\/' \|\| pathname === '' \|\| pathname\.startsWith\('\/topology'\)\s*\?\s*'max-w-\[1920px\]'\s*:\s*'max-w-\[1280px\]'/,
+    'AppLayout should widen only overview and topology to 1920px and keep 1280px on other pages',
+  )
 
   const dash = readWeb('src/pages/DashboardPage.tsx')
   assert.doesNotMatch(dash, /data-card="version-upgrade"/, 'version banner must be removed')
@@ -182,4 +189,94 @@ test('OVERVIEW: layout widens only DashboardPage and removes old 3 blocks & unus
     false,
     'DashboardNodeHealthSection.tsx should be deleted',
   )
+})
+
+test('OVERVIEW: visibleSubNodes drops hidden subscription nodes and keeps order', () => {
+  const out = visibleSubNodes([{ id: 1, visible: true }, { id: 2, visible: false }, { id: 3, visible: true }])
+  assert.deepEqual(out.map((x) => x.id), [1, 3])
+})
+
+test('INSIGHTGAP: computeInsightsRowLimit computes unified K in [3, 6] or single-card count <= 6', () => {
+  // 两张卡均有数据：clamp(min(p, e), 3, 6)
+  assert.equal(computeInsightsRowLimit(6, 8), 6)
+  assert.equal(computeInsightsRowLimit(8, 10), 6)
+  assert.equal(computeInsightsRowLimit(4, 7), 4)
+  assert.equal(computeInsightsRowLimit(3, 8), 3)
+  assert.equal(computeInsightsRowLimit(6, 3), 3)
+  assert.equal(computeInsightsRowLimit(1, 8), 3)
+  assert.equal(computeInsightsRowLimit(6, 1), 3)
+  assert.equal(computeInsightsRowLimit(1, 1), 3)
+
+  // 仅单张卡有数据：取自身条数，最多 6
+  assert.equal(computeInsightsRowLimit(8, 0), 6)
+  assert.equal(computeInsightsRowLimit(0, 8), 6)
+  assert.equal(computeInsightsRowLimit(2, 0), 2)
+  assert.equal(computeInsightsRowLimit(0, 1), 1)
+  assert.equal(computeInsightsRowLimit(0, 0), 3)
+})
+
+test('INSIGHTGAP: allocateProtocolBreakdownRows distributes rows by K and protocol count with water-filling', () => {
+  assert.deepEqual(allocateProtocolBreakdownRows([8], 6), [6])
+  assert.deepEqual(allocateProtocolBreakdownRows([4], 6), [4])
+  assert.deepEqual(allocateProtocolBreakdownRows([4], 3), [3])
+  assert.deepEqual(allocateProtocolBreakdownRows([5, 5], 6), [3, 3])
+  assert.deepEqual(allocateProtocolBreakdownRows([5, 5], 5), [3, 2])
+  assert.deepEqual(allocateProtocolBreakdownRows([5, 5], 4), [2, 2])
+  assert.deepEqual(allocateProtocolBreakdownRows([5, 5], 3), [1, 1])
+  // 3 个协议：K>=5 各展开 1 行；K<=4 紧凑模式不展开明细
+  assert.deepEqual(allocateProtocolBreakdownRows([4, 4, 4], 6), [1, 1, 1])
+  assert.deepEqual(allocateProtocolBreakdownRows([4, 4, 4], 5), [1, 1, 1])
+  assert.deepEqual(allocateProtocolBreakdownRows([4, 4, 4], 4), [0, 0, 0])
+  assert.deepEqual(allocateProtocolBreakdownRows([4, 4, 4], 3), [0, 0, 0])
+  // 不足时余量顺延给有余量的协议
+  assert.deepEqual(allocateProtocolBreakdownRows([6, 1], 6), [5, 1])
+  // 4 个及以上协议不展开订阅节点明细
+  assert.deepEqual(allocateProtocolBreakdownRows([3, 3, 3, 3], 6), [0, 0, 0, 0])
+})
+
+test('INSIGHTGAP: summarizeProbeQualityByNode excludes 100% loss from avgMs and ranks all-timeout first', () => {
+  const res = summarizeProbeQualityByNode([
+    // Demo A：两个目标，一个 100% 丢包（0ms），一个正常 80ms -> 平均延迟必须为 80ms（不能被 0ms 拉低到 40ms），丢包率 50%
+    { node_id: 1, node_name: 'Demo A', avg_ms: 0, loss_pct: 100, has_data: true },
+    { node_id: 1, node_name: 'Demo A', avg_ms: 80, loss_pct: 0, has_data: true },
+    // Demo B：全部目标 100% 丢包 -> avgMs=null、allTimeout=true，必须排最前
+    { node_id: 2, node_name: 'Demo B', avg_ms: 0, loss_pct: 100, has_data: true },
+    { node_id: 2, node_name: 'Demo B', avg_ms: 0, loss_pct: 100, has_data: true },
+    // Demo C：极高延迟但未全部超时 -> 排在 Demo B 之后
+    { node_id: 3, node_name: 'Demo C', avg_ms: 3500, loss_pct: 0, has_data: true },
+  ])
+
+  assert.equal(res.length, 3)
+  assert.equal(res[0].nodeName, 'Demo B')
+  assert.equal(res[0].allTimeout, true)
+  assert.equal(res[0].avgMs, null)
+  assert.equal(res[0].lossPct, 100)
+
+  assert.equal(res[1].nodeName, 'Demo C')
+  assert.equal(res[1].allTimeout, false)
+  assert.equal(res[1].avgMs, 3500)
+
+  assert.equal(res[2].nodeName, 'Demo A')
+  assert.equal(res[2].allTimeout, false)
+  assert.equal(res[2].avgMs, 80)
+  assert.equal(res[2].lossPct, 50)
+  assert.equal(res[2].successCount, 1)
+  assert.equal(res[2].targetCount, 2)
+})
+
+test('INSIGHTGAP: summarizeProbeQualityByTarget marks 100% loss as timeout and sorts worst-first', () => {
+  const rows = summarizeProbeQualityByTarget([
+    { node_id: 1, node_name: 'Demo HK', target_id: 1, target_name: 'Target A', avg_ms: 50, loss_pct: 0, has_data: true },
+    { node_id: 1, node_name: 'Demo HK', target_id: 2, target_name: 'Target B', avg_ms: 0, loss_pct: 100, has_data: true },
+    { node_id: 1, node_name: 'Demo HK', target_id: 3, target_name: 'Target C', avg_ms: 4000, loss_pct: 10, has_data: true },
+  ])
+
+  assert.equal(rows.length, 3)
+  assert.equal(rows[0].targetName, 'Target B')
+  assert.equal(rows[0].allTimeout, true)
+  assert.equal(rows[0].avgMs, null)
+  assert.equal(rows[1].targetName, 'Target C')
+  assert.equal(rows[1].avgMs, 4000)
+  assert.equal(rows[2].targetName, 'Target A')
+  assert.equal(rows[2].avgMs, 50)
 })

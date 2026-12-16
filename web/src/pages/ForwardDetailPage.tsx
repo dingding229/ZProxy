@@ -3,6 +3,8 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeftRight, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAllConns, useKillNodeConns } from '@/api/conns'
+import { useNodes } from '@/api/nodes'
+import { useForwardExtEntries } from '@/api/extEntries'
 import {
   useDeleteForward,
   useForward,
@@ -36,6 +38,7 @@ import { AreaChart, type SeriesPoint } from '@/components/charts/AreaChart'
 import { chooseByteUnit, fillTrafficSeries } from '@/components/charts/nice-ticks'
 import { ForwardStatusBadge } from '@/components/forwards/ForwardShared'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
+import { ExtEntriesCard } from '@/components/extEntries/ExtEntriesCard'
 import { ForwardLiveAndLogsCards, ForwardTargetHealthCard } from './forwards/ForwardDetailSubCards'
 
 type TrafficRange = '24h' | '7d' | '30d'
@@ -52,6 +55,10 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   const fwdQ = useForward(forwardId)
   const fwd = fwdQ.data
+  const nodesQ = useNodes()
+  const extEntriesQ = useForwardExtEntries(forwardId, {
+    enabled: Boolean(fwd) && detailTab === 'overview',
+  })
 
   const [nowMin, setNowMin] = useState(() => Math.floor(Date.now() / 60_000) * 60)
 
@@ -456,6 +463,32 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         onOpenEdit={() => setEditOpen(true)}
       />
 
+      <ExtEntriesCard
+        entries={extEntriesQ.data ?? []}
+        loading={extEntriesQ.isLoading}
+        unsupportedReason={
+          !isRelay ? '普通转发（目标是任意地址、不生成订阅节点）不能添加外部入口。' : undefined
+        }
+        target={{
+          kind: 'forward',
+          id: fwd.id,
+          targetNodeName: fwd.node_name,
+          targetNodeAddress: nodesQ.data?.find((n) => n.id === fwd.node_id)?.address ?? '',
+          targetNodeRelayAddress: nodesQ.data?.find((n) => n.id === fwd.node_id)?.relay_address ?? '',
+          targetNodeReportedIPv4: nodesQ.data?.find((n) => n.id === fwd.node_id)?.reported_ipv4 ?? '',
+          targetNodeReportedIPv6: nodesQ.data?.find((n) => n.id === fwd.node_id)?.reported_ipv6 ?? '',
+          targetListenPort: fwd.port,
+          targetPublicPort: fwd.public_port,
+          targetNetwork: fwd.network,
+          portSpan:
+            fwd.port_end && fwd.port_end > fwd.port ? fwd.port_end - fwd.port + 1 : 1,
+          landingNodeName: fwd.relay_inbound?.node_name ?? fwd.chain?.inbound?.node_name ?? '',
+          landingInboundPort: fwd.relay_inbound?.port ?? fwd.chain?.inbound?.port ?? 0,
+          landingInboundPortEnd: fwd.relay_inbound?.port_end ?? fwd.chain?.inbound?.port_end,
+          chain: fwd.chain?.hops ?? [],
+        }}
+      />
+
       <ForwardLiveAndLogsCards
         fwd={fwd}
         liveConns={liveConns}
@@ -479,7 +512,11 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title="删除转发规则"
-        description={`确定删除「${fwd.name}」吗？关联流量统计与连接日志将一并级联删除。`}
+        description={`确定删除「${fwd.name}」吗？关联流量统计与连接日志将一并级联删除${
+          (extEntriesQ.data?.length || fwd.ext_entry_count || 0) > 0
+            ? `，同时会一并删除 ${extEntriesQ.data?.length || fwd.ext_entry_count} 个关联外部入口`
+            : ''
+        }。`}
         confirmLabel="确认删除"
         destructive
         loading={deleteMut.isPending}

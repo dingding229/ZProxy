@@ -156,7 +156,7 @@ export function UserFormDialog({
       title={isEdit ? `编辑用户 · ${user.name}` : '新建用户'}
       description={
         isEdit
-          ? '修改用户名称、备注或启用状态；状态变更会自动下发到关联节点。'
+          ? '修改用户名称、备注或启用状态；状态变更会自动下发到关联服务器。'
           : '创建后将自动生成 VLESS UUID、SS2022 密钥、AnyTLS 密码、Socks5 账密、Snell PSK 与订阅令牌。'
       }
       footer={({ requestClose }) => (
@@ -225,7 +225,7 @@ export function UserFormDialog({
           <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-muted px-3 py-2.5">
             <div>
               <div className="text-[13px] font-medium text-foreground">账号状态</div>
-              <div className="text-[12px] text-muted-foreground">暂停后将从所有关联节点热移除该用户</div>
+              <div className="text-[12px] text-muted-foreground">暂停后将从所有关联服务器热移除该用户</div>
             </div>
             <SegmentedControl
               value={enabledVal ? 'enabled' : 'disabled'}

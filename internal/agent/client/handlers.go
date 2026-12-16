@@ -528,6 +528,11 @@ func (c *Client) handleProbeRun(sessCtx context.Context, wg *sync.WaitGroup, env
 			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
 				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
 			}
+		case wire.ProbeKindTCPDial:
+			resp := probe.RunTCPDial(sessCtx, req)
+			if err := writeMsg(sessCtx, wire.TypeProbeRunResp, reqID, resp); err != nil && sessCtx.Err() == nil {
+				c.log.Warn("send probe.run.resp failed", "id", reqID, "err", err)
+			}
 		default:
 			if err := writeMsg(sessCtx, wire.TypeError, reqID, wire.Error{
 				Code:    "unsupported_probe_kind",

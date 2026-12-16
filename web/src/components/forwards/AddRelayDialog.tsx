@@ -155,7 +155,7 @@ export function AddRelayDialog({
         value: String(f.id),
         label: formatUpstreamForwardOptionLabel(f),
         disabled: sameNode || tooLong,
-        badge: sameNode ? '同节点不可选' : tooLong ? '已达 5 跳上限' : undefined,
+        badge: sameNode ? '同服务器不可选' : tooLong ? '已达 5 跳上限' : undefined,
       }
     })
   }, [isStandalone, allRelayForwards, relayNodeId])
@@ -443,7 +443,7 @@ export function AddRelayDialog({
 
     if (isStandalone) {
       if (!relayNodeId) {
-        setErrorMsg('请选择转发节点')
+        setErrorMsg('请选择转发服务器')
         return
       }
       const nextErrors: Record<string, string> = {}
@@ -537,7 +537,7 @@ export function AddRelayDialog({
     }
     const picked = candidates.filter((c) => selectedIds.has(c.id))
     if (picked.length === 0) {
-      setErrorMsg('请至少选择一个转发节点')
+      setErrorMsg('请至少选择一台转发服务器')
       return
     }
     const nodeInputs: Array<{
@@ -551,18 +551,18 @@ export function AddRelayDialog({
       const rawPort = (ports[cn.id] ?? '').trim()
       const pNum = rawPort === '' ? 0 : Number(rawPort)
       if (!Number.isInteger(pNum) || pNum < 0 || pNum > 65535) {
-        setErrorMsg(`节点「${cn.name}」的监听端口须为 0（自动）或 1–65535 的整数`)
+        setErrorMsg(`服务器「${cn.name}」的监听端口须为 0（自动）或 1–65535 的整数`)
         return
       }
       if (inboundPortRange && pNum > 0 && pNum + inboundPortRange.span - 1 > 65535) {
         const maxStart = 65535 - inboundPortRange.span + 1
         setErrorMsg(
-          `节点「${cn.name}」的起始端口 ${pNum} 加上跨度 ${inboundPortRange.span} 超出 65535（最大起点 ${maxStart}）`,
+          `服务器「${cn.name}」的起始端口 ${pNum} 加上跨度 ${inboundPortRange.span} 超出 65535（最大起点 ${maxStart}）`,
         )
         return
       }
       const ov = nodeOverrides[cn.id] ?? DEFAULT_NODE_OVERRIDE
-      const ipErrs = validateListenAndSendThrough(ov.listen, ov.sendThrough, `节点「${cn.name}」：`)
+      const ipErrs = validateListenAndSendThrough(ov.listen, ov.sendThrough, `服务器「${cn.name}」：`)
       if (ipErrs.listen) {
         setErrorMsg(ipErrs.listen)
         return
@@ -574,13 +574,13 @@ export function AddRelayDialog({
       const rawPP = ov.publicPort.trim()
       const ppNum = rawPP === '' ? 0 : Number(rawPP)
       if (!Number.isInteger(ppNum) || ppNum < 0 || ppNum > 65535) {
-        setErrorMsg(`节点「${cn.name}」的对外端口须为留空/0 或 1–65535 的整数`)
+        setErrorMsg(`服务器「${cn.name}」的对外端口须为留空/0 或 1–65535 的整数`)
         return
       }
       if (inboundPortRange && ppNum > 0 && ppNum + inboundPortRange.span - 1 > 65535) {
         const maxStart = 65535 - inboundPortRange.span + 1
         setErrorMsg(
-          `节点「${cn.name}」的对外起始端口 ${ppNum} 加上跨度 ${inboundPortRange.span} 超出 65535（最大起点 ${maxStart}）`,
+          `服务器「${cn.name}」的对外起始端口 ${ppNum} 加上跨度 ${inboundPortRange.span} 超出 65535（最大起点 ${maxStart}）`,
         )
         return
       }

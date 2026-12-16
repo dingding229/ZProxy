@@ -71,7 +71,7 @@ export function OutboundTestDialog({
     if (!outbound) return
     const nid = Number(nodeId)
     if (!nid) {
-      setErrMsg('请先选择执行测试的节点')
+      setErrMsg('请先选择执行测试的服务器')
       return
     }
     setErrMsg('')
@@ -95,7 +95,7 @@ export function OutboundTestDialog({
         if (!o) onClose()
       }}
       title={outbound ? `出站连通性测试 · ${outbound.name}` : '出站测试'}
-      description={outbound ? `通过指定节点实际发起出口请求，验证 ${outbound.tag} 可用性与出口 IP` : undefined}
+      description={outbound ? `通过指定服务器实际发起出口请求，验证 ${outbound.tag} 可用性与出口 IP` : undefined}
       footer={
         <>
           <Button variant="outline" onClick={onClose}>
@@ -114,17 +114,17 @@ export function OutboundTestDialog({
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
-          <Label>执行测试的节点</Label>
+          <Label>执行测试的服务器</Label>
           <Select
             value={nodeId}
             onChange={setNodeId}
             options={nodeOptions}
             disabled={Boolean(outbound?.node_id)}
-            placeholder="选择节点"
+            placeholder="选择服务器"
           />
           {outbound?.node_id ? (
             <span className="text-[11.5px] text-muted-foreground">
-              该出站已绑定到此节点，将直接从该节点发起测试。
+              该出站已绑定到此服务器，将直接从该服务器发起测试。
             </span>
           ) : null}
         </div>

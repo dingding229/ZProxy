@@ -68,7 +68,7 @@ export function NodeEgressIPPicker({
       {candidates.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <div className="text-[11.5px] text-muted-foreground">
-            点击勾选候选地址（来自检测到的公网 IP 与节点上报本机地址）：
+            点击勾选候选地址（来自检测到的公网 IP 与服务器上报本机地址）：
           </div>
           <div className="flex flex-wrap gap-1.5">
             {candidates.map((c) => {

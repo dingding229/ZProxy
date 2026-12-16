@@ -41,8 +41,8 @@ func (s *Server) handleListSubNodes(w http.ResponseWriter, r *http.Request) {
 		f.InboundID = v
 	}
 	if raw := strings.TrimSpace(q.Get("kind")); raw != "" {
-		if raw != store.SubNodeKindDirect && raw != store.SubNodeKindRelay {
-			writeError(w, http.StatusBadRequest, "bad_request", "kind must be direct or relay")
+		if raw != store.SubNodeKindDirect && raw != store.SubNodeKindRelay && raw != store.SubNodeKindExternal {
+			writeError(w, http.StatusBadRequest, "bad_request", "kind must be direct, relay, or external")
 			return
 		}
 		f.Kind = raw
@@ -226,6 +226,11 @@ func (s *Server) handleListUserSubNodes(w http.ResponseWriter, r *http.Request) 
 				items[i].UserPort = up
 				if items[i].Kind == store.SubNodeKindRelay && items[i].InboundPort > 0 && items[i].InboundPortEnd > items[i].InboundPort && items[i].ForwardPort > 0 {
 					mapped := items[i].ForwardPort + (up - items[i].InboundPort)
+					if mapped >= 1 && mapped <= 65535 {
+						items[i].MappedPort = mapped
+					}
+				} else if items[i].Kind == store.SubNodeKindExternal && items[i].InboundPort > 0 && items[i].InboundPortEnd > items[i].InboundPort && items[i].ExtEntryPort > 0 {
+					mapped := items[i].ExtEntryPort + (up - items[i].InboundPort)
 					if mapped >= 1 && mapped <= 65535 {
 						items[i].MappedPort = mapped
 					}

@@ -106,7 +106,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
       await updateSettingsMut.mutateAsync({ interval_sec: iv, count: cnt })
       setIntervalStr(String(iv))
       setCountStr(String(cnt))
-      toast.success('延迟探测参数已保存并下发至所有节点')
+      toast.success('延迟探测参数已保存并下发至所有服务器')
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '保存探测参数失败'
       setSettingsErr(msg)
@@ -309,7 +309,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant={t.kind === 'node' ? 'info' : 'default'}>
-                            {t.kind === 'node' ? '节点' : '自定义'}
+                            {t.kind === 'node' ? '服务器' : '自定义'}
                           </Badge>
                         </TableCell>
                         <TableCell className="tabular-mono text-muted-foreground">
@@ -367,7 +367,7 @@ export function ProbeSettingsSection({ hideAddButton = false }: { hideAddButton?
                     <div className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate font-semibold text-foreground">{t.name}</span>
                       <Badge variant={t.kind === 'node' ? 'info' : 'default'} className="shrink-0">
-                        {t.kind === 'node' ? '节点' : '自定义'}
+                        {t.kind === 'node' ? '服务器' : '自定义'}
                       </Badge>
                     </div>
                     <div className="tabular-mono mt-1 truncate text-muted-foreground">{t.addr}</div>

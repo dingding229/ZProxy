@@ -3,7 +3,7 @@ import type { ApiError } from '@/api/http'
 import type { Inbound } from '@/api/types'
 import type { SecurityId } from '@/lib/protocols'
 import type { InboundFormValues, InboundSectionAdapter, SectionContext } from '../types'
-import { certCoversDomain, isValidTlsDomain, normalizeTlsDomain } from './tlsDomain'
+import { certCoversDomain, isTlsServerNameApiError, isValidTlsDomain, normalizeTlsDomain } from './tlsDomain'
 
 const DOMAIN_RE =
   /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/
@@ -59,14 +59,14 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
     const rawSN = values.tls.serverName.trim()
     if (rawSN) {
       if (!isValidTlsDomain(rawSN)) {
-        setError('tls.serverName', { message: '节点域名格式无效，请填写合法域名（如 hk.example.com）' })
+        setError('tls.serverName', { message: '服务器域名格式无效，请填写合法域名（如 hk.example.com）' })
         ok = false
       } else if (
         values.tls.certDomains.length > 0 &&
         !certCoversDomain(values.tls.certDomains, rawSN)
       ) {
         setError('tls.serverName', {
-          message: `节点域名「${normalizeTlsDomain(rawSN)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${values.tls.certDomains.join(', ')}）`,
+          message: `服务器域名「${normalizeTlsDomain(rawSN)}」未被当前证书覆盖（通配符仅匹配一级子域；证书域名：${values.tls.certDomains.join(', ')}）`,
         })
         ok = false
       }
@@ -94,7 +94,7 @@ export const tlsSecurityAdapter: InboundSectionAdapter = {
   mapApiError(err, setError) {
     const msg = err.message || '证书配置无效'
     const lower = msg.toLowerCase()
-    if (msg.includes('节点域名') || lower.includes('server_name')) {
+    if (isTlsServerNameApiError(msg)) {
       setError('tls.serverName', { message: msg })
       return true
     }

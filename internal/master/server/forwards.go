@@ -41,7 +41,8 @@ type forwardDTO struct {
 	Warnings          []string                `json:"warnings,omitempty"`
 	Health            []wire.TargetHealth     `json:"health,omitempty"`
 	NoAssignedUsers   bool                    `json:"no_assigned_users,omitempty"`
-	TodayUp        int64                   `json:"today_up"`
+	ExtEntryCount     int                     `json:"ext_entry_count"`
+	TodayUp           int64                   `json:"today_up"`
 	TodayDown      int64                   `json:"today_down"`
 	MonthUp        int64                   `json:"month_up"`
 	MonthDown      int64                   `json:"month_down"`
@@ -126,8 +127,10 @@ func (s *Server) toForwardDTOWithChain(f store.Forward, today, month store.Traff
 func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forward, todayMap, monthMap map[int64]store.TrafficPair) []forwardDTO {
 	var chains map[int64]store.ForwardChain
 	var nodeByID map[int64]store.Node
+	var extEntryCounts map[int64]int
 	if len(list) > 0 {
 		chains, _ = s.store.ResolveForwardChainsBatch(ctx)
+		extEntryCounts, _ = s.store.CountExtEntriesByForwardIDs(ctx)
 		needNodes := false
 		for _, f := range list {
 			if strings.TrimSpace(f.SendThrough) != "" {
@@ -162,6 +165,9 @@ func (s *Server) toForwardDTOsWithChains(ctx context.Context, list []store.Forwa
 			mo = monthMap[f.ID]
 		}
 		dto := s.toForwardDTOWithChain(f, td, mo, chPtr)
+		if extEntryCounts != nil {
+			dto.ExtEntryCount = extEntryCounts[f.ID]
+		}
 		if strings.TrimSpace(f.SendThrough) != "" && nodeByID != nil {
 			if n, ok := nodeByID[f.NodeID]; ok {
 				if store.NodeHasCapability(n.CapabilitiesJSON, wire.CapForwardSendThrough) {

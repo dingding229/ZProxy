@@ -73,7 +73,7 @@ export function NodeQuotaCard({
             )}
           </CardTitle>
           <CardDescription>
-            基于节点网卡累计流量按周期计量，斜纹段表示按近 7 日均值推算至重置日的预测用量
+            基于服务器网卡累计流量按周期计量，斜纹段表示按近 7 日均值推算至重置日的预测用量
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -99,7 +99,7 @@ export function NodeQuotaCard({
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div>
-                <div className="font-semibold">因超额已暂停：该节点全部入站已停止下发</div>
+                <div className="font-semibold">因超额已暂停：该服务器全部入站已停止下发</div>
                 <div className="mt-0.5">
                   {current?.exceeded_reason || node.quota_exceeded_reason || '本周期用量已达上限，等待下周期重置，或清零本周期用量 / 提高额度后自动恢复。'}
                 </div>
@@ -230,7 +230,7 @@ export function NodeQuotaCard({
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="清零本周期计量用量"
-        description={`确定将节点「${node.name}」的本周期计量用量归零吗？历史明细不会丢失；若此前因超额暂停了入站，将自动恢复下发。`}
+        description={`确定将服务器「${node.name}」的本周期计量用量归零吗？历史明细不会丢失；若此前因超额暂停了入站，将自动恢复下发。`}
         confirmLabel="确认清零"
         loading={resetQuota.isPending}
         onConfirm={() => void handleReset()}

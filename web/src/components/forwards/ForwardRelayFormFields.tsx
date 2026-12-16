@@ -103,7 +103,7 @@ export function ForwardRelayFormFields({
         <AlertTriangle className="mt-0.5 size-4 shrink-0" />
         <div>
           <div>
-            转发节点 <strong>{existing?.node_name}</strong> → 当前链路{' '}
+            转发服务器 <strong>{existing?.node_name}</strong> → 当前链路{' '}
             <strong>{existing ? formatForwardTargetChain(existing) : '—'}</strong>
             （当前协议{' '}
             <span className="tabular-mono">

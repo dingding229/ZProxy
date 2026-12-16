@@ -322,9 +322,67 @@ if [ "$INIT_SYS" = "procd" ]; then
     fi
     if ! command -v nft >/dev/null 2>&1; then
         if [ "$OPENWRT_PKG_MGR" = "apk" ]; then
-            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: apk add nftables-json" >&2
+            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；Snell 流量统计、端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: apk add nftables-json" >&2
         else
-            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: opkg update && opkg install nftables-json" >&2
+            echo "提示: 未检测到 nft 命令（OpenWrt 22.03+ 默认内置 fw4/nftables）；Snell 流量统计、端口防护、IP 屏蔽与端口跳跃需要 nftables，可按需执行: opkg update && opkg install nftables-json" >&2
+        fi
+    fi
+else
+    # 普通 Linux（systemd / OpenRC）：未安装 nft 时按系统包管理器自动安装 nftables；
+    # 仅安装命令工具，不启用/启动发行版 nftables 服务，也不改动已有防火墙规则。
+    # 所有包管理器命令均重定向 </dev/null，防止 curl ... | sh 管道安装时被包管理器或其 postinst 脚本吃掉标准输入。
+    if ! command -v nft >/dev/null 2>&1; then
+        NFT_INSTALL_HINT=""
+        NFT_INSTALL_OK=0
+        if command -v apt-get >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="apt-get update && apt-get install -y nftables"
+            echo "提示: 未检测到 nft，正在通过 apt-get 安装 nftables..."
+            DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null >/dev/null 2>&1 || true
+            if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        elif command -v dnf >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="dnf install -y nftables"
+            echo "提示: 未检测到 nft，正在通过 dnf 安装 nftables..."
+            if dnf install -y -q nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        elif command -v yum >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="yum install -y nftables"
+            echo "提示: 未检测到 nft，正在通过 yum 安装 nftables..."
+            if yum install -y -q nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        elif command -v apk >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="apk add --no-cache nftables"
+            echo "提示: 未检测到 nft，正在通过 apk 安装 nftables..."
+            if apk add --no-cache nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        elif command -v zypper >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="zypper --non-interactive install -y nftables"
+            echo "提示: 未检测到 nft，正在通过 zypper 安装 nftables..."
+            if zypper --non-interactive install -y nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        elif command -v pacman >/dev/null 2>&1; then
+            NFT_INSTALL_HINT="pacman -S --needed nftables"
+            echo "提示: 未检测到 nft，正在通过 pacman 安装 nftables..."
+            if pacman -S --noconfirm --needed nftables </dev/null >/dev/null 2>&1 && command -v nft >/dev/null 2>&1; then
+                NFT_INSTALL_OK=1
+            fi
+        fi
+
+        if [ "$NFT_INSTALL_OK" -eq 1 ]; then
+            echo "已安装 nftables（未启用系统 nftables 服务，未修改已有防火墙规则）。"
+        else
+            echo "警告: 自动安装 nftables 失败或未检测到受支持的包管理器，将继续安装 Agent。" >&2
+            echo "警告: 缺少 nftables 时 Snell 流量不会计入用户，且限速/连接限制/IP 屏蔽不生效。" >&2
+            if [ -n "$NFT_INSTALL_HINT" ]; then
+                echo "请手动安装: ${NFT_INSTALL_HINT}" >&2
+            else
+                echo "请手动安装 nftables（Debian/Ubuntu: apt-get install -y nftables；RHEL/Rocky: dnf install -y nftables；Alpine: apk add nftables）。" >&2
+            fi
         fi
     fi
 fi

@@ -22,10 +22,11 @@ import { MaskedSecret } from '@/components/ui/masked-secret'
 import { QRCodeSvg } from '@/components/ui/qr-code'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SegmentedControl } from '@/components/ui/tabs'
+import { UserNodeLinksTab } from './UserNodeLinksTab'
 import { UserSubFetchesTab, UserSubSourcesTab } from './UserSubHistoryTabs'
 import { UserSubPreviewTab } from './UserSubPreviewTab'
 
-type SubTab = 'links' | 'preview' | 'sources' | 'fetches'
+type SubTab = 'links' | 'node-links' | 'preview' | 'sources' | 'fetches'
 type PreviewFilter = 'all' | 'included' | 'filtered'
 type SubEntriesMode = 'both' | 'direct' | 'relay'
 
@@ -151,7 +152,7 @@ export function UserSubscriptionCard({
                   <div className="font-semibold">检测到订阅链接疑似泄露</div>
                   <div className="mt-0.5 text-muted-foreground">
                     {subRisk
-                      ? `近 ${subRisk.window_hours} 小时内检测到 ${subRisk.distinct_ips} 个独立来源 IP（阈值 ${subRisk.ip_threshold}）、${subRisk.distinct_countries} 个国家/地区（阈值 ${subRisk.country_threshold}${subRisk.countries.length ? `：${subRisk.countries.join(', ')}` : ''}），已自动排除经节点出口拉取。`
+                      ? `近 ${subRisk.window_hours} 小时内检测到 ${subRisk.distinct_ips} 个独立来源 IP（阈值 ${subRisk.ip_threshold}）、${subRisk.distinct_countries} 个国家/地区（阈值 ${subRisk.country_threshold}${subRisk.countries.length ? `：${subRisk.countries.join(', ')}` : ''}），已自动排除经服务器出口拉取。`
                       : '当前用户在统计窗口内的订阅拉取来源超过风险阈值。'}
                   </div>
                 </div>
@@ -164,17 +165,21 @@ export function UserSubscriptionCard({
           )}
 
           {/* Card Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-            <SegmentedControl
-              value={activeTab}
-              onChange={(v) => setActiveTab(v)}
-              items={[
-                { value: 'links', label: '订阅链接' },
-                { value: 'preview', label: '订阅预览' },
-                { value: 'sources', label: `拉取来源（${subIPs.length}）` },
-                { value: 'fetches', label: `拉取记录（${fetches.length}）` },
-              ]}
-            />
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+            <div className="min-w-0 max-w-full overflow-x-auto">
+              <SegmentedControl
+                value={activeTab}
+                onChange={(v) => setActiveTab(v)}
+                className="w-max"
+                items={[
+                  { value: 'links', label: '订阅链接' },
+                  { value: 'node-links', label: '节点链接' },
+                  { value: 'preview', label: '订阅预览' },
+                  { value: 'sources', label: `拉取来源（${subIPs.length}）` },
+                  { value: 'fetches', label: `拉取记录（${fetches.length}）` },
+                ]}
+              />
+            </div>
             {activeTab === 'links' && (
               <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
                 <span className="hidden sm:inline">入口范围：</span>
@@ -321,6 +326,8 @@ export function UserSubscriptionCard({
               {/* Compact Sub Token */}
               <MaskedSecret label="订阅令牌（sub_token）" value={user.sub_token} />
             </div>
+          ) : activeTab === 'node-links' ? (
+            <UserNodeLinksTab userId={user.id} onShowQR={(qr) => setQrModal(qr)} />
           ) : activeTab === 'preview' ? (
             <div className="flex flex-col gap-3">
               <div className="rounded-[8px] border border-border bg-muted/30 px-3 py-2 text-[12px] text-muted-foreground">

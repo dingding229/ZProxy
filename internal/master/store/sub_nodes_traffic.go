@@ -10,10 +10,11 @@ import (
 
 // SubNodeTrafficStat 表示单个订阅节点在指定时间范围内的去重用量统计。
 type SubNodeTrafficStat struct {
-	SubNode   SubNode
-	Up        int64
-	Down      int64
-	Estimated bool
+	SubNode      SubNode
+	Up           int64
+	Down         int64
+	Estimated    bool
+	MergedTarget string // 外部入口不单独统计："direct"（与直连合并统计）| "relay"（与该中转合并统计）| ""
 }
 
 // OverviewComparison 表示概览页所需的昨日同期、上月同期与今日峰值速率。
@@ -120,8 +121,15 @@ func (s *Store) QuerySubNodeTraffic(ctx context.Context, fromUnix, toUnix int64)
 	for _, sn := range subNodes {
 		var up, down int64
 		var estimated bool
+		var mergedTarget string
 
-		if sn.Kind == SubNodeKindRelay && sn.ForwardID != nil && *sn.ForwardID > 0 {
+		if sn.Kind == SubNodeKindExternal {
+			if sn.ExtEntryTargetForwardID != nil && *sn.ExtEntryTargetForwardID > 0 {
+				mergedTarget = "relay"
+			} else {
+				mergedTarget = "direct"
+			}
+		} else if sn.Kind == SubNodeKindRelay && sn.ForwardID != nil && *sn.ForwardID > 0 {
 			fid := *sn.ForwardID
 			raw := fwdTraffic[fid]
 			sub := childFwdSum[fid]
@@ -144,10 +152,11 @@ func (s *Store) QuerySubNodeTraffic(ctx context.Context, fromUnix, toUnix int64)
 		}
 
 		out = append(out, SubNodeTrafficStat{
-			SubNode:   sn,
-			Up:        up,
-			Down:      down,
-			Estimated: estimated,
+			SubNode:      sn,
+			Up:           up,
+			Down:         down,
+			Estimated:    estimated,
+			MergedTarget: mergedTarget,
 		})
 	}
 

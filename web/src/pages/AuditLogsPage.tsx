@@ -70,7 +70,7 @@ export function AuditLogsPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">日志中心</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            运行问题聚合、主控与节点实时日志、后台任务状态与操作审计记录
+            运行问题聚合、主控与服务器实时日志、后台任务状态与操作审计记录
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -96,7 +96,7 @@ export function AuditLogsPage() {
               badge: unresolvedErrors > 0 ? unresolvedErrors : undefined,
             },
             { value: 'master', label: '主控日志' },
-            { value: 'agent', label: '节点日志' },
+            { value: 'agent', label: '服务器日志' },
             { value: 'tasks', label: '后台任务' },
             { value: 'audit', label: '操作记录' },
             { value: 'events', label: '系统事件' },
@@ -131,7 +131,7 @@ export function AuditLogsPage() {
       ) : logs.length === 0 ? (
         <Card>
           <CardContent className="p-0">
-            <EmptyState icon={<FileText />} title="暂无操作记录" description="管理员登录、变更节点或入站后将自动记录在此。" />
+            <EmptyState icon={<FileText />} title="暂无操作记录" description="管理员登录、变更服务器或入站后将自动记录在此。" />
           </CardContent>
         </Card>
       ) : (

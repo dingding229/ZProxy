@@ -118,7 +118,7 @@ func TestNodeSort_ReorderAPIValidationConflictAuditAndNoPush(t *testing.T) {
 			if rr.Code != http.StatusConflict {
 				t.Fatalf("%s: expected 409, got %d body=%s", tc.name, rr.Code, rr.Body.String())
 			}
-			if !strings.Contains(rr.Body.String(), "节点列表已变化，请刷新后重新排序") {
+			if !strings.Contains(rr.Body.String(), "服务器列表已变化，请刷新后重新排序") {
 				t.Fatalf("%s: expected Chinese conflict message, got %s", tc.name, rr.Body.String())
 			}
 		})

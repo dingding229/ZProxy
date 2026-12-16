@@ -32,13 +32,19 @@ var quanxReservedNames = map[string]bool{
 // 参考官方文档：https://github.com/crossutility/Quantumult-X/blob/master/sample.conf
 // 与 https://github.com/crossutility/Quantumult-X/blob/master/server-complete.snippet
 func renderQuanX(nodes []Node) string {
+	content, _ := renderQuanXWithLinks(nodes)
+	return content
+}
+
+func renderQuanXWithLinks(nodes []Node) (string, []string) {
 	var lines []string
+	links := make([]string, len(nodes))
 	usedNames := make(map[string]bool, len(nodes))
 	uniqueTag := func(raw string) string {
 		base := sanitizeQXTag(raw)
 		return allocateUniqueTag(base, "Node", " ", usedNames, quanxReservedNames)
 	}
-	for _, n := range nodes {
+	for i, n := range nodes {
 		if n.InfoOnly {
 			tag := uniqueTag(n.Name)
 			lines = append(lines, fmt.Sprintf(
@@ -59,12 +65,13 @@ func renderQuanX(nodes []Node) string {
 		if line, ok := fn(sanitized, tag); ok && line != "" {
 			line = strings.NewReplacer("\r", "", "\n", "").Replace(line)
 			lines = append(lines, line)
+			links[i] = line
 		}
 	}
 	if len(lines) == 0 {
-		return ""
+		return "", links
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return strings.Join(lines, "\n") + "\n", links
 }
 
 func renderShadowsocksQuanX(n Node, tag string) (string, bool) {

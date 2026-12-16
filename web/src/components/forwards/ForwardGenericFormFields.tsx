@@ -92,14 +92,14 @@ export function ForwardGenericFormFields({
   return (
     <>
       <div className="flex flex-col gap-1.5">
-        <Label>所属节点</Label>
+        <Label>所属服务器</Label>
         <Select
           value={nodeId}
           onChange={onNodeIdChange}
           options={nodeOptions}
           disabled={isEdit}
           className="w-full"
-          ariaLabel="所属节点"
+          ariaLabel="所属服务器"
         />
         {errors.node_id && <p className="text-[12px] text-destructive">{errors.node_id}</p>}
       </div>

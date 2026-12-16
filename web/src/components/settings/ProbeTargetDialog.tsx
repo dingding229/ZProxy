@@ -320,7 +320,7 @@ export function ProbeTargetDialog({
       description={
         existing
           ? undefined
-          : '每个在线节点都会定期对这些地址做 TCPing，并记录延迟和丢包'
+          : '每台在线服务器都会定期对这些地址做 TCPing，并记录延迟和丢包'
       }
       footer={({ requestClose }) => (
         <>
@@ -346,7 +346,7 @@ export function ProbeTargetDialog({
               <div className="flex items-start gap-2 rounded-[8px] border border-border bg-muted/60 px-3 py-2 text-[12px] text-muted-foreground">
                 <Info className="mt-0.5 size-4 shrink-0 text-primary-ink" />
                 <span>
-                  当前为旧版节点目标{existing.node_name ? `（${existing.node_name}）` : ''}：仅修改名称或启用状态时保持节点类型；修改地址或端口后将自动转为自定义 TCPing 目标。
+                  当前为旧版服务器目标{existing.node_name ? `（${existing.node_name}）` : ''}：仅修改名称或启用状态时保持服务器类型；修改地址或端口后将自动转为自定义 TCPing 目标。
                 </span>
               </div>
             )}
@@ -522,7 +522,7 @@ export function ProbeTargetDialog({
           <div>
             <div className="text-[13px] font-semibold">启用探测</div>
             <div className="text-[12px] text-muted-foreground">
-              {existing ? '启用后由所有在线节点周期 TCPing 测速' : '作用于本次添加的全部探测目标'}
+              {existing ? '启用后由所有在线服务器周期 TCPing 测速' : '作用于本次添加的全部探测目标'}
             </div>
           </div>
           <Switch checked={enabled} onChange={setEnabled} ariaLabel="启用探测" />

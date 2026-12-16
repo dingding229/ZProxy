@@ -101,7 +101,7 @@ export function buildRelayIPByTargetNode(
       dst = new Map<string, string>()
       byTarget.set(targetNodeId, dst)
     }
-    const label = relayNode.name || `节点 #${relayNode.id}`
+    const label = relayNode.name || `服务器 #${relayNode.id}`
     addIP(dst, f.send_through, label, true)
     addIP(dst, relayNode.reported_ipv4, label, true)
     addIP(dst, relayNode.reported_ipv6, label, true)

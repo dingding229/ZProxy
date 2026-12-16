@@ -88,7 +88,7 @@ export function RegenerateSubNodeNamesDialog({
       wide
       closeable={!applyMut.isPending}
       title="重新生成订阅节点名称"
-      description="按当前命名模板与节点生效地区重新生成名称。客户端更新订阅后生效。"
+      description="按当前命名模板与服务器生效地区重新生成名称。客户端更新订阅后生效。"
       footer={({ requestClose }) => (
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span className="text-[12px] text-muted-foreground">客户端更新订阅后生效</span>
@@ -163,10 +163,20 @@ export function RegenerateSubNodeNamesDialog({
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
-                          variant={it.kind === 'relay' ? 'info' : 'default'}
+                          variant={
+                            it.kind === 'relay'
+                              ? 'info'
+                              : it.kind === 'external'
+                                ? 'warning'
+                                : 'default'
+                          }
                           className="text-[10.5px]"
                         >
-                          {it.kind === 'relay' ? '中转' : '直连'}
+                          {it.kind === 'relay'
+                            ? '中转'
+                            : it.kind === 'external'
+                              ? '外部'
+                              : '直连'}
                         </Badge>
                         {it.custom && (
                           <Badge variant="warning" className="text-[10.5px]">
@@ -197,7 +207,7 @@ export function RegenerateSubNodeNamesDialog({
             <Info className="mt-0.5 size-3.5 shrink-0" />
             <span>
               另有 {summary.inboundCustomCount}{' '}
-              个节点的入站名为自定义，不会自动更新；如需修改请前往入站详情。
+              个订阅节点的入站名为自定义，不会自动更新；如需修改请前往入站详情。
             </span>
           </div>
         )}

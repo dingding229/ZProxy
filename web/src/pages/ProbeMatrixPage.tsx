@@ -114,7 +114,7 @@ export function ProbeMatrixPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">线路质量</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            节点 × 探测目标最近 {windowMin} 分钟的平均延迟与丢包率矩阵，点击单元格查看详细趋势曲线
+            服务器 × 探测目标最近 {windowMin} 分钟的平均延迟与丢包率矩阵，点击单元格查看详细趋势曲线
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -174,7 +174,7 @@ export function ProbeMatrixPage() {
             <EmptyState
               icon={<Gauge />}
               title="还没有启用的探测目标"
-              description="添加 TCPing 探测地址或常用目标后，所有在线节点将定期探测并上报延迟与丢包。"
+              description="添加 TCPing 探测地址或常用目标后，所有在线服务器将定期探测并上报延迟与丢包。"
               action={
                 <div className="flex flex-col items-center gap-3">
                   <Button variant="default" type="button" onClick={() => setAddOpen(true)}>
@@ -212,7 +212,7 @@ export function ProbeMatrixPage() {
           <CardHeader>
             <div>
               <CardTitle>
-                节点 × 目标延迟矩阵（{nodes.length} 节点 × {targets.length} 目标）
+                服务器 × 目标延迟矩阵（{nodes.length} 服务器 × {targets.length} 目标）
               </CardTitle>
               <CardDescription>每 30 秒自动刷新</CardDescription>
             </div>
@@ -223,7 +223,7 @@ export function ProbeMatrixPage() {
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
                     <th className="sticky left-0 z-10 w-[150px] min-w-[150px] border-r border-border bg-muted px-3 py-2.5 text-left text-[12px] font-semibold text-muted-foreground">
-                      源节点 \ 目标
+                      源服务器 \ 目标
                     </th>
                     {targets.map((t) => (
                       <th

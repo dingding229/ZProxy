@@ -291,7 +291,7 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 			} else {
 				rec.Revision = rec.ConfirmedRevision
 			}
-			m.notifyConfirmWaiters(nodeID, rep.Revision, store.PortGuardStateReverted, "节点重连后未应用待确认变更，草稿已作废")
+			m.notifyConfirmWaiters(nodeID, rep.Revision, store.PortGuardStateReverted, "服务器重连后未应用待确认变更，草稿已作废")
 		}
 	}
 
@@ -331,13 +331,13 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 			rec.ConfirmedRevision = 0
 			rec.ConfirmedConfig.Enabled = false
 			if reason == "" {
-				reason = "主控记录落后于节点（可能恢复了旧备份），请重新开启端口防护"
+				reason = "主控记录落后于服务器（可能恢复了旧备份），请重新开启端口防护"
 			}
 			rec.LastReason = reason
 		} else {
 			// Agent 已处于 active 且版本更大：主控配置与节点实际不一致，必须明确提示
 			if reason == "" {
-				reason = "节点实际生效的规则比主控记录新，请重新编辑保存"
+				reason = "服务器实际生效的规则比主控记录新，请重新编辑保存"
 			}
 			rec.LastReason = reason
 		}
@@ -391,7 +391,7 @@ func (m *portGuardManager) HandleReport(ctx context.Context, nodeID int64, nodeN
 		rec.ConfirmedConfig.Enabled = false
 		rec.LastState = store.PortGuardStateOffLocal
 		if reason == "" {
-			reason = "已在节点本机通过急救命令关闭"
+			reason = "已在服务器本机通过急救命令关闭"
 		}
 		rec.LastReason = reason
 
@@ -601,7 +601,7 @@ func (m *portGuardManager) maybeEmitAlert(ctx context.Context, nodeID int64, nod
 		label = "端口防护应用失败（已放行）"
 		sev = alerts.SeverityCritical
 	case store.PortGuardStateOffLocal:
-		label = "端口防护已在节点本机通过急救命令关闭"
+		label = "端口防护已在服务器本机通过急救命令关闭"
 	default:
 		return
 	}
@@ -613,7 +613,7 @@ func (m *portGuardManager) maybeEmitAlert(ctx context.Context, nodeID int64, nod
 	if nodeName == "" {
 		nodeName = fmt.Sprintf("#%d", nodeID)
 	}
-	msg := fmt.Sprintf("节点 %s：%s", nodeName, label)
+	msg := fmt.Sprintf("服务器 %s：%s", nodeName, label)
 	if reason != "" {
 		msg += "（" + reason + "）"
 	}

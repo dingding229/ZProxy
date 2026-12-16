@@ -78,7 +78,7 @@ export function NodeQuotaFields({
             onChange={(v) => onChange({ ...value, action: v as NodeQuotaAction })}
             options={[
               { value: 'none', label: '仅记录告警事件' },
-              { value: 'disable_inbounds', label: '暂停该节点全部入站' },
+              { value: 'disable_inbounds', label: '暂停该服务器全部入站' },
             ]}
           />
         </div>

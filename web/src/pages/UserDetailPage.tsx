@@ -187,7 +187,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
   const handleResetCredentials = async () => {
     try {
       await resetCredMut.mutateAsync()
-      toast.success('所有协议凭据已重置，已触发节点同步并断开旧连接')
+      toast.success('所有协议凭据已重置，已触发服务器同步并断开旧连接')
       setResetCredOpen(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '重置凭据失败')

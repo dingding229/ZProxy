@@ -30,15 +30,21 @@ var surgeReservedNames = map[string]bool{
 }
 
 func renderSurge(nodes []Node) string {
+	content, _ := renderSurgeWithLinks(nodes)
+	return content
+}
+
+func renderSurgeWithLinks(nodes []Node) (string, []string) {
 	var proxyLines []string
 	var realNames []string
 	var allNames []string
+	links := make([]string, len(nodes))
 	usedNames := make(map[string]bool, len(nodes))
 	uniqueName := func(raw string) string {
 		base := sanitizeSurgeName(raw)
 		return allocateUniqueTag(base, "Node", " ", usedNames, surgeReservedNames)
 	}
-	for _, n := range nodes {
+	for i, n := range nodes {
 		if n.InfoOnly {
 			sName := uniqueName(n.Name)
 			proxyLines = append(proxyLines, sName+" = ss, "+infoNodeServer+", 1, encrypt-method="+infoNodeMethod+", password="+infoNodePassword)
@@ -52,7 +58,9 @@ func renderSurge(nodes []Node) string {
 		if line, ok := fn(sanitizeNodeForSurge(n)); ok && line != "" {
 			line = strings.NewReplacer("\r", "", "\n", "").Replace(line)
 			sName := uniqueName(n.Name)
-			proxyLines = append(proxyLines, sName+" = "+line)
+			fullLine := sName + " = " + line
+			proxyLines = append(proxyLines, fullLine)
+			links[i] = fullLine
 			realNames = append(realNames, sName)
 			allNames = append(allNames, sName)
 		}
@@ -79,7 +87,7 @@ func renderSurge(nodes []Node) string {
 	} else {
 		b.WriteString("Proxy = select, DIRECT\n")
 	}
-	return b.String()
+	return b.String(), links
 }
 
 // sanitizeSurgeName 移除 Surge 节点名中会破坏语法的逗号、等号、换行以及前导 INI 注释/节头符号。

@@ -299,6 +299,8 @@ func (s *Server) queryAccessStats(ctx context.Context, userID, nodeID, fromTs, t
 				}
 				if errors.Is(err, hub.ErrNodeOffline) {
 					res.failMsg = "offline"
+				} else if isClientCanceled(ctx, err) {
+					res.failMsg = "canceled"
 				} else {
 					s.log.Warn("access-stats rpc failed", "node_id", node.ID, "user_id", userID, "err", err)
 					res.failMsg = err.Error()

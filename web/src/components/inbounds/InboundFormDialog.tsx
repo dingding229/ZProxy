@@ -29,7 +29,7 @@ import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SwitchRow } from './SwitchRow'
 import { InboundSocksAccountsSection } from './InboundSocksAccountsSection'
-import { PortCheckStatusHint, useLivePortCheck } from './useLivePortCheck'
+import { PortCheckMessage, PortCheckStatusHint, useLivePortCheck } from './useLivePortCheck'
 import { PROTOCOL_ADAPTERS } from './protocol'
 import { TRANSPORT_ADAPTERS } from './transport'
 import { applyProtocolSwitchValues } from './inboundDefaults'
@@ -418,13 +418,13 @@ export function InboundFormDialog({
           )}
 
           <div className="flex flex-col gap-1.5">
-            <Label>所属节点</Label>
+            <Label>所属服务器</Label>
             <Select
               value={String(nodeId)}
               onChange={(v) => form.setValue('nodeId', Number(v), { shouldDirty: true })}
               disabled={isEdit}
               options={nodes.map((n) => ({ value: String(n.id), label: n.name }))}
-              placeholder="选择节点"
+              placeholder="选择服务器"
               className="w-full"
             />
             {errors.nodeId?.message && <p className="text-[12px] text-destructive">{errors.nodeId.message}</p>}
@@ -443,65 +443,87 @@ export function InboundFormDialog({
               <p className="text-[12px] text-destructive">{errors.name.message}</p>
             ) : (
               <span className="text-[11px] text-muted-foreground">
-                留空自动生成（含国旗、节点名与协议）
+                留空自动生成（含国旗、服务器名与协议）
               </span>
             )}
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <Label>协议</Label>
-            <Select
-              value={protocol}
-              onChange={(v) => handleProtocolChange(v as ProtocolId)}
-              options={PROTOCOL_LIST.map((p) => ({
-                value: p.id,
-                label: p.label,
-                dot: p.color,
-              }))}
-              className="w-full"
-            />
-            {errors.protocol?.message && (
-              <p className="text-[12px] text-destructive">{errors.protocol.message}</p>
-            )}
-          </div>
-
-          {layers.showTransportSelector && (
-            <div className="flex flex-col gap-1.5">
-              <Label>传输层</Label>
+          <div
+            className={
+              layers.showTransportSelector && layers.showSecuritySelector
+                ? 'grid grid-cols-1 gap-3.5 sm:col-span-2 sm:grid-cols-3'
+                : 'contents'
+            }
+          >
+            <div
+              className={
+                !layers.showTransportSelector && !layers.showSecuritySelector && !usesPortRange
+                  ? 'flex flex-col gap-1.5 sm:col-span-2'
+                  : 'flex flex-col gap-1.5'
+              }
+            >
+              <Label className="flex min-h-5 items-center">协议</Label>
               <Select
-                value={layers.transport}
-                onChange={(v) => handleTransportChange(v as TransportId)}
-                options={layers.transports.map((tid) => {
-                  const meta = TRANSPORTS[tid]
-                  return {
-                    value: tid,
-                    label: meta?.label ?? tid.toUpperCase(),
-                    disabled: !meta?.available,
-                    badge: meta?.available ? undefined : '即将支持',
-                  }
-                })}
-                className="w-full"
-              />
-            </div>
-          )}
-
-          {layers.showSecuritySelector && (
-            <div className="flex flex-col gap-1.5">
-              <Label>安全层</Label>
-              <Select
-                value={layers.security}
-                onChange={(v) => handleSecurityChange(v as SecurityId)}
-                options={layers.securities.map((sid) => ({
-                  value: sid,
-                  label: SECURITY_LABELS[sid] ?? sid,
+                value={protocol}
+                onChange={(v) => handleProtocolChange(v as ProtocolId)}
+                options={PROTOCOL_LIST.map((p) => ({
+                  value: p.id,
+                  label: p.label,
+                  dot: p.color,
                 }))}
                 className="w-full"
               />
+              {errors.protocol?.message && (
+                <p className="text-[12px] text-destructive">{errors.protocol.message}</p>
+              )}
             </div>
-          )}
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-listen">监听地址</Label>
+            {layers.showTransportSelector && (
+              <div className="flex flex-col gap-1.5">
+                <Label className="flex min-h-5 items-center">传输层</Label>
+                <Select
+                  value={layers.transport}
+                  onChange={(v) => handleTransportChange(v as TransportId)}
+                  options={layers.transports.map((tid) => {
+                    const meta = TRANSPORTS[tid]
+                    return {
+                      value: tid,
+                      label: meta?.label ?? tid.toUpperCase(),
+                      disabled: !meta?.available,
+                      badge: meta?.available ? undefined : '即将支持',
+                    }
+                  })}
+                  className="w-full"
+                />
+              </div>
+            )}
+
+            {layers.showSecuritySelector && (
+              <div className="flex flex-col gap-1.5">
+                <Label className="flex min-h-5 items-center">安全层</Label>
+                <Select
+                  value={layers.security}
+                  onChange={(v) => handleSecurityChange(v as SecurityId)}
+                  options={layers.securities.map((sid) => ({
+                    value: sid,
+                    label: SECURITY_LABELS[sid] ?? sid,
+                  }))}
+                  className="w-full"
+                />
+              </div>
+            )}
+          </div>
+
+          <div
+            className={
+              usesPortRange && (layers.showTransportSelector || layers.showSecuritySelector)
+                ? 'flex flex-col gap-1.5 sm:col-span-2'
+                : 'flex flex-col gap-1.5'
+            }
+          >
+            <Label htmlFor="ib-listen" className="flex min-h-5 items-center">
+              监听地址
+            </Label>
             <Input
               id="ib-listen"
               className="tabular-mono"
@@ -514,7 +536,7 @@ export function InboundFormDialog({
 
           {!usesPortRange && (
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex min-h-5 items-center justify-between gap-2">
                 <Label htmlFor="ib-port">端口</Label>
                 <PortCheckStatusHint state={portCheck} />
               </div>
@@ -534,7 +556,7 @@ export function InboundFormDialog({
                   variant="outline"
                   size="sm"
                   disabled={randomPortBusy || !nodeId || nodeId <= 0}
-                  title={!nodeId || nodeId <= 0 ? '请先选择所属节点' : '随机生成可用端口'}
+                  title={!nodeId || nodeId <= 0 ? '请先选择所属服务器' : '随机生成可用端口'}
                   aria-label="随机生成可用端口"
                   onClick={() => void handleRandomSinglePort()}
                 >
@@ -545,9 +567,9 @@ export function InboundFormDialog({
               {errors.port?.message ? (
                 <p className="text-[12px] text-destructive">{errors.port.message}</p>
               ) : (
-                <span className="text-[12px] text-muted-foreground">
+                <PortCheckMessage state={portCheck}>
                   {isEdit ? '修改端口后客户端需要更新订阅' : '范围 1–65535'}
-                </span>
+                </PortCheckMessage>
               )}
             </div>
           )}
@@ -574,6 +596,7 @@ export function InboundFormDialog({
           {usesPortRange && portCheck.status !== 'idle' && (
             <div className="sm:col-span-2 -mt-2">
               <PortCheckStatusHint state={portCheck} />
+              <PortCheckMessage state={portCheck} />
             </div>
           )}
 
@@ -625,7 +648,7 @@ export function InboundFormDialog({
                   <p className="text-[12px] text-destructive">{errors.publicPort.message}</p>
                 ) : (
                   <span className="text-[11px] text-muted-foreground">
-                    用于 IPLC / NAT 端口映射：订阅和未配置中转地址的上游节点连此端口，Agent 仍监听上面的真实端口。
+                    用于 IPLC / NAT 端口映射：订阅和未配置中转地址的上游服务器连此端口，Agent 仍监听上面的真实端口。
                   </span>
                 )}
               </div>
@@ -647,7 +670,7 @@ export function InboundFormDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    title="按当前节点、协议与端口重新生成标识"
+                    title="按当前服务器、协议与端口重新生成标识"
                     onClick={() => {
                       tagTouchedRef.current = false
                       const autoTag = generateInboundTag(
@@ -679,14 +702,14 @@ export function InboundFormDialog({
           <div className="flex flex-col gap-2.5 sm:col-span-2">
             <SwitchRow
               title="开启访问日志"
-              description="默认开启；在节点本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
+              description="默认开启；在服务器本地记录连接目标域名与 IP（含 Snell 入站），可在用户详情「访问记录」中按域名查询与导出"
               checked={accessLog}
               onChange={(v) => form.setValue('accessLog', v, { shouldDirty: true })}
             />
             {isEdit && (
               <SwitchRow
                 title="启用该入站"
-                description="关闭后将从节点配置中停用该入站监听"
+                description="关闭后将从服务器配置中停用该入站监听"
                 checked={enabled}
                 onChange={(v) => form.setValue('enabled', v, { shouldDirty: true })}
               />

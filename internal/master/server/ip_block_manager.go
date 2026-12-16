@@ -558,7 +558,8 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 	rev := m.nextRevision(ctx)
 
 	settings := m.store.LoadIPBlockSettings(ctx)
-	allow := buildAllowList(settings, allNodes)
+	extEntries, _ := m.store.ListEnabledExtEntrySourceIPs(ctx)
+	allow := buildAllowList(settings, allNodes, extEntries...)
 	now := m.now().Unix()
 
 	active, err := m.store.ListActiveIPBlocksForNode(ctx, nid, now)
@@ -587,9 +588,9 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 	}
 }
 
-func buildAllowList(settings store.IPBlockSettings, nodes []store.Node) []string {
-	seen := make(map[string]struct{}, len(settings.Whitelist)+len(nodes)*2)
-	out := make([]string, 0, len(settings.Whitelist)+len(nodes)*2)
+func buildAllowList(settings store.IPBlockSettings, nodes []store.Node, extEntries ...store.ExtEntrySourceIPs) []string {
+	seen := make(map[string]struct{}, len(settings.Whitelist)+len(nodes)*2+len(extEntries)*2)
+	out := make([]string, 0, len(settings.Whitelist)+len(nodes)*2+len(extEntries)*2)
 	add := func(raw string) {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -621,6 +622,14 @@ func buildAllowList(settings store.IPBlockSettings, nodes []store.Node) []string
 			add(ip)
 		}
 	}
+	for _, ee := range extEntries {
+		if a, err := netip.ParseAddr(strings.TrimSpace(ee.Host)); err == nil && a.Zone() == "" {
+			add(a.Unmap().String())
+		}
+		for _, ip := range ee.SourceIPs {
+			add(ip)
+		}
+	}
 	sort.Strings(out)
 	return out
 }
@@ -632,22 +641,37 @@ func (m *ipBlockManager) buildProtectedPrefixes(ctx context.Context, settings st
 	}
 	for _, n := range nodes {
 		if pfx, _, err := store.NormalizeIPBlockPrefix(n.ReportedIPv4); err == nil {
-			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv4)})
+			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("服务器 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv4)})
 		}
 		if pfx, _, err := store.NormalizeIPBlockPrefix(n.ReportedIPv6); err == nil {
-			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv6)})
+			list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("服务器 %s 上报公网 IP (%s)", n.Name, n.ReportedIPv6)})
 		}
 		if a, err := netip.ParseAddr(strings.TrimSpace(n.Address)); err == nil && a.Zone() == "" {
 			u := a.Unmap()
-			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("节点 %s 地址 (%s)", n.Name, u.String())})
+			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("服务器 %s 地址 (%s)", n.Name, u.String())})
 		}
 		if a, err := netip.ParseAddr(strings.TrimSpace(n.RelayAddress)); err == nil && a.Zone() == "" {
 			u := a.Unmap()
-			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("节点 %s 中转地址 (%s)", n.Name, u.String())})
+			list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("服务器 %s 中转地址 (%s)", n.Name, u.String())})
 		}
 		for _, ip := range store.ParseEgressIPs(n.EgressIPs) {
 			if pfx, _, err := store.NormalizeIPBlockPrefix(ip); err == nil {
-				list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("节点 %s 出口 IP (%s)", n.Name, ip)})
+				list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("服务器 %s 出口 IP (%s)", n.Name, ip)})
+			}
+		}
+	}
+	if m.store != nil {
+		if extEntries, err := m.store.ListEnabledExtEntrySourceIPs(ctx); err == nil {
+			for _, ee := range extEntries {
+				if a, err := netip.ParseAddr(strings.TrimSpace(ee.Host)); err == nil && a.Zone() == "" {
+					u := a.Unmap()
+					list = append(list, protectedPrefix{prefix: netip.PrefixFrom(u, u.BitLen()), label: fmt.Sprintf("外部入口 %s 地址 (%s)", ee.EntryName, u.String())})
+				}
+				for _, ip := range ee.SourceIPs {
+					if pfx, _, err := store.NormalizeIPBlockPrefix(ip); err == nil {
+						list = append(list, protectedPrefix{prefix: pfx, label: fmt.Sprintf("外部入口 %s 转发源 IP (%s)", ee.EntryName, ip)})
+					}
+				}
 			}
 		}
 	}
@@ -913,7 +937,7 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 	var pushNode bool
 
 	for _, c := range candidates {
-		reason := fmt.Sprintf("节点 %s：%d 分钟内累计认证失败 %d 次，涉及 %d 个端口",
+		reason := fmt.Sprintf("服务器 %s：%d 分钟内累计认证失败 %d 次，涉及 %d 个端口",
 			nodeName, settings.WindowMin, c.failCount, c.portCount)
 
 		// 1. 已知用户 IP 保护检查（针对整个前缀，含 IPv6 /64；observe 与 enforce 均不自动封，记为 known_user 候选）
@@ -1018,7 +1042,7 @@ func (m *ipBlockManager) HandleReport(ctx context.Context, nodeID int64, nodeNam
 			Message: reason,
 			Fields: map[string]string{
 				"来源 IP": saved.Prefix,
-				"节点":    nodeName,
+				"服务器":   nodeName,
 				"失败次数":  strconv.Itoa(c.failCount),
 				"端口数":   strconv.Itoa(c.portCount),
 				"封禁时长":  fmt.Sprintf("%d 分钟", settings.BanMin),

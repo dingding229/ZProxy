@@ -70,6 +70,9 @@ const ConnectionsPage = lazy(() =>
 const ProbeMatrixPage = lazy(() =>
   import('@/pages/ProbeMatrixPage').then((m) => ({ default: m.ProbeMatrixPage })),
 )
+const TopologyPage = lazy(() =>
+  import('@/pages/TopologyPage').then((m) => ({ default: m.TopologyPage })),
+)
 const CertificatesPage = lazy(() =>
   import('@/pages/CertificatesPage').then((m) => ({ default: m.CertificatesPage })),
 )
@@ -366,7 +369,7 @@ const nodeDetailRoute = createRoute({
     const { probe_target } = nodeDetailRoute.useSearch()
     const id = Number(nodeId)
     if (!Number.isInteger(id) || id <= 0) {
-      return <div className="py-12 text-center text-[13px] text-destructive">无效的节点 ID</div>
+      return <div className="py-12 text-center text-[13px] text-destructive">无效的服务器 ID</div>
     }
     return <NodeDetailPage key={id} nodeId={id} initialProbeTargetId={probe_target} />
   },
@@ -470,6 +473,12 @@ const probesRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/probes',
   component: ProbeMatrixPage,
+})
+
+const topologyRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/topology',
+  component: TopologyPage,
 })
 
 const certificatesRoute = createRoute({
@@ -647,6 +656,7 @@ const routeTree = rootRoute.addChildren([
     trafficRoute,
     connectionsRoute,
     probesRoute,
+    topologyRoute,
     certificatesRoute,
     certificateDetailRoute,
     routingRoute,

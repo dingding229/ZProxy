@@ -404,22 +404,33 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 		return &ForwardInUseError{ForwardID: id, Downstreams: refs}
 	}
 
-	// 记录被删除转发的订阅节点是否被套餐引用，删除后需同步落地入站的 user_ports 并递增落地节点 revision。
-	var landingInbID int64
-	var hasPlanRef bool
-	if oldFwd.RelayInboundID != nil && *oldFwd.RelayInboundID > 0 {
-		landingInbID = *oldFwd.RelayInboundID
-		var refCnt int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*)
-			   FROM plan_sub_nodes psn
-			   JOIN sub_nodes sn ON sn.id = psn.sub_node_id
-			  WHERE sn.forward_id = ?`,
-			id,
-		).Scan(&refCnt); err != nil {
-			return fmt.Errorf("store: check plan_sub_nodes ref before delete forward %d: %w", id, err)
+	// 记录被删除转发（含指向该转发的外部入口）的订阅节点是否被套餐引用，
+	// 删除后需同步套餐入站历史、落地入站的 user_ports 并递增落地服务器 revision。
+	landingInbID, _ := resolveForwardLandingInboundTx(ctx, tx, oldFwd.RelayInboundID, oldFwd.RelayForwardID)
+	var affectedPlanIDs []int64
+	planRows, err := tx.QueryContext(ctx,
+		`SELECT DISTINCT psn.plan_id
+		   FROM plan_sub_nodes psn
+		   JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		  WHERE sn.forward_id = ?
+		     OR sn.ext_entry_id IN (SELECT id FROM ext_entries WHERE forward_id = ?)
+		  ORDER BY psn.plan_id ASC`,
+		id, id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: check plan_sub_nodes ref before delete forward %d: %w", id, err)
+	}
+	for planRows.Next() {
+		var pid int64
+		if err := planRows.Scan(&pid); err != nil {
+			planRows.Close()
+			return fmt.Errorf("store: scan affected plan id before delete forward %d: %w", id, err)
 		}
-		hasPlanRef = refCnt > 0
+		affectedPlanIDs = append(affectedPlanIDs, pid)
+	}
+	planRows.Close()
+	if err := planRows.Err(); err != nil {
+		return fmt.Errorf("store: iterate affected plan ids before delete forward %d: %w", id, err)
 	}
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM forwards WHERE id = ?`, id)
@@ -433,13 +444,31 @@ func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if hasPlanRef && landingInbID > 0 {
-		if err := syncInboundUserPortsTx(ctx, tx, landingInbID); err != nil {
-			return err
+	if len(affectedPlanIDs) > 0 {
+		now := Now()
+		for _, pid := range affectedPlanIDs {
+			inbIDs, err := s.derivePlanInboundIDsTx(ctx, tx, pid)
+			if err != nil {
+				return err
+			}
+			if err := recordPlanInboundsHistoryTx(ctx, tx, pid, inbIDs, now); err != nil {
+				return err
+			}
 		}
-		if inb, err := getInboundTx(ctx, tx, landingInbID); err == nil {
-			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, Now(), inb.NodeID); err != nil {
-				return fmt.Errorf("store: bump landing node %d revision after delete forward: %w", inb.NodeID, err)
+		if landingInbID > 0 {
+			changed, err := syncInboundUserPortsWithDiffTx(ctx, tx, landingInbID)
+			if err != nil {
+				return err
+			}
+			if inb, err := getInboundTx(ctx, tx, landingInbID); err == nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`, now, inb.NodeID); err != nil {
+					return fmt.Errorf("store: bump landing node %d revision after delete forward: %w", inb.NodeID, err)
+				}
+			}
+			if changed {
+				if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, []int64{landingInbID}, now); err != nil {
+					return err
+				}
 			}
 		}
 	}

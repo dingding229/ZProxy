@@ -27,7 +27,7 @@ import { NodeEgressIPPicker } from './nodes/NodeEgressIPPicker'
 import { RelayAddressDetect } from './nodes/RelayAddressDetect'
 
 const schema = z.object({
-  name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
+  name: z.string().trim().min(1, '请输入服务器名称').max(64, '名称过长'),
   address: z
     .string()
     .trim()
@@ -106,10 +106,10 @@ export function EditNodeDialog({
         country_code: countryCode,
         ...quotaFormToPatch(quotaForm),
       })
-      toast.success(`节点「${values.name}」已更新`)
+      toast.success(`服务器「${values.name}」已更新`)
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新节点失败')
+      toast.error(err instanceof ApiError ? err.message : '更新服务器失败')
     }
   }
 
@@ -124,7 +124,7 @@ export function EditNodeDialog({
       dirty={isDirty || extraDirty}
       closeable={!updateNode.isPending}
       className="sm:max-w-[640px]"
-      title={`编辑节点 · ${node.name}`}
+      title={`编辑服务器 · ${node.name}`}
       footer={({ requestClose }) => (
         <>
           <Button
@@ -151,7 +151,7 @@ export function EditNodeDialog({
         <section className="flex flex-col gap-3">
           <h4 className="m-0 text-[13px] font-semibold text-foreground">基本信息</h4>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="edit-node-name">节点名称</Label>
+            <Label htmlFor="edit-node-name">服务器名称</Label>
             <Input id="edit-node-name" placeholder="例如：东京-1" {...register('name')} />
             {errors.name ? (
               <p className="m-0 text-[11.5px] text-destructive">{errors.name.message}</p>
@@ -171,7 +171,7 @@ export function EditNodeDialog({
               effectiveCountryCode={!node.country_code ? node.effective_country_code : undefined}
             />
             <p className="m-0 text-[11.5px] text-muted-foreground">
-              修改所在地区或节点名后，该节点下仍为自动格式的入站名称将自动跟随更新，自定义名称保持不变。
+              修改所在地区或服务器名后，该服务器下仍为自动格式的入站名称将自动跟随更新，自定义名称保持不变。
             </p>
           </div>
         </section>
@@ -248,7 +248,7 @@ export function EditNodeDialog({
               <p className="m-0 text-[11.5px] text-destructive">{errors.relay_address.message}</p>
             ) : (
               <p className="m-0 text-[11.5px] text-muted-foreground">
-                留空时中转入口自动使用公网地址；变更后指向本节点的中转入口目标会自动同步。
+                留空时中转入口自动使用公网地址；变更后指向本服务器的中转入口目标会自动同步。
               </p>
             )}
           </div>
@@ -335,7 +335,7 @@ export function EditNodeDialog({
                 onChange={(v) => setQuotaForm({ ...quotaForm, action: v as NodeQuotaAction })}
                 options={[
                   { value: 'none', label: '仅记录告警事件' },
-                  { value: 'disable_inbounds', label: '暂停该节点全部入站' },
+                  { value: 'disable_inbounds', label: '暂停该服务器全部入站' },
                 ]}
               />
               <p className="m-0 text-[11.5px] text-muted-foreground">
@@ -369,7 +369,7 @@ export function EditNodeDialog({
                 onChange={(e) => setQuotaForm({ ...quotaForm, renewPrice: e.target.value })}
               />
               <p className="m-0 text-[11.5px] text-muted-foreground">
-                仅用于节点卡片备注展示。
+                仅用于服务器卡片备注展示。
               </p>
             </div>
 
@@ -383,7 +383,7 @@ export function EditNodeDialog({
                 onChange={(e) => setQuotaForm({ ...quotaForm, renewDate: e.target.value })}
               />
               <p className="m-0 text-[11.5px] text-muted-foreground">
-                到期前将在节点详情页高亮提醒。
+                到期前将在服务器详情页高亮提醒。
               </p>
             </div>
           </div>

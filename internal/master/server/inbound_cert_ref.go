@@ -120,7 +120,7 @@ func stripTLSServerName(protocol string, raw json.RawMessage) (stripped json.Raw
 		}
 		s, ok := v.(string)
 		if !ok {
-			return "", true, errors.New("节点域名必须为字符串")
+			return "", true, errors.New("服务器域名必须为字符串")
 		}
 		delete(m, "server_name")
 		norm, verr := store.NormalizeAndValidateTLSDomain(s)
@@ -251,7 +251,7 @@ func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settin
 		// TLS 节点域名校验：必须被所选证书覆盖（按 RFC 6125 通配符规则）。
 		if tlsServerName != "" {
 			if !store.CertCoversDomain(c.Domains, tlsServerName) {
-				return "bad_request", fmt.Sprintf("节点域名 %q 未被所选证书「%s」覆盖（证书域名：%s）", tlsServerName, c.Name, strings.Join(c.Domains, ", "))
+				return "bad_request", fmt.Sprintf("服务器域名 %q 未被所选证书「%s」覆盖（证书域名：%s）", tlsServerName, c.Name, strings.Join(c.Domains, ", "))
 			}
 		}
 		return "", ""
@@ -263,9 +263,9 @@ func (s *Server) validateCertRefForInbound(ctx context.Context, protocol, settin
 			domains := store.ExtractCertDomainsFromPEM(certPEM)
 			if !store.CertCoversDomain(domains, tlsServerName) {
 				if len(domains) == 0 {
-					return "bad_request", fmt.Sprintf("节点域名 %q 未被当前证书覆盖（证书未包含有效域名）", tlsServerName)
+					return "bad_request", fmt.Sprintf("服务器域名 %q 未被当前证书覆盖（证书未包含有效域名）", tlsServerName)
 				}
-				return "bad_request", fmt.Sprintf("节点域名 %q 未被当前证书覆盖（证书域名：%s）", tlsServerName, strings.Join(domains, ", "))
+				return "bad_request", fmt.Sprintf("服务器域名 %q 未被当前证书覆盖（证书域名：%s）", tlsServerName, strings.Join(domains, ", "))
 			}
 		}
 	}

@@ -1,0 +1,2932 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>网络拓扑 · ZProxy</title>
+<style>
+  /* Exact tokens from web/src/index.css (light default, dark via .dark) */
+  :root {
+    color-scheme: light;
+    --background: #f6f8fa;
+    --foreground: #101828;
+    --foreground-secondary: #344054;
+    --card: #ffffff;
+    --card-foreground: #101828;
+    --popover: #ffffff;
+
+    --primary: #0d7a6e;
+    --primary-hover: #0a6258;
+    --primary-soft: #ecfdf9;
+    --primary-border: #99e6d8;
+    --primary-ink: #085c53;
+    --primary-foreground: #ffffff;
+
+    --secondary: #f9fafb;
+    --muted: #f9fafb;
+    --muted-foreground: #475467;
+    --muted-subtle: #5a6577;
+    --accent: #f2f4f7;
+
+    --destructive: #c42727;
+    --destructive-soft: #fef2f2;
+    --destructive-border: #fecaca;
+
+    --border: #e4e7ec;
+    --border-strong: #d0d5dd;
+    --ring: #0d7a6e;
+
+    --success: #0f7653;
+    --success-soft: #ecfdf5;
+    --success-border: #a7f3d0;
+
+    --warning: #a34107;
+    --warning-soft: #fffaeb;
+    --warning-border: #fedf89;
+
+    --info: #1d4ed8;
+    --info-soft: #eff6ff;
+    --info-border: #bfdbfe;
+
+    --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+    --shadow-popover: 0 16px 40px -8px rgba(16, 24, 40, 0.14), 0 4px 12px -2px rgba(16, 24, 40, 0.06);
+
+    --font-sans: 'DM Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+    --graph-bg: #f8fafc;
+    --line-ok: #0f7653;
+    --line-warn: #d97706;
+    --line-err: #c42727;
+    --line-unknown: #667085;
+    --line-disabled: #cbd5e1;
+    --pill-err-bg: #fef2f2;
+    --pill-warn-bg: #fffaeb;
+    --ext-card-bg: #f8fafc;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --background: #0b1014;
+    --foreground: #eef2f6;
+    --foreground-secondary: #cbd5e1;
+    --card: #11181f;
+    --card-foreground: #eef2f6;
+    --popover: #11181f;
+
+    --primary: #2dd4bf;
+    --primary-hover: #5eead4;
+    --primary-soft: rgba(45, 212, 191, 0.12);
+    --primary-border: rgba(45, 212, 191, 0.35);
+    --primary-ink: #5eead4;
+    --primary-foreground: #052e2b;
+
+    --secondary: #151e26;
+    --muted: #151e26;
+    --muted-foreground: #98a8bc;
+    --muted-subtle: #8a9bb0;
+    --accent: #1b2630;
+
+    --destructive: #f87171;
+    --destructive-soft: rgba(248, 113, 113, 0.13);
+    --destructive-border: rgba(248, 113, 113, 0.32);
+
+    --border: #202c37;
+    --border-strong: #2e3d4c;
+    --ring: #2dd4bf;
+
+    --success: #34d399;
+    --success-soft: rgba(52, 211, 153, 0.13);
+    --success-border: rgba(52, 211, 153, 0.32);
+
+    --warning: #fbbf24;
+    --warning-soft: rgba(251, 191, 36, 0.13);
+    --warning-border: rgba(251, 191, 36, 0.32);
+
+    --info: #60a5fa;
+    --info-soft: rgba(96, 165, 250, 0.13);
+    --info-border: rgba(96, 165, 250, 0.32);
+
+    --shadow-card: none;
+    --shadow-popover: 0 20px 50px rgba(0, 0, 0, 0.55);
+
+    --graph-bg: #0e141a;
+    --line-ok: #34d399;
+    --line-warn: #fbbf24;
+    --line-err: #f87171;
+    --line-unknown: #7c8ea3;
+    --line-disabled: #334155;
+    --pill-err-bg: #2a1519;
+    --pill-warn-bg: #292011;
+    --ext-card-bg: #131b23;
+  }
+
+  * { box-sizing: border-box; border-color: var(--border); }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  button, input, select { font-family: inherit; color: inherit; }
+  button:focus-visible, input:focus-visible, select:focus-visible, [tabindex="0"]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* ===== AppLayout Shell ===== */
+  .app-shell { display: flex; min-height: 100vh; width: 100%; }
+
+  .sidebar {
+    position: sticky; top: 0; z-index: 40;
+    width: 232px; height: 100vh; flex-shrink: 0;
+    display: flex; flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--card);
+  }
+  .sb-top { padding: 12px 12px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .sb-brand-row { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+  .sb-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.02em; color: var(--foreground); text-decoration: none; }
+  .sb-logo { width: 28px; height: 28px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
+  .sb-online-pill { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--muted); font-size: 12px; color: var(--foreground-secondary); text-decoration: none; }
+  .sb-nav { flex: 1; overflow-y: auto; padding: 12px 8px; display: flex; flex-direction: column; gap: 16px; }
+  .sb-group-title { padding: 0 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted-subtle); }
+  .sb-item { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 10px; border-radius: 6px; font-size: 13px; color: var(--foreground-secondary); text-decoration: none; cursor: pointer; transition: background 0.12s, color 0.12s; }
+  .sb-item:hover { background: var(--accent); color: var(--foreground); }
+  .sb-item.active { background: var(--primary-soft); color: var(--primary-ink); font-weight: 600; }
+  .sb-item.active::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 0 2px 2px 0; background: var(--primary); }
+  .sb-item-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+  .sb-item-badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--muted); border: 1px solid var(--border); color: var(--muted-foreground); }
+  .sb-item-badge.danger { background: var(--destructive-soft); border-color: var(--destructive-border); color: var(--destructive); }
+  .sb-foot { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--foreground-secondary); }
+  .sb-avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--primary-soft); color: var(--primary-ink); border: 1px solid var(--primary-border); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: 12px; }
+
+  /* Main Column */
+  .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    height: 48px; padding: 0 24px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .breadcrumb { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
+  .breadcrumb strong { color: var(--foreground); font-weight: 600; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+
+  .main-content { flex: 1; padding: 18px 24px 36px; display: flex; flex-direction: column; gap: 14px; max-width: 100%; }
+
+  /* ===== Standard ZProxy UI Primitives ===== */
+  .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+  .page-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; }
+  .page-desc { margin: 3px 0 0; font-size: 13px; color: var(--muted-foreground); }
+  .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+  .card { min-width: 0; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--card-foreground); box-shadow: var(--shadow-card); }
+  .card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border); padding: 10px 16px; }
+  .card-title { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .card-body { padding: 14px 16px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 34px; padding: 0 14px; border-radius: 6px;
+    font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer;
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--foreground);
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+  .btn:hover:not(:disabled) { background: var(--accent); border-color: var(--muted-subtle); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn-ghost { background: transparent; border-color: transparent; color: var(--muted-foreground); }
+  .btn-ghost:hover:not(:disabled) { background: var(--accent); color: var(--foreground); border-color: transparent; }
+  .btn-sm { height: 30px; padding: 0 10px; font-size: 12px; }
+  .btn-xs { height: 26px; padding: 0 8px; font-size: 12px; }
+  .btn-icon { width: 30px; height: 30px; padding: 0; }
+  .btn-active { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-ink); }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--muted); padding: 2px 8px;
+    font-size: 12px; font-weight: 500; line-height: 1.25; color: var(--foreground-secondary);
+  }
+  .badge-success { background: var(--success-soft); border-color: var(--success-border); color: var(--success); }
+  .badge-warning { background: var(--warning-soft); border-color: var(--warning-border); color: var(--warning); }
+  .badge-destructive { background: var(--destructive-soft); border-color: var(--destructive-border); color: var(--destructive); }
+  .badge-teal { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-ink); }
+  .badge-xs { padding: 1px 6px; font-size: 11px; }
+
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot-ok { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+  .dot-warn { background: var(--warning); }
+  .dot-err { background: var(--destructive); }
+  .dot-muted { background: var(--muted-subtle); }
+
+  .input, .select { height: 32px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--card); color: var(--foreground); padding: 0 10px; font-size: 13px; }
+  .select { padding-right: 26px; cursor: pointer; }
+  .input::placeholder { color: var(--muted-subtle); }
+
+  .seg { display: inline-flex; align-items: center; gap: 2px; border-radius: 6px; border: 1px solid var(--border); background: var(--muted); padding: 2px; }
+  .seg button { height: 26px; padding: 0 10px; border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--muted-foreground); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+  .seg button.active { background: var(--card); color: var(--primary-ink); font-weight: 600; border-color: var(--primary-border); box-shadow: var(--shadow-card); }
+
+  .switch-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted-foreground); cursor: pointer; user-select: none; }
+  .switch-track { width: 30px; height: 17px; border-radius: 99px; background: var(--border-strong); position: relative; transition: background 0.15s; }
+  .switch-track.on { background: var(--primary); }
+  .switch-thumb { width: 13px; height: 13px; border-radius: 50%; background: #fff; position: absolute; top: 2px; left: 2px; transition: transform 0.15s; }
+  .switch-track.on .switch-thumb { transform: translateX(13px); }
+
+  /* ===== B. Compact Summary Bar ===== */
+  .summary-card { padding: 8px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .sum-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px;
+    border: 1px solid transparent; background: transparent; font-size: 12.5px; color: var(--muted-foreground);
+    cursor: pointer; white-space: nowrap; transition: background 0.12s, border-color 0.12s;
+  }
+  .sum-chip:hover { background: var(--accent); color: var(--foreground); }
+  .sum-chip.active { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary-ink); }
+  .sum-chip strong { color: var(--foreground); font-weight: 600; }
+  .sum-chip.err strong { color: var(--destructive); }
+  .sum-chip.warn strong { color: var(--warning); }
+  .sum-chip.ok strong { color: var(--success); }
+  .sum-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
+
+  .partial-alert { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--warning-border); background: var(--warning-soft); font-size: 12.5px; color: var(--warning); }
+  .partial-alert-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .partial-list { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; border-top: 1px solid var(--warning-border); font-size: 12px; color: var(--foreground-secondary); }
+
+  /* ===== C. Toolbar Row ===== */
+  .toolbar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .toolbar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .search-wrap { position: relative; width: 240px; max-width: 100%; }
+  .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-subtle); pointer-events: none; }
+  .search-wrap .input { width: 100%; padding-left: 30px; }
+
+  /* ===== G. Path Trace Horizontal Bar ===== */
+  .trace-bar { padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--muted); display: flex; flex-direction: column; gap: 8px; }
+  .trace-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+  .trace-hops { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .trace-hop {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--card); font-size: 12px;
+  }
+  .trace-hop.ext { border-style: dashed; background: var(--ext-card-bg); }
+  .trace-hop.err { border-color: var(--destructive-border); background: var(--destructive-soft); color: var(--destructive); }
+  .trace-hop.unreached { opacity: 0.62; border-style: dashed; color: var(--muted-foreground); }
+  .trace-link-seg {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px;
+    padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--card);
+    color: var(--muted-foreground); white-space: nowrap;
+  }
+  .trace-link-seg.err { border-color: var(--destructive-border); background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }
+  .trace-link-seg.warn { border-color: var(--warning-border); background: var(--warning-soft); color: var(--warning); font-weight: 600; }
+  .trace-link-seg.ok { border-color: var(--success-border); background: var(--success-soft); color: var(--success); }
+
+  /* ===== D + F. Topology Workspace (Scrollable Readable Graph + 320px Docked Panel) ===== */
+  .topo-workspace { display: flex; align-items: stretch; min-width: 0; }
+  .graph-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .graph-stage {
+    position: relative;
+    background: var(--graph-bg);
+    overflow: auto;
+    cursor: grab;
+    user-select: none;
+  }
+  .graph-stage.panning { cursor: grabbing; }
+  .graph-canvas-sizer {
+    position: relative;
+    min-width: 100%;
+    min-height: 100%;
+  }
+  .graph-world {
+    position: absolute; left: 0; top: 0;
+    transform-origin: 0 0;
+  }
+  .graph-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .graph-svg .edge-hit { pointer-events: stroke; cursor: pointer; }
+  .graph-svg .edge-label-g { pointer-events: all; cursor: pointer; }
+
+  .col-label {
+    position: absolute; font-size: 12px; font-weight: 600; color: var(--muted-foreground);
+    white-space: nowrap; pointer-events: none; display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* Server & External Entry Cards (base body >= 11.5px, min scale 0.96 -> always >= 11px!) */
+  .g-card {
+    position: absolute;
+    background: var(--card);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    box-shadow: var(--shadow-card);
+    padding: 7px 10px;
+    display: flex; flex-direction: column; justify-content: center; gap: 3px;
+    cursor: pointer; overflow: hidden; user-select: text;
+    transition: border-color 0.14s, opacity 0.14s, box-shadow 0.14s;
+  }
+  .g-card:hover { border-color: var(--primary); }
+  .g-card.selected { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-border); }
+  /* Server border reflects ONLY server's own state (warn = own alert, offline = dashed grey) */
+  .g-card.srv-warn { border-color: var(--warning-border); box-shadow: inset 3px 0 0 var(--warning); }
+  .g-card.srv-offline { opacity: 0.68; border-style: dashed; box-shadow: inset 3px 0 0 var(--muted-subtle); }
+  .g-card.ext-card { background: var(--ext-card-bg); border-style: dashed; border-color: var(--border-strong); }
+  .g-card.dimmed { opacity: 0.24; }
+
+  .g-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; line-height: 1.3; }
+  .g-name-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+  .g-name { font-size: 12.5px; font-weight: 600; color: var(--foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .g-sub { font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .g-note-err { font-size: 11.5px; color: var(--destructive); font-weight: 500; white-space: nowrap; line-height: 1.3; }
+  .g-note-warn { font-size: 11.5px; color: var(--warning); font-weight: 500; white-space: nowrap; line-height: 1.3; }
+  .g-reasons { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; overflow: hidden; margin-top: 2px; min-height: 18px; }
+  .g-copy-btn { border: none; background: transparent; padding: 0 2px; cursor: pointer; color: var(--muted-subtle); display: inline-flex; align-items: center; }
+  .g-copy-btn:hover { color: var(--primary-ink); }
+  .flag-svg { width: 14px; height: 10px; border-radius: 2px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(128,128,128,0.25); }
+
+  .standalone-strip { border-top: 1px solid var(--border); background: var(--muted); padding: 7px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+  .standalone-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); font-size: 12px; cursor: pointer; }
+  .standalone-chip:hover { border-color: var(--primary-border); }
+  .standalone-chip.selected { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-ink); }
+
+  .fold-banner { border-top: 1px solid var(--border); background: var(--card); padding: 7px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
+
+  /* ===== F. Docked Right Detail Panel (320px narrow, occupies space) ===== */
+  .detail-panel {
+    width: 320px; flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    background: var(--card);
+    display: flex; flex-direction: column;
+    max-height: 640px;
+  }
+  .detail-panel.hidden { display: none; }
+  .dp-head { padding: 11px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .dp-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .dp-sub { font-size: 11.5px; color: var(--muted-foreground); margin-top: 2px; word-break: break-all; }
+  .dp-body { flex: 1; overflow-y: auto; padding: 11px 12px; display: flex; flex-direction: column; gap: 11px; font-size: 12.5px; }
+  .dp-foot { padding: 9px 12px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: var(--muted); }
+  .dp-kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .dp-kv { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--muted); min-width: 0; }
+  .dp-kv-k { font-size: 11px; color: var(--muted-foreground); }
+  .dp-kv-v { font-size: 12.5px; font-weight: 600; margin-top: 1px; word-break: break-word; }
+  .dp-sec-title { font-size: 12px; font-weight: 600; color: var(--foreground-secondary); margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between; }
+  .dp-box { padding: 8px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--muted); }
+  .dp-advice { padding: 8px 9px; border-radius: 6px; border: 1px solid var(--warning-border); background: var(--warning-soft); color: var(--foreground-secondary); font-size: 12px; line-height: 1.5; }
+  .dp-advice.err { border-color: var(--destructive-border); background: var(--destructive-soft); }
+  .dp-list { display: flex; flex-direction: column; gap: 5px; }
+  .dp-list-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); font-size: 12px; }
+
+  /* ===== E. Tables ===== */
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table.zp-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.zp-table thead tr { border-bottom: 1px solid var(--border); }
+  table.zp-table th { background: var(--muted); padding: 9px 11px; text-align: left; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--muted-foreground); cursor: pointer; user-select: none; }
+  table.zp-table th:first-child, table.zp-table td:first-child { padding-left: 16px; }
+  table.zp-table th:last-child, table.zp-table td:last-child { padding-right: 16px; }
+  table.zp-table th:hover { color: var(--foreground); }
+  table.zp-table tbody tr { border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.1s; }
+  table.zp-table tbody tr:last-child { border-bottom: 0; }
+  table.zp-table tbody tr:hover { background: var(--accent); }
+  table.zp-table tbody tr.row-selected { background: var(--primary-soft); }
+  table.zp-table td { padding: 9px 11px; vertical-align: middle; }
+  .cell-sub { font-size: 11.5px; color: var(--muted-foreground); margin-top: 2px; }
+  .cell-err { font-size: 11.5px; color: var(--destructive); margin-top: 2px; font-weight: 500; }
+
+  .all-ok-strip { padding: 11px 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--success); }
+  .state-center { padding: 48px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .state-center h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .state-center p { margin: 0; font-size: 13px; color: var(--muted-foreground); max-width: 420px; }
+  .skel { border-radius: 6px; background: var(--accent); height: 14px; animation: pulse-skel 1.4s ease-in-out infinite; }
+  @keyframes pulse-skel { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+
+  #tooltip { position: fixed; z-index: 60; pointer-events: none; display: none; background: var(--popover); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; box-shadow: var(--shadow-popover); font-size: 12px; max-width: 300px; }
+  #tooltip.visible { display: block; }
+  .tt-row { display: flex; justify-content: space-between; gap: 14px; color: var(--muted-foreground); }
+  .tt-row strong { color: var(--foreground); font-weight: 600; }
+
+  #toast { position: fixed; top: 58px; right: 20px; z-index: 70; background: var(--popover); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 14px; font-size: 13px; box-shadow: var(--shadow-popover); opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+  #toast.show { opacity: 1; }
+
+  /* ===== Left Visitor Source List Panel & Right Detail/Dest Panel ===== */
+  .source-list-panel {
+    width: 224px; flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: var(--card);
+    display: flex; flex-direction: column;
+    max-height: 580px;
+  }
+  .sl-head {
+    padding: 9px 10px; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+    background: var(--muted);
+  }
+  .sl-head-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .sl-totals { font-size: 11.5px; color: var(--muted-foreground); display: flex; align-items: center; justify-content: space-between; }
+  .sl-filter-tag {
+    padding: 5px 8px; border-radius: 6px; font-size: 11.5px;
+    background: var(--primary-soft); border: 1px solid var(--primary-border); color: var(--primary-ink);
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  }
+  .sl-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  .sl-row {
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 3px;
+    cursor: pointer; text-align: left; background: transparent; border-left: 0; border-right: 0; border-top: 0;
+    width: 100%; transition: background 0.1s;
+  }
+  .sl-row:last-child { border-bottom: 0; }
+  .sl-row:hover { background: var(--accent); }
+  .sl-row.active { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+  .sl-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; line-height: 1.35; }
+  .sl-row-sub { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--muted-foreground); line-height: 1.35; }
+  .sl-row-sub > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+  /* Attached external entry strip inside server card */
+  .ext-attach-list { display: flex; flex-direction: column; gap: 3px; margin-bottom: 3px; }
+  .ext-attach {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 2px 5px; border-radius: 5px;
+    border: 1px dashed var(--border-strong); background: var(--ext-card-bg);
+    font-size: 11px; letter-spacing: -0.025em; color: var(--foreground-secondary); cursor: pointer;
+    transition: border-color 0.12s, background 0.12s, opacity 0.14s;
+  }
+  .ext-attach:hover { border-color: var(--primary); background: var(--primary-soft); }
+  .ext-attach.selected { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-ink); font-weight: 600; }
+  .ext-attach.dimmed { opacity: 0.25; }
+  .ext-attach-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+  /* Right-edge scroll hint overlay when graph overflows horizontally */
+  .graph-stage-wrap { position: relative; min-width: 0; }
+  .scroll-right-hint {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 42px;
+    pointer-events: none; display: none; align-items: center; justify-content: flex-end; padding-right: 6px;
+    background: linear-gradient(to right, transparent, var(--graph-bg) 78%);
+  }
+  .scroll-right-hint.visible { display: flex; }
+  .scroll-right-btn {
+    pointer-events: auto; width: 24px; height: 24px; border-radius: 50%;
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--foreground);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    box-shadow: var(--shadow-card); font-size: 13px; line-height: 1;
+  }
+
+  /* Prototype switcher moved to topbar so it never covers bottom buttons */
+  .proto-fab {
+    height: 30px; padding: 0 10px; border-radius: 6px;
+    border: 1.5px dashed #7c3aed; background: #f5f3ff; color: #6d28d9;
+    font-size: 12px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .dark .proto-fab { background: #1e1330; color: #c4b5fd; border-color: #a78bfa; }
+  .proto-menu {
+    position: fixed; top: 52px; right: 24px; z-index: 65; width: 320px;
+    background: var(--popover); border: 1.5px dashed #7c3aed; border-radius: 10px;
+    box-shadow: var(--shadow-popover); padding: 12px; display: none; flex-direction: column; gap: 8px;
+  }
+  .proto-menu.open { display: flex; }
+  .proto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .proto-opt { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--muted); font-size: 12px; text-align: left; cursor: pointer; }
+  .proto-opt.active { border-color: #7c3aed; background: #f5f3ff; color: #6d28d9; font-weight: 600; }
+  .dark .proto-opt.active { background: #1e1330; color: #c4b5fd; border-color: #a78bfa; }
+
+  .mobile-only { display: none; }
+  @media (max-width: 767px) {
+    .sidebar { display: none; }
+    .topbar { padding: 0 12px; gap: 8px; }
+    #btn-cmdk { display: none; }
+    .main-content { padding: 14px 12px 64px; gap: 12px; }
+    .desktop-graph-card, .desktop-table-card, #seg-view { display: none !important; }
+    .mobile-only { display: flex; flex-direction: column; gap: 10px; }
+    .search-wrap, #sel-trace { width: 100%; }
+    .detail-panel { position: fixed; inset: 0; width: 100vw; max-height: 100vh; z-index: 65; border-left: 0; }
+    .m-link-card { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); display: flex; flex-direction: column; gap: 6px; cursor: pointer; }
+    .m-link-card.err { border-color: var(--destructive-border); }
+    .m-link-card.warn { border-color: var(--warning-border); }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" aria-label="主侧栏">
+    <div class="sb-top">
+      <div class="sb-brand-row">
+        <a class="sb-brand" href="#top" onclick="return false"><span class="sb-logo mono">ZP</span><span>ZProxy</span></a>
+        <button class="btn btn-ghost btn-icon" aria-label="折叠侧栏" title="折叠侧栏">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        </button>
+      </div>
+      <a class="sb-online-pill" href="#nodes" onclick="return false" id="sb-online-pill">
+        <span class="dot dot-warn" id="sb-online-dot"></span>
+        <span><strong class="mono" id="sb-online-text">7/8</strong> 服务器在线</span>
+      </a>
+    </div>
+    <nav class="sb-nav" aria-label="主导航">
+      <div>
+        <div class="sb-group-title">监控</div>
+        <a class="sb-item" href="#dash" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>概览</span></a>
+        <a class="sb-item" href="#traffic" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>流量明细</span></a>
+        <a class="sb-item" href="#conns" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>实时连接</span><span class="sb-item-badge mono" id="sb-conns-badge">2,782</span></a>
+        <a class="sb-item" href="#probes" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>线路质量</span></a>
+        <a class="sb-item active" href="#topology" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="9" width="5" height="6" rx="1"/><rect x="10" y="3" width="5" height="6" rx="1"/><rect x="10" y="15" width="5" height="6" rx="1"/><rect x="17" y="9" width="5" height="6" rx="1"/><path d="M7 12h3M15 6h2v6M15 18h2v-6"/></svg>网络拓扑</span><span class="sb-item-badge danger mono" id="sb-err-badge">3</span></a>
+      </div>
+      <div>
+        <div class="sb-group-title">资源</div>
+        <a class="sb-item" href="#nodes" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>服务器</span><span class="sb-item-badge mono" id="sb-nodes-badge">8</span></a>
+        <a class="sb-item" href="#users" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>用户</span></a>
+        <a class="sb-item" href="#subnodes" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>订阅节点</span></a>
+        <a class="sb-item" href="#forwards" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>转发</span></a>
+        <a class="sb-item" href="#routing" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>出站与分流</span></a>
+      </div>
+      <div>
+        <div class="sb-group-title">系统</div>
+        <a class="sb-item" href="#logs" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>日志</span></a>
+        <a class="sb-item" href="#settings" onclick="return false"><span class="sb-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置</span></a>
+      </div>
+    </nav>
+    <div class="sb-foot">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="sb-avatar">A</span>
+        <div>
+          <div style="font-weight:600;color:var(--foreground);line-height:1.2">admin</div>
+          <div style="font-size:11px;color:var(--muted-foreground)">管理员 · v1.0.12</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div class="breadcrumb"><span>监控</span><span style="color:var(--border-strong)">/</span><strong>网络拓扑</strong></div>
+      <div class="topbar-right">
+        <button class="proto-fab" id="proto-fab" aria-expanded="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>原型数据</span>
+        </button>
+        <button class="btn btn-sm" id="btn-theme" aria-label="切换亮暗主题" title="切换亮暗主题">暗色模式</button>
+        <button class="btn btn-sm" id="btn-cmdk" style="background:var(--muted);color:var(--muted-foreground)" onclick="showToast('快速跳转 ⌘K（原型占位）')">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>快速跳转…</span>
+          <span class="mono" style="font-size:11px;padding:1px 4px;border-radius:4px;border:1px solid var(--border-strong);background:var(--card)">⌘K</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- A. 标题行 -->
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">网络拓扑</h1>
+          <p class="page-desc">实时排查外部入口、转发链路与服务器健康状态，颜色仅表示状态</p>
+        </div>
+        <div class="page-actions">
+          <span class="mono" style="font-size:12px;color:var(--muted-foreground)" id="updated-text">5 秒前更新</span>
+          <label class="switch-wrap" id="auto-refresh-toggle">
+            <span class="switch-track on" id="auto-refresh-track"><span class="switch-thumb"></span></span>
+            <span>自动刷新</span>
+          </label>
+          <button class="btn" id="btn-refresh">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <!-- B. 摘要条 -->
+      <div class="card summary-card" id="summary-card"></div>
+
+      <!-- C. 工具行 -->
+      <div class="toolbar-row" id="toolbar-row">
+        <div class="toolbar-left">
+          <div class="search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input class="input" id="inp-search" type="search" placeholder="搜索服务器、外部入口、IP、端口、订阅节点…" />
+          </div>
+          <button class="btn btn-sm" id="btn-only-abnormal">只看异常</button>
+          <select class="select" id="sel-status" aria-label="按链路状态筛选">
+            <option value="all">全部状态</option>
+            <option value="error">故障</option>
+            <option value="warn">延迟高 / 有丢包</option>
+            <option value="ok">正常</option>
+            <option value="unknown">未检测</option>
+            <option value="disabled">已停用</option>
+          </select>
+          <select class="select" id="sel-type" aria-label="按链路类型筛选">
+            <option value="all">全部类型</option>
+            <option value="external">外部入口</option>
+            <option value="forward">端口转发</option>
+            <option value="relay">入站中转</option>
+            <option value="multihop">多跳转发</option>
+            <option value="chain">链式出站</option>
+          </select>
+          <select class="select" id="sel-trace" aria-label="路径追踪"></select>
+          <button class="btn btn-sm btn-ghost" id="btn-clear-filters" style="display:none;color:var(--primary-ink)">清除筛选</button>
+        </div>
+        <div class="seg" role="group" aria-label="视图切换" id="seg-view">
+          <button type="button" data-view="graph" class="active">拓扑图</button>
+          <button type="button" data-view="table">链路表</button>
+        </div>
+      </div>
+
+      <div id="main-area" style="display:flex;flex-direction:column;gap:14px"></div>
+      <div class="mobile-only" id="mobile-area"></div>
+    </main>
+  </div>
+</div>
+
+<div id="tooltip" role="tooltip"></div>
+<div id="toast" role="status"></div>
+
+<div class="proto-menu" id="proto-menu" role="dialog" aria-label="原型演示数据切换">
+  <div style="font-size:11.5px;font-weight:600;color:#6d28d9">演示场景（仅原型控件，非产品功能）</div>
+  <div class="proto-grid" id="proto-opts">
+    <button type="button" class="proto-opt active" data-ds="B">B · 故障排查（默认）</button>
+    <button type="button" class="proto-opt" data-ds="A">A · 全部正常</button>
+    <button type="button" class="proto-opt" data-ds="C">C · 仅直连服务器</button>
+    <button type="button" class="proto-opt" data-ds="D">D · 40 台 / 80 链路</button>
+    <button type="button" class="proto-opt" data-ds="E">E · 尚无服务器</button>
+    <button type="button" class="proto-opt" data-ds="F">F · 加载中</button>
+    <button type="button" class="proto-opt" data-ds="G">G · 接口出错</button>
+    <button type="button" class="proto-opt" data-ds="H">H · 部分未返回</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const MIN_READABLE_SCALE = 0.96; // .g-sub is 11.5px -> 11.5 * 0.96 = 11.04px >= 11px always!
+
+  const FLAGS = {
+    CN: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#de2910"/><circle cx="3.5" cy="3.5" r="1.4" fill="#ffde00"/></svg>',
+    HK: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#d92b3a"/><circle cx="7.5" cy="5.5" r="2.4" fill="none" stroke="#fff" stroke-width="1.2" stroke-dasharray="1.5 1"/></svg>',
+    JP: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#f8fafc"/><circle cx="7.5" cy="5.5" r="2.6" fill="#dc2626"/></svg>',
+    SG: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="5.5" fill="#e11d48"/><rect y="5.5" width="15" height="5.5" fill="#f8fafc"/></svg>',
+    US: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#f8fafc"/><rect y="0" width="15" height="1.8" fill="#dc2626"/><rect y="4.5" width="15" height="1.8" fill="#dc2626"/><rect y="9.2" width="15" height="1.8" fill="#dc2626"/><rect width="6.5" height="6" fill="#1e3a8a"/></svg>',
+    DE: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="3.7" fill="#18181b"/><rect y="3.7" width="15" height="3.7" fill="#dc2626"/><rect y="7.4" width="15" height="3.6" fill="#facc15"/></svg>',
+    TW: '<svg class="flag-svg" viewBox="0 0 15 11"><rect width="15" height="11" fill="#dc2626"/><rect width="7" height="5.5" fill="#1d4ed8"/><circle cx="3.5" cy="2.8" r="1.2" fill="#fff"/></svg>',
+  };
+
+  const TYPE_LABELS = {
+    external: '外部入口',
+    forward:  '端口转发',
+    relay:    '入站中转',
+    multihop: '多跳转发',
+    chain:    '链式出站',
+  };
+
+  const STATUS_META = {
+    error:    { label: '故障',   badge: 'badge-destructive', dot: 'dot-err',   rank: 0 },
+    warn:     { label: '延迟高', badge: 'badge-warning',     dot: 'dot-warn',  rank: 1 },
+    unknown:  { label: '未检测', badge: 'badge',             dot: 'dot-muted', rank: 2 },
+    ok:       { label: '正常',   badge: 'badge-success',     dot: 'dot-ok',    rank: 3 },
+    disabled: { label: '已停用', badge: 'badge',             dot: 'dot-muted', rank: 4 },
+  };
+
+  const ADVICE_MAP = {
+    '连接被拒绝': '目标端口未监听或已被目标服务器防火墙拦截。请检查目标入站是否已启用、端口是否一致，以及目标服务器端口防护规则。',
+    '连接超时':   '跨境链路丢包或目标端口无响应。建议在起点服务器执行诊断测试连通性，并检查中间网络或目标安全组放行状态。',
+    '上游服务器离线': '起点服务器 Agent 心跳已中断。请先恢复离线服务器的 zproxy-agent 服务或检查其网络连通性。',
+    '延迟偏高':   '当前建连延迟或探测丢包超过阈值（与线路质量矩阵一致：<80ms 且 0% 丢包为正常）。建议排查线路拥塞或切换备用中转。',
+  };
+
+  function deriveLinkStatus(link) {
+    if (!link.enabled) return 'disabled';
+    if (link.type === 'external') return 'unknown'; // 主控无法检测未装 Agent 的外部服务器
+    if (link.errorReason) return 'error';
+    if (link.latencyMs === null && link.lossPct === null) return 'unknown';
+    if (link.lossPct !== null && link.lossPct >= 5) return 'error';
+    if (link.latencyMs !== null && link.latencyMs >= 200) return 'error';
+    if ((link.lossPct === null || link.lossPct === 0) && link.latencyMs !== null && link.latencyMs < 80) return 'ok';
+    return 'warn';
+  }
+
+  function fmtRate(kibps) {
+    if (kibps === null || kibps === undefined) return '—';
+    if (kibps <= 0) return '0 B/s';
+    if (kibps < 1024) return `${Math.round(kibps)} KiB/s`;
+    const m = kibps / 1024;
+    return m < 100 ? `${m.toFixed(1)} MiB/s` : `${m.toFixed(0)} MiB/s`;
+  }
+  function fmtRateShort(kibps) {
+    if (kibps === null || kibps === undefined) return '—';
+    if (kibps <= 0) return '0';
+    if (kibps < 1024) return `${Math.round(kibps)}K`;
+    return `${(kibps / 1024).toFixed(1)}M`;
+  }
+  function fmtInt(n) { return n === null || n === undefined ? '—' : Math.round(n).toLocaleString('zh-CN'); }
+  function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+  // Origin display helper: chain outbound has NO listen port -> show outbound name!
+  function formatLinkOrigin(l) {
+    const name = l.fromNode?.name || l.fromId;
+    if (l.type === 'chain') return `${name} · ${l.outboundName}`;
+    if (l.type === 'external') return `${name} (${l.fromNode?.addr || ''}:${l.listenPort})`;
+    return `${name}:${l.listenPort}`;
+  }
+
+  // =========================================================================
+  // 2. Datasets A–H (including External Entries!)
+  // =========================================================================
+  function buildDataset(dsKey) {
+    if (dsKey === 'E' || dsKey === 'F' || dsKey === 'G') {
+      return { key: dsKey, extEntries: [], servers: [], links: [], subNodes: [], users: [], sources: [], dests: [], partialNodes: [] };
+    }
+
+    const users = [
+      { id: 'u1', name: 'demo-alice' },
+      { id: 'u2', name: 'demo-bob' },
+      { id: 'u3', name: 'demo-chen' },
+    ];
+    const sources = [
+      { id: 'ct', name: '中国电信', kibps: 24576, conns: 540, share: 46 },
+      { id: 'cmcc', name: '中国移动', kibps: 16384, conns: 390, share: 31 },
+      { id: 'cu', name: '中国联通', kibps: 7168, conns: 210, share: 13 },
+      { id: 'overseas', name: '海外', kibps: 5120, conns: 140, share: 10 },
+    ];
+    const dests = [
+      { id: 'cdn', name: '全球 CDN', kibps: 18432, conns: 460, share: 35 },
+      { id: 'apple', name: '苹果服务', kibps: 12288, conns: 310, share: 23 },
+      { id: 'social', name: '社交与通讯', kibps: 9216, conns: 245, share: 17 },
+      { id: 'cloud', name: '云与基础设施', kibps: 7168, conns: 155, share: 13 },
+      { id: 'other', name: '其他', kibps: 6144, conns: 110, share: 12 },
+    ];
+
+    if (dsKey === 'C') {
+      const servers = [
+        { id: 's1', name: 'Demo HK 直连 1', region: 'HK', addr: '203.0.113.11', ver: 'v1.0.12', online: true,  cpu: 24, mem: 41, upKib: 14200, downKib: 22800, conns: 412, exitKib: 37000, reasons: [], inbounds: ['AnyTLS :443', 'Snell :50001'], canProbeNow: true },
+        { id: 's2', name: 'Demo JP 直连 2', region: 'JP', addr: '203.0.113.12', ver: 'v1.0.12', online: true,  cpu: 18, mem: 35, upKib: 9400,  downKib: 15600, conns: 285, exitKib: 25000, reasons: [], inbounds: ['VLESS :443', 'Hysteria2 :8443'], canProbeNow: true },
+        { id: 's3', name: 'Demo SG 直连 3', region: 'SG', addr: '203.0.113.13', ver: 'v1.0.10', online: true,  cpu: 12, mem: 29, upKib: 5200,  downKib: 8600,  conns: 164, exitKib: 13800, reasons: ['端口防护触发'], inbounds: ['SS2022 :20443'], canProbeNow: false },
+        { id: 's4', name: 'Demo US 直连 4', region: 'US', addr: '203.0.113.14', ver: 'v1.0.12', online: false, cpu: null, mem: null, upKib: 0, downKib: 0, conns: 0, exitKib: 0, reasons: ['离线'], inbounds: ['AnyTLS :443'], canProbeNow: true },
+      ];
+      return { key: 'C', extEntries: [], servers, links: [], subNodes: [], users, sources, dests, partialNodes: [] };
+    }
+
+    if (dsKey === 'D') {
+      const regs = ['CN', 'HK', 'JP', 'SG', 'US', 'DE', 'TW'];
+      const servers = [];
+      for (let i = 0; i < 40; i++) {
+        const tier = i < 10 ? 0 : (i < 24 ? 1 : 2);
+        const role = tier === 0 ? '入口' : tier === 1 ? '中转' : '落地';
+        const reg = tier === 0 ? 'CN' : regs[1 + (i % 6)];
+        const off = i === 9;
+        const reasons = off ? ['离线'] : (i === 13 ? ['流量额度将满'] : (i === 27 ? ['配置未同步'] : []));
+        servers.push({
+          id: `s${i + 1}`, name: `Demo ${reg} ${role} ${i + 1}`, region: reg,
+          addr: `203.0.113.${20 + i}`, ver: i % 5 === 0 ? 'v1.0.9' : 'v1.0.12',
+          online: !off, cpu: off ? null : 14 + ((i * 7) % 52), mem: off ? null : 28 + ((i * 11) % 44),
+          upKib: off ? 0 : 1200 + ((i * 380) % 9000), downKib: off ? 0 : 2100 + ((i * 510) % 14000),
+          conns: off ? 0 : 35 + ((i * 19) % 240), exitKib: (tier === 2 && !off) ? (3300 + ((i * 420) % 12000)) : 0,
+          reasons, inbounds: ['AnyTLS :443', 'SS2022 :20443'], canProbeNow: i % 5 !== 0,
+        });
+      }
+      const links = [];
+      for (let i = 0; i < 80; i++) {
+        const isFirstHop = i < 36;
+        const fromIdx = isFirstHop ? (i % 10) : (10 + (i % 14));
+        const toIdx = isFirstHop ? (10 + ((i * 3) % 14)) : (24 + ((i * 5) % 16));
+        const fromSrv = servers[fromIdx];
+        const toSrv = servers[toIdx];
+        const types = ['forward', 'relay', 'multihop', 'chain'];
+        const type = types[i % 4];
+        const isErr = i === 2 || i === 41 || !fromSrv.online;
+        const isWarn = !isErr && (i === 5 || i === 19 || i === 48);
+        const isUnk = !isErr && !isWarn && i % 11 === 0;
+        const hasProbe = !isUnk && type !== 'chain' && i % 2 === 0;
+        links.push({
+          id: `l${i + 1}`, name: type === 'chain' ? `出站：${toSrv.name}` : `规则 #${101 + i}`,
+          outboundName: type === 'chain' ? `出站：${toSrv.name}` : '',
+          fromId: fromSrv.id, listenPort: type === 'chain' ? null : (20000 + i), listenIP: type === 'chain' ? '—' : '0.0.0.0', egressIP: '自动',
+          toId: toSrv.id, targetAddr: toSrv.addr, targetPort: 443 + (i % 5),
+          type, proto: i % 3 === 0 ? 'TCP/UDP' : 'TCP', lbMode: '主备',
+          enabled: i !== 79,
+          hasHealthCheck: !isUnk, hasProbe,
+          latencyMs: isErr ? null : isUnk ? null : isWarn ? (125 + (i % 55)) : (18 + (i % 45)),
+          lossPct: (isErr || !hasProbe) ? null : isWarn ? 1.8 : 0,
+          jitterMs: (isErr || !hasProbe) ? null : isWarn ? 18 : 2,
+          errorReason: !fromSrv.online ? '上游服务器离线' : (i === 2 ? '连接被拒绝' : i === 41 ? '连接超时' : ''),
+          rawErrorCode: !fromSrv.online ? 'agent offline' : (i === 2 ? 'connection refused' : i === 41 ? 'i/o timeout' : ''),
+          upKib: isErr || i === 79 ? 0 : 400 + ((i * 190) % 4200),
+          downKib: isErr || i === 79 ? 0 : 750 + ((i * 290) % 6800),
+          conns: isErr || i === 79 ? 0 : 12 + ((i * 7) % 140),
+          subNodeIds: i === 2 ? ['sn1', 'sn2'] : (i === 41 ? ['sn3'] : [`sn${1 + (i % 6)}`]),
+          userCount: 4 + (i % 15), lastCheck: isUnk ? '—' : '5 秒前',
+          targets: [{ addr: `${toSrv.addr}:${443 + (i % 5)}`, ok: !isErr, latencyMs: isErr ? null : 28, reason: isErr ? '连接被拒绝' : '', rawCode: isErr ? 'connection refused' : '' }],
+        });
+      }
+      const subNodes = [
+        { id: 'sn1', name: 'Demo 粤港高速 01', userId: 'u1', linkIds: ['l3', 'l42'] },
+        { id: 'sn2', name: 'Demo 沪日专线 02', userId: 'u2', linkIds: ['l1', 'l37'] },
+        { id: 'sn3', name: 'Demo 深新中转 03', userId: 'u3', linkIds: ['l4', 'l42'] },
+      ];
+      return { key: 'D', extEntries: [], servers, links, subNodes, users, sources, dests, partialNodes: [] };
+    }
+
+    // Standard datasets: B (default fault), A (all normal), H (partial timeout)
+    const isAllOk = dsKey === 'A';
+    const isPartial = dsKey === 'H';
+
+    // Two External Entries (no Agent): one -> relay forward (gz1:20001), one -> direct inbound (jp1:50004)
+    const extEntries = [
+      { id: 'ext1', name: 'Demo 外部入口 A', addr: '203.0.113.5', port: 30001, targetDesc: '指向中转 Demo GZ 入口 1:20001', mergeNote: '流量与目标中转合并统计' },
+      { id: 'ext2', name: 'Demo 外部入口 B', addr: '203.0.113.6', port: 30002, targetDesc: '指向入站 Demo JP 落地 1:50004', mergeNote: '流量与直连入站合并统计' },
+    ];
+
+    const servers = [
+      { id: 'gz1', name: 'Demo GZ 入口 1', region: 'CN', addr: '203.0.113.11', ver: 'v1.0.12', online: true,    cpu: 28, mem: 44, upKib: 15800, downKib: 25400, conns: 680, exitKib: 0,     reasons: [], inbounds: ['入口转发 :20001–20003'], canProbeNow: true },
+      { id: 'bj4', name: 'Demo BJ 入口 4', region: 'CN', addr: '203.0.113.14', ver: 'v1.0.9',  online: isAllOk, cpu: isAllOk ? 14 : null, mem: isAllOk ? 30 : null, upKib: isAllOk ? 3200 : 0, downKib: isAllOk ? 5100 : 0, conns: isAllOk ? 115 : 0, exitKib: 0, reasons: isAllOk ? [] : ['离线'], inbounds: ['入口转发 :20021'], canProbeNow: false },
+      { id: 'sh2', name: 'Demo SH 入口 2', region: 'CN', addr: '203.0.113.12', ver: 'v1.0.12', online: true,    cpu: 21, mem: 38, upKib: 8900,  downKib: 14300, conns: 390, exitKib: 0,     reasons: isAllOk ? [] : ['流量额度将满'], inbounds: ['入口转发 :20011–20012'], canProbeNow: true },
+
+      { id: 'hk1', name: 'Demo HK 中转 1', region: 'HK', addr: '198.51.100.21', ver: 'v1.0.12', online: true, cpu: 32, mem: 49, upKib: 14100, downKib: 22900, conns: 540, exitKib: 0,     reasons: isAllOk ? [] : ['端口防护触发'], inbounds: ['AnyTLS :443', 'Snell :50001'], canProbeNow: true },
+      { id: 'sg1', name: 'Demo SG 中转 1', region: 'SG', addr: '198.51.100.24', ver: 'v1.0.9',  online: true, cpu: 19, mem: 36, upKib: 6400,  downKib: 10200, conns: 280, exitKib: 0,     reasons: isAllOk ? [] : ['配置未同步'], inbounds: ['SS2022 :20443'], canProbeNow: false },
+
+      { id: 'us1', name: 'Demo US 落地 1', region: 'US', addr: '203.0.113.101', ver: 'v1.0.12', online: true, cpu: 31, mem: 52, upKib: 11200, downKib: 18400, conns: 460, exitKib: 29600, reasons: [], inbounds: ['AnyTLS :443', 'VLESS :8443'], canProbeNow: true },
+      { id: 'jp1', name: 'Demo JP 落地 1', region: 'JP', addr: '203.0.113.102', ver: 'v1.0.12', online: true, cpu: 24, mem: 41, upKib: 7600,  downKib: 12100, conns: 340, exitKib: 19700, reasons: [], inbounds: ['Snell :50004', 'Socks5 :1080'], canProbeNow: true },
+      // Standalone server (no forwarding links)
+      { id: 'tw1', name: 'Demo TW 直连 1', region: 'TW', addr: '203.0.113.108', ver: 'v1.0.12', online: true, cpu: 11, mem: 26, upKib: 1600,  downKib: 2400,  conns: 92,  exitKib: 4000,  reasons: [], inbounds: ['AnyTLS :443'], canProbeNow: true },
+    ];
+
+    const links = [
+      // External Entry 1 -> Relay forward on gz1:20001
+      {
+        id: 'lx1', name: '外部入口 A → 粤港中转',
+        fromId: 'ext1', listenPort: 30001, listenIP: '203.0.113.5', egressIP: '外部转发',
+        toId: 'gz1', targetAddr: '203.0.113.11', targetPort: 20001,
+        type: 'external', proto: 'TCP/UDP', lbMode: '外部 nftables', enabled: true,
+        hasHealthCheck: false, hasProbe: false,
+        latencyMs: null, lossPct: null, jitterMs: null, errorReason: '', rawErrorCode: '',
+        upKib: null, downKib: null, conns: null,
+        subNodeIds: ['sn_ext1'], userCount: 6, lastCheck: '—',
+        targets: [{ addr: '203.0.113.11:20001', ok: true, latencyMs: null, reason: '', rawCode: '' }],
+      },
+      // External Entry 2 -> Direct inbound on jp1:50004
+      {
+        id: 'lx2', name: '外部入口 B → 日本 Snell 入站',
+        fromId: 'ext2', listenPort: 30002, listenIP: '203.0.113.6', egressIP: '外部转发',
+        toId: 'jp1', targetAddr: '203.0.113.102', targetPort: 50004,
+        type: 'external', proto: 'TCP/UDP', lbMode: '外部 nftables', enabled: true,
+        hasHealthCheck: false, hasProbe: false,
+        latencyMs: null, lossPct: null, jitterMs: null, errorReason: '', rawErrorCode: '',
+        upKib: null, downKib: null, conns: null,
+        subNodeIds: ['sn_ext2'], userCount: 5, lastCheck: '—',
+        targets: [{ addr: '203.0.113.102:50004', ok: true, latencyMs: null, reason: '', rawCode: '' }],
+      },
+      // Rule 1: FAULT in B (Connection Refused, affects 4+1 sub nodes)
+      {
+        id: 'l1', name: '粤港主力中转',
+        fromId: 'gz1', listenPort: 20001, listenIP: '0.0.0.0', egressIP: '203.0.113.11',
+        toId: 'hk1', targetAddr: '198.51.100.21', targetPort: 443,
+        type: 'relay', proto: 'TCP/UDP', lbMode: '主备', enabled: true,
+        hasHealthCheck: true, hasProbe: true,
+        latencyMs: isAllOk ? 24 : null, lossPct: isAllOk ? 0 : null, jitterMs: isAllOk ? 1.8 : null,
+        errorReason: isAllOk ? '' : '连接被拒绝', rawErrorCode: isAllOk ? '' : 'connection refused',
+        upKib: isAllOk ? 8200 : 0, downKib: isAllOk ? 13600 : 0, conns: isAllOk ? 310 : 0,
+        subNodeIds: ['sn1', 'sn2', 'sn3', 'sn4', 'sn_ext1'], userCount: 18, lastCheck: '5 秒前',
+        targets: [
+          { addr: '198.51.100.21:443', ok: isAllOk, latencyMs: isAllOk ? 24 : null, reason: isAllOk ? '' : '连接被拒绝', rawCode: isAllOk ? '' : 'connection refused' },
+          { addr: '198.51.100.21:8443 (备)', ok: isAllOk, latencyMs: isAllOk ? 27 : null, reason: isAllOk ? '' : '连接被拒绝', rawCode: isAllOk ? '' : 'connection refused' },
+        ],
+        history1h: [24, 25, 23, 26, 25, 24, 28, 25, 24, 26, 25, 24],
+        history24h: [22, 23, 25, 29, 31, 27, 25, 24, 23, 24, 26, 25],
+      },
+      // Rule 2 & 3: Merged multi-rule pair on gz1 -> hk1
+      {
+        id: 'l2', name: '粤港 Snell 端口转发',
+        fromId: 'gz1', listenPort: 20002, listenIP: '0.0.0.0', egressIP: '自动',
+        toId: 'hk1', targetAddr: '198.51.100.21', targetPort: 50001,
+        type: 'forward', proto: 'TCP/UDP', lbMode: '直连', enabled: true,
+        hasHealthCheck: true, hasProbe: true,
+        latencyMs: 26, lossPct: 0, jitterMs: 2.1, errorReason: '', rawErrorCode: '',
+        upKib: 5400, downKib: 8900, conns: 245,
+        subNodeIds: ['sn5'], userCount: 9, lastCheck: '5 秒前',
+        targets: [{ addr: '198.51.100.21:50001', ok: true, latencyMs: 26, reason: '', rawCode: '' }],
+        history1h: [25, 26, 27, 26, 25, 28, 26, 25, 26, 27, 26, 26],
+        history24h: [24, 25, 26, 28, 30, 27, 26, 25, 26, 25, 27, 26],
+      },
+      {
+        id: 'l3', name: '粤港管理备用',
+        fromId: 'gz1', listenPort: 20003, listenIP: '0.0.0.0', egressIP: '自动',
+        toId: 'hk1', targetAddr: '198.51.100.21', targetPort: 20443,
+        type: 'forward', proto: 'TCP', lbMode: '直连', enabled: false,
+        hasHealthCheck: false, hasProbe: false,
+        latencyMs: null, lossPct: null, jitterMs: null, errorReason: '', rawErrorCode: '',
+        upKib: 0, downKib: 0, conns: 0,
+        subNodeIds: [], userCount: 0, lastCheck: '—',
+        targets: [{ addr: '198.51.100.21:20443', ok: true, latencyMs: null, reason: '', rawCode: '' }],
+      },
+      // Rule 4: Offline upstream bj4 -> hk1
+      {
+        id: 'l6', name: '京港备用入口',
+        fromId: 'bj4', listenPort: 20021, listenIP: '0.0.0.0', egressIP: '自动',
+        toId: 'hk1', targetAddr: '198.51.100.21', targetPort: 443,
+        type: 'forward', proto: 'TCP', lbMode: '直连', enabled: true,
+        hasHealthCheck: true, hasProbe: false,
+        latencyMs: isAllOk ? 42 : null, lossPct: null, jitterMs: null,
+        errorReason: isAllOk ? '' : '上游服务器离线', rawErrorCode: isAllOk ? '' : 'agent offline',
+        upKib: isAllOk ? 3200 : 0, downKib: isAllOk ? 5100 : 0, conns: isAllOk ? 115 : 0,
+        subNodeIds: ['sn8'], userCount: 4, lastCheck: isAllOk ? '5 秒前' : '3 分钟前',
+        targets: [{ addr: '198.51.100.21:443', ok: isAllOk, latencyMs: isAllOk ? 42 : null, reason: isAllOk ? '' : '上游服务器离线', rawCode: isAllOk ? '' : 'agent offline' }],
+      },
+      // Rule 5: High latency / warn sh2 -> sg1
+      {
+        id: 'l4', name: '沪新多跳转发',
+        fromId: 'sh2', listenPort: 20012, listenIP: '0.0.0.0', egressIP: '203.0.113.12',
+        toId: 'sg1', targetAddr: '198.51.100.24', targetPort: 20443,
+        type: 'multihop', proto: 'TCP/UDP', lbMode: '轮询', enabled: true,
+        hasHealthCheck: true, hasProbe: true,
+        latencyMs: isAllOk ? 58 : 168, lossPct: isAllOk ? 0 : 1.4, jitterMs: isAllOk ? 4 : 24,
+        errorReason: '', rawErrorCode: '',
+        upKib: isPartial ? null : 5100, downKib: isPartial ? null : 8200, conns: isPartial ? null : 210,
+        subNodeIds: ['sn6'], userCount: 11, lastCheck: '5 秒前',
+        targets: [{ addr: '198.51.100.24:20443', ok: true, latencyMs: isAllOk ? 58 : 168, reason: '', rawCode: '' }],
+        history1h: [92, 110, 134, 148, 162, 175, 168, 159, 172, 165, 170, 168],
+        history24h: [62, 65, 78, 95, 128, 154, 168, 160, 145, 158, 164, 168],
+      },
+      // Rule 6: Chain outbound hk1 -> us1 (NO listen port! Outbound has availability + latency ONLY unless TCPing configured)
+      {
+        id: 'l7', name: '港美链式出站', outboundName: '出站：美国落地',
+        fromId: 'hk1', listenPort: null, listenIP: '—', egressIP: '198.51.100.21',
+        toId: 'us1', targetAddr: '203.0.113.101', targetPort: 443,
+        type: 'chain', proto: 'TCP/UDP', lbMode: '链式出站', enabled: true,
+        hasHealthCheck: true, hasProbe: false, // wire outbound only reports availability + latency, NO loss/jitter!
+        latencyMs: 68, lossPct: null, jitterMs: null, errorReason: '', rawErrorCode: '',
+        upKib: 9200, downKib: 15200, conns: 395,
+        subNodeIds: ['sn1', 'sn2', 'sn_ext1'], userCount: 16, lastCheck: '5 秒前',
+        targets: [{ addr: '203.0.113.101:443', ok: true, latencyMs: 68, reason: '', rawCode: '' }],
+      },
+      // Rule 7: hk1 -> jp1 normal multihop
+      {
+        id: 'l8', name: '港日中转链路',
+        fromId: 'hk1', listenPort: 50001, listenIP: '198.51.100.21', egressIP: '自动',
+        toId: 'jp1', targetAddr: '203.0.113.102', targetPort: 50004,
+        type: 'multihop', proto: 'TCP/UDP', lbMode: '直连', enabled: true,
+        hasHealthCheck: true, hasProbe: true,
+        latencyMs: 44, lossPct: 0, jitterMs: 1.5, errorReason: '', rawErrorCode: '',
+        upKib: 4900, downKib: 7700, conns: 215,
+        subNodeIds: ['sn3', 'sn4', 'sn5'], userCount: 12, lastCheck: '5 秒前',
+        targets: [{ addr: '203.0.113.102:50004', ok: true, latencyMs: 44, reason: '', rawCode: '' }],
+        history1h: [43, 44, 45, 44, 43, 44, 46, 44, 43, 44, 45, 44],
+        history24h: [42, 43, 44, 46, 47, 45, 44, 43, 44, 44, 45, 44],
+      },
+      // Rule 8: Chain outbound sg1 -> jp1 (NO listen port, unchecked in B/H)
+      {
+        id: 'l9', name: '新日链式出站', outboundName: '出站：日本落地',
+        fromId: 'sg1', listenPort: null, listenIP: '—', egressIP: '自动',
+        toId: 'jp1', targetAddr: '203.0.113.102', targetPort: 1080,
+        type: 'chain', proto: 'TCP', lbMode: '链式出站', enabled: true,
+        hasHealthCheck: isAllOk, hasProbe: false,
+        latencyMs: isAllOk ? 52 : null, lossPct: null, jitterMs: null, errorReason: '', rawErrorCode: '',
+        upKib: isPartial ? null : 2700, downKib: isPartial ? null : 4400, conns: isPartial ? null : 125,
+        subNodeIds: ['sn6'], userCount: 11, lastCheck: isAllOk ? '5 秒前' : '—',
+        targets: [{ addr: '203.0.113.102:1080', ok: true, latencyMs: isAllOk ? 52 : null, reason: '', rawCode: '' }],
+      },
+    ];
+
+    const subNodes = [
+      { id: 'sn1', name: 'Demo 粤港美 AnyTLS 01', userId: 'u1', linkIds: ['l1', 'l7'] },
+      { id: 'sn_ext1', name: 'Demo 外部 A → 粤港美', userId: 'u1', linkIds: ['lx1', 'l1', 'l7'] },
+      { id: 'sn_ext2', name: 'Demo 外部 B → 日本直连', userId: 'u2', linkIds: ['lx2'] },
+      { id: 'sn2', name: 'Demo 粤港美 VLESS 02', userId: 'u2', linkIds: ['l1', 'l7'] },
+      { id: 'sn3', name: 'Demo 粤港日 Snell 03', userId: 'u1', linkIds: ['l1', 'l8'] },
+      { id: 'sn4', name: 'Demo 粤港日 备用 04', userId: 'u3', linkIds: ['l1', 'l8'] },
+      { id: 'sn5', name: 'Demo 粤港日 Snell 05', userId: 'u2', linkIds: ['l2', 'l8'] },
+      { id: 'sn6', name: 'Demo 沪新日 多跳 06', userId: 'u3', linkIds: ['l4', 'l9'] },
+      { id: 'sn8', name: 'Demo 京港美 备用 08', userId: 'u2', linkIds: ['l6', 'l7'] },
+    ];
+
+    const partialNodes = isPartial
+      ? [
+          { id: 'sh2', name: 'Demo SH 入口 2', reason: '实时连接采集超时（>3s）' },
+          { id: 'sg1', name: 'Demo SG 中转 1', reason: '实时连接采集超时（>3s）' },
+        ]
+      : [];
+
+    // 13 active users derived from exit-node ConnInfo (sum of conns === sum of exit servers' conns!)
+    // Exit servers in B/A/H: us1 (460) + jp1 (340) + tw1 (92) = 892 exit connections;
+    // Exit total rate: us1 (29600) + jp1 (19700) + tw1 (4000) = 53300 KiB/s!
+    const activeUsers = [
+      { id: 'u01', name: 'demo-user-01', conns: 142, kibps: 9800, firstHopId: 'gz1', exitId: 'us1', viaLinkIds: ['l1', 'l7'], multiRuleAmbiguous: true, sources: [
+        { kind: 'via_relay_unknown', ip: '', region: 'UNK', regionLabel: '未知（经中转）', isp: '经中转，来源 IP 未知', conns: 142, kibps: 9800, subNode: 'Demo 粤港美 AnyTLS 01', earliest: '13:42:10' },
+      ] },
+      { id: 'u02', name: 'demo-user-02', conns: 118, kibps: 7900, firstHopId: 'gz1', exitId: 'jp1', viaLinkIds: ['l2', 'l8'], multiRuleAmbiguous: false, sources: [
+        { kind: 'recent_port', ip: '203.0.113.81', region: 'CN', regionLabel: '中国广东', isp: '中国电信', recentAt: '8 秒前', conns: 118, kibps: 7900, subNode: 'Demo 粤港日 Snell 05', earliest: '13:55:24' },
+      ] },
+      { id: 'u03', name: 'demo-user-03', conns: 96, kibps: 6400, firstHopId: 'sh2', exitId: 'jp1', viaLinkIds: ['l4', 'l9'], multiRuleAmbiguous: false, sources: [
+        { kind: 'via_relay_unknown', ip: '', region: 'UNK', regionLabel: '未知（经中转）', isp: '经中转，来源 IP 未知', conns: 96, kibps: 6400, subNode: 'Demo 沪新日 多跳 06', earliest: '14:01:05' },
+      ] },
+      { id: 'u04', name: 'demo-user-04', conns: 88, kibps: 5600, firstHopId: 'ext1', exitId: 'us1', viaLinkIds: ['lx1', 'l1', 'l7'], multiRuleAmbiguous: true, sources: [
+        { kind: 'via_ext_masked', ip: '', region: 'UNK', regionLabel: '未知（经外部入口）', isp: '经外部入口，来源 IP 不可见', conns: 88, kibps: 5600, subNode: 'Demo 外部 A → 粤港美', earliest: '14:04:19' },
+      ] },
+      { id: 'u05', name: 'demo-user-05', conns: 74, kibps: 4800, firstHopId: 'us1', exitId: 'us1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '198.51.100.71', region: 'US', regionLabel: '美国加州', isp: '海外宽带', conns: 48, kibps: 3100, subNode: 'Demo US 直连 AnyTLS', earliest: '13:20:04' },
+        { kind: 'direct', ip: '198.51.100.72', region: 'JP', regionLabel: '日本东京', isp: '海外移动', conns: 26, kibps: 1700, subNode: 'Demo US 直连 AnyTLS', earliest: '14:10:33' },
+      ] },
+      { id: 'u06', name: 'demo-user-06', conns: 68, kibps: 4200, firstHopId: 'ext2', exitId: 'jp1', viaLinkIds: ['lx2'], multiRuleAmbiguous: false, sources: [
+        { kind: 'via_ext_masked', ip: '', region: 'UNK', regionLabel: '未知（经外部入口）', isp: '经外部入口，来源 IP 不可见', conns: 68, kibps: 4200, subNode: 'Demo 外部 B → 日本直连', earliest: '14:06:12' },
+      ] },
+      { id: 'u07', name: 'demo-user-07', conns: 62, kibps: 3600, firstHopId: 'tw1', exitId: 'tw1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '203.0.113.91', region: 'CN', regionLabel: '中国上海', isp: '中国移动', conns: 62, kibps: 3600, subNode: 'Demo TW 直连 AnyTLS', earliest: '13:48:50' },
+      ] },
+      { id: 'u08', name: 'demo-user-08', conns: 58, kibps: 3100, firstHopId: 'gz1', exitId: 'us1', viaLinkIds: ['l1', 'l7'], multiRuleAmbiguous: true, sources: [
+        { kind: 'via_relay_unknown', ip: '', region: 'UNK', regionLabel: '未知（经中转）', isp: '经中转，来源 IP 未知', conns: 58, kibps: 3100, subNode: 'Demo 粤港美 VLESS 02', earliest: '14:11:02' },
+      ] },
+      { id: 'u09', name: 'demo-user-09', conns: 52, kibps: 2700, firstHopId: 'sh2', exitId: 'us1', viaLinkIds: ['l4', 'l9'], multiRuleAmbiguous: false, sources: [
+        { kind: 'via_relay_unknown', ip: '', region: 'UNK', regionLabel: '未知（经中转）', isp: '经中转，来源 IP 未知', conns: 52, kibps: 2700, subNode: 'Demo 沪港美 中转 07', earliest: '14:14:22' },
+      ] },
+      { id: 'u10', name: 'demo-user-10', conns: 46, kibps: 2200, firstHopId: 'jp1', exitId: 'jp1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '203.0.113.94', region: 'CN', regionLabel: '中国北京', isp: '中国联通', conns: 46, kibps: 2200, subNode: 'Demo JP 直连 Snell', earliest: '14:16:08' },
+      ] },
+      { id: 'u11', name: 'demo-user-11', conns: 36, kibps: 1500, firstHopId: 'us1', exitId: 'us1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '203.0.113.95', region: 'HK', regionLabel: '中国香港', isp: '香港宽频', conns: 36, kibps: 1500, subNode: 'Demo US 直连 AnyTLS', earliest: '14:18:45' },
+      ] },
+      { id: 'u12', name: 'demo-user-12', conns: 30, kibps: 1100, firstHopId: 'tw1', exitId: 'tw1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '203.0.113.96', region: 'CN', regionLabel: '中国广东', isp: '中国电信', conns: 30, kibps: 1100, subNode: 'Demo TW 直连 AnyTLS', earliest: '14:20:01' },
+      ] },
+      { id: 'u13', name: 'demo-user-13', conns: 22, kibps: 400, firstHopId: 'jp1', exitId: 'jp1', viaLinkIds: [], multiRuleAmbiguous: false, sources: [
+        { kind: 'direct', ip: '198.51.100.78', region: 'SG', regionLabel: '新加坡', isp: '海外云', conns: 22, kibps: 400, subNode: 'Demo JP 直连 Snell', earliest: '14:22:19' },
+      ] },
+    ];
+
+    return { key: dsKey, extEntries, servers, links, subNodes, users, activeUsers, sources, dests, partialNodes };
+  }
+
+  // =========================================================================
+  // 3. State + URL Sync
+  // =========================================================================
+  function readUrlParams() {
+    const raw = location.hash.startsWith('#?') ? location.hash.slice(2) : location.search.slice(1);
+    return new URLSearchParams(raw);
+  }
+  const initP = readUrlParams();
+
+  const state = {
+    theme: 'light',
+    dsKey: initP.get('ds') || 'B',
+    view: initP.get('view') === 'table' ? 'table' : 'graph',
+    search: initP.get('q') || '',
+    onlyAbnormal: initP.get('abn') === '1',
+    status: initP.get('status') || 'all',
+    type: initP.get('type') || 'all',
+    trace: initP.get('trace') || '',
+    showSources: false,
+    sourceMode: 'user', // 'user' | 'region'
+    expandOtherUsers: false,
+    showDests: false,
+    expandAllD: false,
+    partialExpanded: false,
+    autoRefresh: true,
+    historyRange: '1h',
+    maskDiag: true, // 默认对用户名和 IP 脱敏
+    sortKey: 'status',
+    sortDir: 'asc',
+    selected: null, // null | { kind: 'server'|'ext'|'user', id } | { kind: 'edge', edgeKey, activeLinkId }
+    hoveredUserId: null,
+    panelCollapsed: false,
+    camScale: 1,
+  };
+
+  function hasActiveFilter() {
+    return !!(state.search.trim() || state.onlyAbnormal || state.status !== 'all' || state.type !== 'all' || state.trace);
+  }
+
+  function syncUrlParams() {
+    const p = new URLSearchParams();
+    if (state.dsKey !== 'B') p.set('ds', state.dsKey);
+    if (state.view !== 'graph') p.set('view', state.view);
+    if (state.search) p.set('q', state.search);
+    if (state.onlyAbnormal) p.set('abn', '1');
+    if (state.status !== 'all') p.set('status', state.status);
+    if (state.type !== 'all') p.set('type', state.type);
+    if (state.trace) p.set('trace', state.trace);
+    const qs = p.toString();
+    try { history.replaceState(null, '', qs ? `#?${qs}` : location.pathname); } catch (_) {}
+  }
+
+  let data = buildDataset(state.dsKey);
+  let computed = null;
+
+  // =========================================================================
+  // 4. Derivation & Filtering
+  // =========================================================================
+  function recompute() {
+    const srvMap = new Map(data.servers.map(s => [s.id, s]));
+    const extMap = new Map((data.extEntries || []).map(x => [x.id, x]));
+    const subNodeMap = new Map(data.subNodes.map(sn => [sn.id, sn]));
+
+    const allLinks = data.links.map(l => ({
+      ...l,
+      status: deriveLinkStatus(l),
+      fromNode: srvMap.get(l.fromId) || extMap.get(l.fromId),
+      fromIsExt: extMap.has(l.fromId),
+      toSrv: srvMap.get(l.toId),
+      subNodeNames: l.subNodeIds.map(id => subNodeMap.get(id)?.name || id),
+    }));
+
+    const counts = { ok: 0, warn: 0, error: 0, unknown: 0, disabled: 0 };
+    const affectedSubNodes = new Set();
+    const srvErrLinks = new Map();
+    const srvWarnLinks = new Map();
+    allLinks.forEach(l => {
+      counts[l.status]++;
+      if (l.status === 'error') {
+        l.subNodeIds.forEach(id => affectedSubNodes.add(id));
+        if (srvMap.has(l.fromId)) srvErrLinks.set(l.fromId, (srvErrLinks.get(l.fromId) || 0) + 1);
+        if (srvMap.has(l.toId)) srvErrLinks.set(l.toId, (srvErrLinks.get(l.toId) || 0) + 1);
+      } else if (l.status === 'warn') {
+        l.subNodeIds.forEach(id => affectedSubNodes.add(id));
+        if (srvMap.has(l.fromId)) srvWarnLinks.set(l.fromId, (srvWarnLinks.get(l.fromId) || 0) + 1);
+        if (srvMap.has(l.toId)) srvWarnLinks.set(l.toId, (srvWarnLinks.get(l.toId) || 0) + 1);
+      }
+    });
+
+    const onlineServers = data.servers.filter(s => s.online).length;
+    const totalExitKib = data.servers.reduce((a, s) => a + (s.exitKib || 0), 0);
+    // Exit-only active connections (never double-count relay and exit!)
+    const totalExitConns = data.servers.reduce((a, s) => a + (s.online && (s.exitKib || 0) > 0 ? (s.conns || 0) : 0), 0);
+    const activeUsers = data.activeUsers || [];
+    const userTotalConns = activeUsers.reduce((a, u) => a + u.conns, 0);
+    const userTotalKib = activeUsers.reduce((a, u) => a + u.kibps, 0);
+
+    // Aggregate activeUsers by region (same underlying data, including 「未知（经中转）」 & 「未知（经外部入口）」!)
+    const regMap = new Map();
+    activeUsers.forEach(u => {
+      u.sources.forEach(src => {
+        const key = src.regionLabel;
+        let r = regMap.get(key);
+        if (!r) r = { id: key, name: key, region: src.region, conns: 0, kibps: 0, users: new Set(), firstHopId: u.firstHopId };
+        r.conns += src.conns;
+        r.kibps += src.kibps;
+        r.users.add(u.id);
+        regMap.set(key, r);
+      });
+    });
+    const regionGroups = [...regMap.values()].sort((a, b) => b.kibps - a.kibps);
+    const regionTotalConns = regionGroups.reduce((a, r) => a + r.conns, 0);
+    const regionTotalKib = regionGroups.reduce((a, r) => a + r.kibps, 0);
+
+    let traceInfo = null;
+    if (state.trace.startsWith('sn:')) {
+      const sn = subNodeMap.get(state.trace.slice(3));
+      if (sn) traceInfo = { kind: 'subnode', label: sn.name, linkIds: new Set(sn.linkIds), subNode: sn };
+    } else if (state.trace.startsWith('u:')) {
+      const u = data.users.find(x => x.id === state.trace.slice(2));
+      if (u) {
+        const sns = data.subNodes.filter(sn => sn.userId === u.id);
+        const lSet = new Set();
+        sns.forEach(sn => sn.linkIds.forEach(id => lSet.add(id)));
+        traceInfo = { kind: 'user', label: u.name, linkIds: lSet, subNodes: sns };
+      }
+    }
+
+    const q = state.search.trim().toLowerCase();
+    const filteredLinks = allLinks.filter(l => {
+      if (state.onlyAbnormal && l.status !== 'error' && l.status !== 'warn') return false;
+      if (state.status !== 'all' && l.status !== state.status) return false;
+      if (state.type !== 'all' && l.type !== state.type) return false;
+      if (traceInfo && !traceInfo.linkIds.has(l.id)) return false;
+      if (q) {
+        const hay = [
+          l.name, l.outboundName || '', l.fromNode?.name, l.fromNode?.addr, l.toSrv?.name, l.targetAddr,
+          l.listenPort ? String(l.listenPort) : '', String(l.targetPort), TYPE_LABELS[l.type],
+          l.errorReason, ...l.subNodeNames,
+        ].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const dir = state.sortDir === 'asc' ? 1 : -1;
+    filteredLinks.sort((a, b) => {
+      switch (state.sortKey) {
+        case 'status': {
+          const d = STATUS_META[a.status].rank - STATUS_META[b.status].rank;
+          return d !== 0 ? d * dir : ((b.downKib || 0) - (a.downKib || 0));
+        }
+        case 'from': return ((a.fromNode?.name || '').localeCompare(b.fromNode?.name || '')) * dir;
+        case 'to': return ((a.toSrv?.name || a.targetAddr).localeCompare(b.toSrv?.name || b.targetAddr)) * dir;
+        case 'type': return (a.type.localeCompare(b.type)) * dir;
+        case 'latency': return ((a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)) * dir;
+        case 'loss': return ((a.lossPct ?? -1) - (b.lossPct ?? -1)) * dir;
+        case 'rate': return (((a.upKib || 0) + (a.downKib || 0)) - ((b.upKib || 0) + (b.downKib || 0))) * dir;
+        case 'conns': return ((a.conns || 0) - (b.conns || 0)) * dir;
+        default: return 0;
+      }
+    });
+
+    // Merge multiple rules between same node pair
+    const edgeMap = new Map();
+    filteredLinks.forEach(l => {
+      const key = `${l.fromId}->${l.toId}`;
+      let eg = edgeMap.get(key);
+      if (!eg) { eg = { key, fromId: l.fromId, toId: l.toId, links: [], status: l.status }; edgeMap.set(key, eg); }
+      eg.links.push(l);
+      if (STATUS_META[l.status].rank < STATUS_META[eg.status].rank) eg.status = l.status;
+    });
+
+    const allMergedEdges = [...edgeMap.values()].map(eg => {
+      const sorted = [...eg.links].sort((a, b) => STATUS_META[a.status].rank - STATUS_META[b.status].rank);
+      const primary = sorted[0];
+      const totalRate = eg.links.some(x => x.downKib === null) ? null : eg.links.reduce((a, x) => a + (x.upKib || 0) + (x.downKib || 0), 0);
+      const totalC = eg.links.some(x => x.conns === null) ? null : eg.links.reduce((a, x) => a + (x.conns || 0), 0);
+      return { ...eg, primary, totalRate, totalConns: totalC };
+    });
+
+    // External entries attach directly to their target server card (no separate column on graph!)
+    const extByTargetSrv = new Map();
+    filteredLinks.filter(l => l.type === 'external').forEach(l => {
+      if (!extByTargetSrv.has(l.toId)) extByTargetSrv.set(l.toId, []);
+      extByTargetSrv.get(l.toId).push(l);
+    });
+
+    // Graph edges: server -> server links only (external entries are rendered as attached strips on target server cards)
+    const graphCandidateEdges = allMergedEdges.filter(e => !extMap.has(e.fromId));
+    let foldedNormalCount = 0;
+    let visibleEdges = graphCandidateEdges;
+    if (graphCandidateEdges.length > 22 && !state.expandAllD && !q && !traceInfo) {
+      const abn = graphCandidateEdges.filter(e => e.status === 'error' || e.status === 'warn');
+      const rest = graphCandidateEdges.filter(e => e.status !== 'error' && e.status !== 'warn').sort((a, b) => (b.totalRate || 0) - (a.totalRate || 0));
+      const keepRest = rest.slice(0, 12);
+      foldedNormalCount = Math.max(0, rest.length - keepRest.length);
+      visibleEdges = [...abn, ...keepRest];
+    }
+
+    const visSrvIds = new Set();
+    visibleEdges.forEach(e => {
+      if (srvMap.has(e.fromId)) visSrvIds.add(e.fromId);
+      if (srvMap.has(e.toId)) visSrvIds.add(e.toId);
+    });
+    // If tracing an external-only link (e.g. ext2 -> jp1), ensure target server is still visible in graph
+    extByTargetSrv.forEach((_, sid) => { if (traceInfo && srvMap.has(sid)) visSrvIds.add(sid); });
+
+    const allConnectedSrvIds = new Set();
+    allLinks.forEach(l => {
+      if (srvMap.has(l.fromId)) allConnectedSrvIds.add(l.fromId);
+      if (srvMap.has(l.toId)) allConnectedSrvIds.add(l.toId);
+    });
+    const standaloneServers = data.servers.filter(s => !allConnectedSrvIds.has(s.id));
+
+    // Topological depth among Agent servers
+    const depth = new Map();
+    const inDeg = new Map();
+    const adj = new Map();
+    visSrvIds.forEach(id => { depth.set(id, 0); inDeg.set(id, 0); adj.set(id, []); });
+    visibleEdges.forEach(e => {
+      if (visSrvIds.has(e.fromId) && visSrvIds.has(e.toId)) {
+        adj.get(e.fromId).push(e.toId);
+        inDeg.set(e.toId, (inDeg.get(e.toId) || 0) + 1);
+      }
+    });
+    const queue = [];
+    inDeg.forEach((d, id) => { if (d === 0) queue.push(id); });
+    let guard = 0;
+    while (queue.length && guard++ < 500) {
+      const u = queue.shift();
+      const du = depth.get(u) || 0;
+      for (const v of (adj.get(u) || [])) {
+        depth.set(v, Math.max(depth.get(v) || 0, du + 1));
+        inDeg.set(v, (inDeg.get(v) || 1) - 1);
+        if (inDeg.get(v) === 0) queue.push(v);
+      }
+    }
+
+    const maxDepth = Math.max(0, ...depth.values());
+    const columns = [];
+    for (let t = 0; t <= maxDepth; t++) {
+      const nodes = data.servers.filter(s => visSrvIds.has(s.id) && (depth.get(s.id) || 0) === t);
+      if (nodes.length === 0) continue;
+      const title = maxDepth === 0 ? '服务器' : (t === 0 ? '入口服务器' : (t === maxDepth ? '落地服务器' : '中转服务器'));
+      columns.push({ key: `tier-${t}`, kind: 'server', title, nodes });
+    }
+
+    computed = {
+      srvMap, extMap, extByTargetSrv, subNodeMap, allLinks, filteredLinks,
+      visibleEdges, allMergedEdges, foldedNormalCount,
+      standaloneServers, columns, traceInfo, srvErrLinks, srvWarnLinks,
+      activeUsers, regionGroups,
+      summary: {
+        onlineServers, totalServers: data.servers.length,
+        counts, affectedSubNodesCount: affectedSubNodes.size,
+        totalExitKib, totalConns: totalExitConns,
+        userTotalConns, userTotalKib, regionTotalConns, regionTotalKib,
+      },
+    };
+  }
+
+  // =========================================================================
+  // 5. Layout + Smart Label Placement (0 overlap with cards, labels, & OTHER edges!)
+  // =========================================================================
+  function segIntersectsRect(x1, y1, x2, y2, r) {
+    // Check bounding box reject first
+    if (Math.max(x1, x2) < r.x || Math.min(x1, x2) > r.x + r.w || Math.max(y1, y2) < r.y || Math.min(y1, y2) > r.y + r.h) return false;
+    // Sample 12 points along segment
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12;
+      const px = x1 + (x2 - x1) * t;
+      const py = y1 + (y2 - y1) * t;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) return true;
+    }
+    return false;
+  }
+
+  const _measureCanvas = document.createElement('canvas');
+  const _measureCtx = _measureCanvas.getContext('2d');
+  function measureLabelPx(text, bold = false) {
+    _measureCtx.font = `${bold ? '600' : '500'} 11px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    return _measureCtx.measureText(text).width;
+  }
+  function fitLabelText(text, maxPx, bold = false) {
+    if (measureLabelPx(text, bold) <= maxPx) return text;
+    // Middle-truncate preserving both prefix and tail (status/latency)
+    const chars = [...text];
+    let left = Math.ceil(chars.length * 0.42);
+    let right = Math.ceil(chars.length * 0.42);
+    while (left + right > 4) {
+      const cand = chars.slice(0, left).join('') + '…' + chars.slice(chars.length - right).join('');
+      if (measureLabelPx(cand, bold) <= maxPx) return cand;
+      if (left >= right) left--; else right--;
+    }
+    return chars.slice(0, 6).join('') + '…';
+  }
+
+  function formatSingleLinkLabel(p) {
+    if (p.type === 'external') return `:${p.listenPort}→:${p.targetPort} · 未检测`;
+    if (p.type === 'chain') {
+      const tag = p.outboundName || '链式出站';
+      return p.status === 'error'
+        ? `${tag} · ${p.errorReason || '异常'}`
+        : (p.status === 'unknown' ? `${tag} · 未检测` : (p.status === 'disabled' ? `${tag} · 已停用` : `${tag} · ${p.latencyMs}ms`));
+    }
+    if (p.status === 'error') return `:${p.listenPort} · ${p.errorReason}`;
+    if (p.status === 'disabled') return `:${p.listenPort} · 已停用`;
+    if (p.status === 'unknown') return `:${p.listenPort} · 未检测`;
+    const extra = p.lossPct !== null && p.lossPct > 0 ? ` · ${p.lossPct}%丢包` : (p.downKib ? ` · ${fmtRateShort((p.upKib || 0) + p.downKib)}` : '');
+    return `:${p.listenPort} · ${p.latencyMs}ms${extra}`;
+  }
+
+  function formatMergedEdgeLabel(e) {
+    const n = e.links.length;
+    if (n <= 1) return formatSingleLinkLabel(e.primary);
+    const errCnt = e.links.filter(l => l.status === 'error').length;
+    const warnCnt = e.links.filter(l => l.status === 'warn').length;
+    if (errCnt === n) return `${n} 条规则 · ${e.primary.errorReason || '全部故障'}`;
+    if (errCnt > 0) return `${n} 条规则 · ${errCnt} 条故障`;
+    if (warnCnt === n) return `${n} 条规则 · ${e.primary.latencyMs !== null ? `${e.primary.latencyMs}ms` : '延迟高'}`;
+    if (warnCnt > 0) return `${n} 条规则 · ${warnCnt} 条延迟高`;
+    const suffix = e.primary.latencyMs !== null ? `${e.primary.latencyMs}ms` : '未检测';
+    return `${n} 条规则 · ${suffix}`;
+  }
+
+  function layoutGraph() {
+    const cols = computed.columns;
+    const nodeRects = new Map();
+    // Tightened widths & gutters: 3-col (1112px) and 4-col (1140px) fit 100% inside 1440px viewport at scale=1.0!
+    const cardW = cols.length <= 3 ? 236 : 198;
+    const gutter = cols.length <= 3 ? 190 : 114;
+    const gapY = 12;
+    const startX = 16;
+    const headerY = 12;
+    const startY = 38;
+
+    let curX = startX;
+    cols.forEach((col, cIdx) => {
+      const w = cardW;
+      let y = startY;
+      col.x = curX; col.w = w; col.headerY = headerY;
+      col.nodes.forEach(n => {
+        const extList = computed.extByTargetSrv.get(n.id) || [];
+        const extRows = Math.min(2, extList.length) + (extList.length > 2 ? 1 : 0);
+        const hasExtra = (n.reasons && n.reasons.length > 0) || (computed.srvErrLinks.get(n.id) || 0) > 0 || (computed.srvWarnLinks.get(n.id) || 0) > 0 || state.showSources;
+        const h = (hasExtra ? 106 : 84) + (extRows > 0 ? (extRows * 25 + 6) : 0);
+        nodeRects.set(n.id, { id: n.id, kind: 'server', data: n, colIdx: cIdx, x: curX, y, w, h, cx: curX + w / 2, cy: y + h / 2 });
+        y += h + gapY;
+      });
+      col.minY = startY;
+      col.maxY = Math.max(startY + 54, y - gapY);
+      curX += w + gutter;
+    });
+
+    const maxH = Math.max(110, ...cols.map(c => c.maxY - startY));
+    cols.forEach(col => {
+      const h = col.maxY - startY;
+      if (h < maxH - 20) {
+        const shift = Math.round((maxH - h) / 2);
+        col.nodes.forEach(n => {
+          const id = (col.kind === 'server' || col.kind === 'ext') ? n.id : `${col.kind}:${n.id}`;
+          const r = nodeRects.get(id);
+          if (r) { r.y += shift; r.cy += shift; }
+        });
+        col.minY += shift; col.maxY += shift;
+      }
+    });
+
+    // Build edge paths first (so label placer knows ALL other edges' geometry!)
+    const outMap = new Map();
+    const inMap = new Map();
+    computed.visibleEdges.forEach(e => {
+      if (!outMap.has(e.fromId)) outMap.set(e.fromId, []);
+      if (!inMap.has(e.toId)) inMap.set(e.toId, []);
+      outMap.get(e.fromId).push(e);
+      inMap.get(e.toId).push(e);
+    });
+    outMap.forEach(l => l.sort((a, b) => (nodeRects.get(a.toId)?.cy || 0) - (nodeRects.get(b.toId)?.cy || 0)));
+    inMap.forEach(l => l.sort((a, b) => (nodeRects.get(a.fromId)?.cy || 0) - (nodeRects.get(b.fromId)?.cy || 0)));
+
+    const anchorY = (rect, list, edge) => {
+      const i = list.indexOf(edge);
+      const n = list.length;
+      if (n <= 1) return rect.cy;
+      const pad = 16;
+      return rect.y + pad + ((rect.h - pad * 2) * i) / (n - 1);
+    };
+
+    const globalMaxY = Math.max(...cols.map(c => c.maxY), 150);
+    let botLane = 0;
+
+    const rawEdges = [];
+    computed.visibleEdges.forEach(e => {
+      const src = nodeRects.get(e.fromId);
+      const dst = nodeRects.get(e.toId);
+      if (!src || !dst) return;
+      const x1 = src.x + src.w;
+      const y1 = anchorY(src, outMap.get(e.fromId), e);
+      const x2 = dst.x;
+      const y2 = anchorY(dst, inMap.get(e.toId), e);
+      const isSkip = dst.colIdx > src.colIdx + 1 || dst.colIdx < src.colIdx;
+      let pts;
+      if (!isSkip && x2 > x1 + 20) {
+        pts = Math.abs(y1 - y2) < 2
+          ? [{ x: x1, y: y1 }, { x: x2, y: y2 }]
+          : [{ x: x1, y: y1 }, { x: x1 + 18, y: y1 }, { x: x2 - 18, y: y2 }, { x: x2, y: y2 }];
+      } else {
+        const lane = botLane++;
+        const hy = globalMaxY + 16 + lane * 24;
+        const gx1 = x1 + 12 + (lane % 3) * 5;
+        const gx2 = x2 - 12 - (lane % 3) * 5;
+        pts = [{ x: x1, y: y1 }, { x: gx1, y: y1 }, { x: gx1, y: hy }, { x: gx2, y: hy }, { x: gx2, y: y2 }, { x: x2, y: y2 }];
+      }
+      rawEdges.push({ edge: e, pts, isSkip, x1, x2 });
+    });
+
+    // Helper: point at fraction t along polyline
+    const pointAtFrac = (pts, frac) => {
+      let tot = 0;
+      const lens = [0];
+      for (let i = 1; i < pts.length; i++) { tot += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); lens.push(tot); }
+      const target = tot * frac;
+      for (let i = 1; i < pts.length; i++) {
+        if (lens[i] >= target || i === pts.length - 1) {
+          const seg = lens[i] - lens[i - 1] || 1;
+          const f = (target - lens[i - 1]) / seg;
+          return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f };
+        }
+      }
+      return pts[0];
+    };
+
+    const allCardRects = [...nodeRects.values()];
+    const placedLabels = [];
+
+    const edgeGeoms = rawEdges.map((re, myIdx) => {
+      const e = re.edge;
+      const labelText = formatMergedEdgeLabel(e);
+
+      const hasFaultIcon = e.status === 'error';
+      const isBold = e.status === 'error' || e.status === 'warn';
+      const iconReserve = hasFaultIcon ? 22 : 10; // x=lb.x+10 r=5 -> right edge at +15, text starts >= +20!
+      const maxPillW = gutter - 12;
+      const maxTextW = Math.max(48, maxPillW - iconReserve - 8);
+      const displayText = fitLabelText(labelText, maxTextW, isBold);
+      const measuredW = measureLabelPx(displayText, isBold);
+      const lw = Math.min(maxPillW, Math.max(64, Math.ceil(measuredW + iconReserve + 12)));
+      const lh = 22;
+
+      const hitsCardsOrLabels = (rx, ry) => {
+        for (const c of allCardRects) {
+          if (rx < c.x + c.w + 3 && rx + lw > c.x - 3 && ry < c.y + c.h + 3 && ry + lh > c.y - 3) return true;
+        }
+        for (const pl of placedLabels) {
+          if (rx < pl.x + pl.w + 3 && rx + lw > pl.x - 3 && ry < pl.y + pl.h + 3 && ry + lh > pl.y - 3) return true;
+        }
+        return false;
+      };
+      const otherEdgeHitCount = (rx, ry) => {
+        const box = { x: rx - 2, y: ry - 2, w: lw + 4, h: lh + 4 };
+        let cnt = 0;
+        for (let oi = 0; oi < rawEdges.length; oi++) {
+          if (oi === myIdx) continue;
+          const opts = rawEdges[oi].pts;
+          for (let k = 1; k < opts.length; k++) {
+            if (segIntersectsRect(opts[k - 1].x, opts[k - 1].y, opts[k].x, opts[k].y, box)) { cnt++; break; }
+          }
+        }
+        return cnt;
+      };
+
+      // Candidate anchors strictly ON own edge first, then offset with short leader line
+      const fracs = re.isSkip ? [0.5, 0.42, 0.58, 0.35, 0.65] : [0.5, 0.36, 0.64, 0.28, 0.72];
+      let chosen = null;
+      let bestScore = Infinity;
+
+      for (const f of fracs) {
+        const pt = pointAtFrac(re.pts, f);
+        let rx = pt.x - lw / 2;
+        if (!re.isSkip) rx = Math.max(re.x1 + 5, Math.min(re.x2 - lw - 5, rx));
+        const ry = pt.y - lh / 2;
+        if (hitsCardsOrLabels(rx, ry)) continue;
+        const oh = otherEdgeHitCount(rx, ry);
+        const score = oh * 100 + Math.abs(f - 0.5) * 10;
+        if (score < bestScore) { bestScore = score; chosen = { x: rx, y: ry, w: lw, h: lh, text: displayText, fullText: labelText, leader: null }; }
+        if (oh === 0) break;
+      }
+
+      // If still overlapping another edge or blocked, try vertical offsets with short leader line
+      if (!chosen || bestScore >= 100) {
+        const anchor = pointAtFrac(re.pts, 0.5);
+        for (const dy of [-24, 24, -46, 46, -68, 68]) {
+          let rx = anchor.x - lw / 2;
+          if (!re.isSkip) rx = Math.max(re.x1 + 5, Math.min(re.x2 - lw - 5, rx));
+          const ry = anchor.y + dy - lh / 2;
+          if (hitsCardsOrLabels(rx, ry)) continue;
+          const oh = otherEdgeHitCount(rx, ry);
+          const score = oh * 100 + Math.abs(dy) * 0.5 + 15;
+          if (score < bestScore) {
+            bestScore = score;
+            chosen = { x: rx, y: ry, w: lw, h: lh, text: displayText, fullText: labelText, leader: { x1: anchor.x, y1: anchor.y, x2: rx + lw / 2, y2: ry + lh / 2 } };
+          }
+          if (oh === 0) break;
+        }
+      }
+
+      if (!chosen) {
+        const anchor = pointAtFrac(re.pts, 0.5);
+        let rx = anchor.x - lw / 2;
+        if (!re.isSkip) rx = Math.max(re.x1 + 5, Math.min(re.x2 - lw - 5, rx));
+        chosen = { x: rx, y: anchor.y - lh / 2, w: lw, h: lh, text: displayText, fullText: labelText, leader: null };
+      }
+
+      placedLabels.push(chosen);
+      return { edge: e, pts: re.pts, labelBox: chosen, isSkip: re.isSkip };
+    });
+
+    const maxX = Math.max(360, curX - gutter + 16);
+    const maxY = Math.max(globalMaxY + 12, ...edgeGeoms.map(eg => eg.labelBox.y + eg.labelBox.h + 8));
+    computed.layout = { nodeRects, edgeGeoms, sideEdges: [], bounds: { minX: 0, minY: 0, maxX, maxY } };
+  }
+
+  // =========================================================================
+  // 6. Rendering
+  // =========================================================================
+  function renderAll() {
+    recompute();
+    syncUrlParams();
+    renderSidebarBadges();
+    renderSummary();
+    renderToolbar();
+    renderMainArea();
+    renderMobileArea();
+  }
+
+  function renderSidebarBadges() {
+    const s = computed.summary;
+    document.getElementById('sb-online-text').textContent = `${s.onlineServers}/${s.totalServers}`;
+    document.getElementById('sb-online-dot').className = `dot ${s.totalServers === 0 ? 'dot-muted' : (s.onlineServers < s.totalServers ? 'dot-warn' : 'dot-ok')}`;
+    document.getElementById('sb-conns-badge').textContent = fmtInt(s.totalConns);
+    document.getElementById('sb-nodes-badge').textContent = String(s.totalServers);
+    const errB = document.getElementById('sb-err-badge');
+    const bad = s.counts.error + s.counts.warn;
+    errB.style.display = bad > 0 ? 'inline-flex' : 'none';
+    errB.textContent = String(bad);
+  }
+
+  function renderSummary() {
+    const el = document.getElementById('summary-card');
+    if (state.dsKey === 'F' || state.dsKey === 'G') { el.style.display = 'none'; return; }
+    el.style.display = 'flex';
+    const s = computed.summary;
+    const c = s.counts;
+    // No chip active by default! Only highlight when a specific filter is active.
+    const chip = (label, val, cls, filterStatus, isAbn) => {
+      const act = (filterStatus && filterStatus !== 'all' && state.status === filterStatus && !state.onlyAbnormal) || (isAbn && state.onlyAbnormal);
+      return `<button type="button" class="sum-chip ${cls} ${act ? 'active' : ''}" data-sum-status="${filterStatus || ''}" data-sum-abn="${isAbn ? '1' : ''}">
+        <span>${label}</span><strong class="mono">${val}</strong>
+      </button>`;
+    };
+
+    let partialHtml = '';
+    if (data.partialNodes.length > 0) {
+      partialHtml = `
+        <div class="partial-alert" id="partial-alert">
+          <div class="partial-alert-head">
+            <span><strong>${data.partialNodes.length} 台服务器未返回实时连接</strong>，速率与连接数可能偏低</span>
+            <button type="button" class="btn btn-xs" id="btn-toggle-partial">${state.partialExpanded ? '收起' : '查看详情'}</button>
+          </div>
+          ${state.partialExpanded ? `<div class="partial-list">${data.partialNodes.map(p => `<span class="badge badge-warning">${esc(p.name)} · ${esc(p.reason)}</span>`).join('')}</div>` : ''}
+        </div>`;
+    }
+
+    el.innerHTML = `
+      <div class="summary-row">
+        ${chip('服务器在线', `${s.onlineServers}/${s.totalServers}`, s.onlineServers < s.totalServers ? 'warn' : 'ok', 'all', false)}
+        <span class="sum-sep"></span>
+        ${chip('正常链路', c.ok, 'ok', 'ok', false)}
+        ${chip('延迟高', c.warn, c.warn > 0 ? 'warn' : '', 'warn', false)}
+        ${chip('故障', c.error, c.error > 0 ? 'err' : '', 'error', false)}
+        ${chip('未检测', c.unknown, '', 'unknown', false)}
+        <span class="sum-sep"></span>
+        ${chip('受影响订阅节点', s.affectedSubNodesCount, s.affectedSubNodesCount > 0 ? 'err' : '', '', true)}
+        <span class="sum-sep"></span>
+        <span class="sum-chip" style="cursor:default"><span>落地总速率</span><strong class="mono">${fmtRate(s.totalExitKib)}</strong></span>
+        <span class="sum-chip" style="cursor:default"><span>活跃连接</span><strong class="mono">${fmtInt(s.totalConns)}</strong></span>
+      </div>
+      ${partialHtml}
+    `;
+
+    el.querySelectorAll('[data-sum-status]').forEach(btn => {
+      btn.onclick = () => {
+        if (btn.dataset.sumAbn === '1') {
+          state.onlyAbnormal = !state.onlyAbnormal;
+          if (state.onlyAbnormal) state.status = 'all';
+        } else {
+          const st = btn.dataset.sumStatus;
+          state.onlyAbnormal = false;
+          state.status = (state.status === st && st !== 'all') ? 'all' : st;
+        }
+        renderAll();
+      };
+    });
+    const pt = el.querySelector('#btn-toggle-partial');
+    if (pt) pt.onclick = () => { state.partialExpanded = !state.partialExpanded; renderSummary(); };
+  }
+
+  function renderToolbar() {
+    document.getElementById('inp-search').value = state.search;
+    document.getElementById('btn-only-abnormal').classList.toggle('btn-active', state.onlyAbnormal);
+    document.getElementById('sel-status').value = state.status;
+    document.getElementById('sel-type').value = state.type;
+    document.getElementById('btn-clear-filters').style.display = hasActiveFilter() ? 'inline-flex' : 'none';
+    document.querySelectorAll('#seg-view button').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+
+    const selT = document.getElementById('sel-trace');
+    selT.innerHTML = `<option value="">路径追踪：全部</option>`
+      + (data.subNodes.length ? `<optgroup label="订阅节点">${data.subNodes.map(sn => `<option value="sn:${sn.id}" ${state.trace === 'sn:' + sn.id ? 'selected' : ''}>${esc(sn.name)}</option>`).join('')}</optgroup>` : '')
+      + (data.users.length ? `<optgroup label="用户">${data.users.map(u => `<option value="u:${u.id}" ${state.trace === 'u:' + u.id ? 'selected' : ''}>用户：${esc(u.name)}</option>`).join('')}</optgroup>` : '');
+  }
+
+  function renderMainArea() {
+    const area = document.getElementById('main-area');
+
+    if (state.dsKey === 'E') {
+      area.innerHTML = `<div class="card"><div class="state-center"><h3>尚无服务器</h3><p>请先在「服务器」页面添加并接入至少一台 Agent 服务器，接入后这里将自动展示拓扑关系与链路状态。</p><button class="btn btn-primary" onclick="showToast('将跳转到「服务器」页面新建服务器')">前往添加服务器</button></div></div>`;
+      return;
+    }
+    if (state.dsKey === 'F') {
+      area.innerHTML = `<div class="card card-body" style="display:flex;flex-direction:column;gap:14px"><div class="skel" style="width:28%;height:18px"></div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px"><div class="skel" style="height:180px"></div><div class="skel" style="height:180px"></div><div class="skel" style="height:180px"></div></div><div class="skel" style="height:120px"></div></div>`;
+      return;
+    }
+    if (state.dsKey === 'G') {
+      area.innerHTML = `<div class="card"><div class="state-center"><span class="badge badge-destructive">接口请求失败</span><h3>无法获取网络拓扑数据</h3><p>主控接口返回服务暂不可用（演示状态），请检查主控运行状态后重试。</p><button class="btn btn-primary" id="btn-retry-g">重新加载</button></div></div>`;
+      area.querySelector('#btn-retry-g').onclick = () => switchDataset('B');
+      return;
+    }
+
+    if (state.dsKey === 'C' || (data.links.length === 0 && data.servers.length > 0)) {
+      area.innerHTML = `
+        <div class="card desktop-graph-card">
+          <div class="card-header">
+            <div><h2 class="card-title">转发拓扑</h2><div style="font-size:12px;color:var(--muted-foreground);margin-top:2px">当前服务器均为直连模式，尚未配置中转、多跳或链式出站链路</div></div>
+            <button class="btn btn-primary btn-sm" onclick="showToast('将跳转到「转发」页面新建转发')">新建转发</button>
+          </div>
+          <div class="table-wrap"><table class="zp-table">
+            <thead><tr><th>状态</th><th>服务器</th><th>地址</th><th>Agent 版本</th><th>CPU / 内存</th><th>当前速率 ↑/↓</th><th>连接数</th><th>入站</th></tr></thead>
+            <tbody>${data.servers.map(s => `<tr>
+              <td><span class="badge ${s.online ? (s.reasons.length ? 'badge-warning' : 'badge-success') : 'badge-destructive'}">${s.online ? (s.reasons[0] || '在线') : '离线'}</span></td>
+              <td><div style="display:flex;align-items:center;gap:6px;font-weight:600">${FLAGS[s.region] || ''}${esc(s.name)}</div></td>
+              <td class="mono">${esc(s.addr)}</td><td class="mono">${esc(s.ver)}</td>
+              <td class="mono">${s.online ? `${s.cpu}% / ${s.mem}%` : '—'}</td>
+              <td class="mono">${s.online ? `↑${fmtRateShort(s.upKib)} / ↓${fmtRateShort(s.downKib)}` : '—'}</td>
+              <td class="mono">${s.online ? fmtInt(s.conns) : '—'}</td>
+              <td style="font-size:12px;color:var(--muted-foreground)">${esc(s.inbounds.join('、'))}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </div>`;
+      return;
+    }
+
+    if (state.view === 'table') {
+      const showPanel = state.selected && !state.panelCollapsed;
+      area.innerHTML = `
+        <div class="card desktop-table-card">
+          <div class="card-header">
+            <h2 class="card-title">链路明细表（${computed.filteredLinks.length}）</h2>
+            <span style="font-size:12px;color:var(--muted-foreground)">默认按故障优先排序，点击表头可切换排序，点击行查看详情</span>
+          </div>
+          <div class="topo-workspace">
+            <div style="flex:1;min-width:0">${renderLinksTableHtml(computed.filteredLinks)}</div>
+            <aside class="detail-panel ${showPanel ? '' : 'hidden'}" id="detail-panel"></aside>
+          </div>
+        </div>`;
+      bindTableEvents(area);
+      if (showPanel) renderDetailPanel(area.querySelector('#detail-panel'));
+      return;
+    }
+
+    layoutGraph();
+    const showDetailPanel = state.selected && !state.panelCollapsed;
+    const showDestPanel = state.showDests && !showDetailPanel;
+    const anomalies = computed.filteredLinks.filter(l => l.status === 'error' || l.status === 'warn');
+
+    area.innerHTML = `
+      <div class="card desktop-graph-card">
+        <div class="card-header">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">
+            <h2 class="card-title">转发拓扑</h2>
+            <div style="display:inline-flex;align-items:center;gap:10px;font-size:12px;color:var(--muted-foreground)">
+              <span style="display:inline-flex;align-items:center;gap:4px"><span class="dot dot-ok"></span>正常</span>
+              <span style="display:inline-flex;align-items:center;gap:4px"><span class="dot dot-warn"></span>延迟高/丢包</span>
+              <span style="display:inline-flex;align-items:center;gap:4px"><span class="dot dot-err"></span>故障</span>
+              <span style="display:inline-flex;align-items:center;gap:4px"><span class="dot dot-muted"></span>未检测</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <label class="switch-wrap" id="sw-sources"><span class="switch-track ${state.showSources ? 'on' : ''}"><span class="switch-thumb"></span></span><span>显示访客来源</span></label>
+            <label class="switch-wrap" id="sw-dests"><span class="switch-track ${state.showDests ? 'on' : ''}"><span class="switch-thumb"></span></span><span>显示目的服务</span></label>
+            <span style="width:1px;height:16px;background:var(--border)"></span>
+            <button class="btn btn-xs" id="btn-z-out" aria-label="缩小">−</button>
+            <button class="btn btn-xs" id="btn-z-in" aria-label="放大">+</button>
+            <button class="btn btn-xs" id="btn-z-fit">适应</button>
+            ${state.selected ? `<button class="btn btn-xs" id="btn-toggle-dp">${state.panelCollapsed ? '展开详情' : '收起右侧'}</button>` : ''}
+          </div>
+        </div>
+
+        ${computed.traceInfo && computed.traceInfo.kind === 'subnode' ? renderTraceBarHtml(computed.traceInfo.subNode) : ''}
+
+        <div class="topo-workspace">
+          ${state.showSources ? renderSourceListPanelHtml() : ''}
+          <div class="graph-col">
+            <div class="graph-stage-wrap">
+              <div class="graph-stage" id="graph-stage">
+                <div class="graph-canvas-sizer" id="graph-sizer">
+                  <div class="graph-world" id="graph-world"></div>
+                </div>
+              </div>
+              <div class="scroll-right-hint" id="scroll-right-hint">
+                <button type="button" class="scroll-right-btn" id="btn-scroll-right" aria-label="向右滚动查看更多服务器" title="向右滚动查看更多">›</button>
+              </div>
+            </div>
+            ${computed.foldedNormalCount > 0 ? `
+              <div class="fold-banner">
+                <span>为保持图面清晰，已折叠 <strong>${computed.foldedNormalCount}</strong> 条正常链路（完整列表可在「链路表」查看）</span>
+                <button class="btn btn-xs" id="btn-expand-d">展开全部链路</button>
+              </div>` : (state.expandAllD && computed.allMergedEdges.length > 22 ? `
+              <div class="fold-banner">
+                <span>当前已展开全部 ${computed.allMergedEdges.length} 条链路</span>
+                <button class="btn btn-xs" id="btn-collapse-d">折叠正常链路</button>
+              </div>` : '')}
+            ${computed.standaloneServers.length > 0 ? `
+              <div class="standalone-strip">
+                <span style="font-weight:600;color:var(--foreground-secondary)">独立服务器（无转发链路）：</span>
+                ${computed.standaloneServers.map(s => `
+                  <button type="button" class="standalone-chip ${state.selected?.kind === 'server' && state.selected.id === s.id ? 'selected' : ''}" data-standalone="${s.id}">
+                    <span class="dot ${s.online ? 'dot-ok' : 'dot-muted'}"></span>
+                    ${FLAGS[s.region] || ''}
+                    <span>${esc(s.name)}</span>
+                    <span class="mono" style="color:var(--muted-foreground)">${fmtRateShort((s.upKib || 0) + (s.downKib || 0))}</span>
+                  </button>
+                `).join('')}
+              </div>` : ''}
+          </div>
+          ${showDetailPanel ? `<aside class="detail-panel" id="detail-panel"></aside>` : (showDestPanel ? renderDestListPanelHtml() : '')}
+        </div>
+      </div>
+
+      <div class="card desktop-table-card">
+        <div class="card-header">
+          <h2 class="card-title">异常链路${anomalies.length > 0 ? `（${anomalies.length}）` : ''}</h2>
+          <button class="btn btn-xs" id="btn-goto-full-table">查看全部 ${computed.filteredLinks.length} 条链路 →</button>
+        </div>
+        ${anomalies.length === 0
+          ? `<div class="all-ok-strip"><span class="dot dot-ok"></span><strong>全部链路正常</strong><span style="color:var(--muted-foreground)">当前筛选范围内无故障或高延迟链路</span></div>`
+          : renderLinksTableHtml(anomalies)}
+      </div>
+    `;
+
+    populateGraphWorld(area.querySelector('#graph-world'));
+    applyReadableLayoutAndScroll(area.querySelector('#graph-stage'));
+    bindGraphEvents(area);
+    bindTableEvents(area);
+    if (showDetailPanel) renderDetailPanel(area.querySelector('#detail-panel'));
+  }
+
+  function renderSourceListPanelHtml() {
+    let listUsers = computed.activeUsers;
+    let filterLabel = '';
+    if (state.selected?.kind === 'server') {
+      const s = computed.srvMap.get(state.selected.id);
+      if (s) {
+        const relLinks = new Set(computed.allLinks.filter(l => l.fromId === s.id || l.toId === s.id).map(l => l.id));
+        listUsers = listUsers.filter(u => u.firstHopId === s.id || u.exitId === s.id || (u.viaLinkIds || []).some(id => relLinks.has(id)));
+        filterLabel = s.name;
+      }
+    } else if (state.selected?.kind === 'edge') {
+      const eg = computed.allMergedEdges.find(e => e.key === state.selected.edgeKey);
+      if (eg) {
+        const lSet = new Set(eg.links.map(l => l.id));
+        listUsers = listUsers.filter(u => (u.viaLinkIds || []).some(id => lSet.has(id)));
+        filterLabel = eg.primary.name;
+      }
+    }
+
+    const totalC = listUsers.reduce((a, u) => a + u.conns, 0);
+    const totalK = listUsers.reduce((a, u) => a + u.kibps, 0);
+
+    let bodyHtml = '';
+    if (listUsers.length === 0) {
+      bodyHtml = `<div style="padding:20px 12px;text-align:center;font-size:12px;color:var(--muted-foreground)">当前没有在线用户</div>`;
+    } else if (state.sourceMode === 'region') {
+      const regMap = new Map();
+      listUsers.forEach(u => u.sources.forEach(src => {
+        let r = regMap.get(src.regionLabel);
+        if (!r) r = { name: src.regionLabel, region: src.region, conns: 0, kibps: 0, users: new Set() };
+        r.conns += src.conns; r.kibps += src.kibps; r.users.add(u.id);
+        regMap.set(src.regionLabel, r);
+      }));
+      const regs = [...regMap.values()].sort((a, b) => b.kibps - a.kibps);
+      bodyHtml = regs.map(r => `
+        <div class="sl-row" style="cursor:default">
+          <div class="sl-row-top">
+            <span style="display:inline-flex;align-items:center;gap:5px;font-weight:600">${FLAGS[r.region] || ''}${esc(r.name)}</span>
+            <span class="mono" style="font-weight:600">${fmtRateShort(r.kibps)}</span>
+          </div>
+          <div class="sl-row-sub">
+            <span>${r.users.size} 位用户</span>
+            <span class="mono">${fmtInt(r.conns)} 连接</span>
+          </div>
+        </div>`).join('');
+    } else {
+      const sorted = [...listUsers].sort((a, b) => b.kibps - a.kibps);
+      const vis = (sorted.length > 10 && !state.expandOtherUsers) ? sorted.slice(0, 10) : sorted;
+      bodyHtml = vis.map(u => {
+        const mainSrc = u.sources[0];
+        const subDesc = mainSrc.kind === 'direct'
+          ? `${mainSrc.regionLabel} · ${mainSrc.isp}`
+          : (mainSrc.kind === 'recent_port' ? `${mainSrc.regionLabel} · 最近来源` : mainSrc.isp);
+        const isAct = state.selected?.kind === 'user' && state.selected.id === u.id;
+        return `<button type="button" class="sl-row ${isAct ? 'active' : ''}" data-sl-user="${u.id}">
+          <div class="sl-row-top">
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.name)}</strong>
+            <span class="mono" style="font-weight:600;flex-shrink:0">${fmtRateShort(u.kibps)}</span>
+          </div>
+          <div class="sl-row-sub">
+            <span title="${esc(subDesc)}">${FLAGS[mainSrc.region] || ''} ${esc(subDesc)}</span>
+            <span class="mono" style="flex-shrink:0">${fmtInt(u.conns)} 连接</span>
+          </div>
+        </button>`;
+      }).join('');
+      if (sorted.length > 10) {
+        const rest = sorted.slice(10);
+        const restC = rest.reduce((a, u) => a + u.conns, 0);
+        const restK = rest.reduce((a, u) => a + u.kibps, 0);
+        bodyHtml += `<button type="button" class="sl-row" id="btn-sl-other" style="background:var(--muted)">
+          <div class="sl-row-top"><span style="color:var(--primary-ink);font-weight:600">${state.expandOtherUsers ? '收起其他用户 ▴' : `其他 ${rest.length} 个用户 ▾`}</span><span class="mono">${fmtRateShort(restK)}</span></div>
+          <div class="sl-row-sub"><span>点击${state.expandOtherUsers ? '折叠' : '查看全部'}</span><span class="mono">${fmtInt(restC)} 连接</span></div>
+        </button>`;
+      }
+    }
+
+    return `
+      <aside class="source-list-panel" id="source-list-panel" aria-label="访客来源列表">
+        <div class="sl-head">
+          <div class="sl-head-top">
+            <strong style="font-size:12.5px">访客来源</strong>
+            <div class="seg" id="seg-src-mode">
+              <button type="button" data-sm="user" class="${state.sourceMode === 'user' ? 'active' : ''}">按用户</button>
+              <button type="button" data-sm="region" class="${state.sourceMode === 'region' ? 'active' : ''}">按地区</button>
+            </div>
+          </div>
+          <div class="sl-totals mono"><span>合计 ${fmtInt(totalC)} 连接</span><span>${fmtRate(totalK)}</span></div>
+          ${data.partialNodes.length ? `<span class="badge badge-warning badge-xs">数据不完整（部分未返回）</span>` : ''}
+          ${filterLabel ? `<div class="sl-filter-tag"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">已按 ${esc(filterLabel)} 筛选</span><button type="button" id="btn-sl-clear-filter" style="border:none;background:transparent;cursor:pointer;color:inherit;font-weight:600;padding:0">✕</button></div>` : ''}
+        </div>
+        <div class="sl-body">${bodyHtml}</div>
+      </aside>`;
+  }
+
+  function renderDestListPanelHtml() {
+    const totalK = data.dests.reduce((a, d) => a + d.kibps, 0);
+    return `
+      <aside class="detail-panel" id="dest-list-panel" style="width:260px" aria-label="目的服务列表">
+        <div class="dp-head">
+          <div><div class="dp-title">目的服务</div><div class="dp-sub mono">全网出站 · ${fmtRate(totalK)}</div></div>
+          <button class="btn btn-ghost btn-icon" id="btn-close-dests" aria-label="关闭目的服务">✕</button>
+        </div>
+        <div class="sl-body">
+          ${data.dests.map(d => `<div class="sl-row" style="cursor:default">
+            <div class="sl-row-top"><strong>${esc(d.name)}</strong><span class="mono" style="font-weight:600">${fmtRateShort(d.kibps)}</span></div>
+            <div class="sl-row-sub"><span class="mono">${fmtInt(d.conns)} 连接</span><span class="mono">${d.share}%</span></div>
+          </div>`).join('')}
+        </div>
+      </aside>`;
+  }
+
+  // Path trace: fault is marked BETWEEN two hops ("GZ:20001 —✕ 连接被拒绝→ HK:443"), never blaming healthy origin!
+  function renderTraceBarHtml(sn) {
+    let totalLat = 0;
+    let failed = false;
+    const parts = [`<span class="trace-hop"><strong>客户端</strong></span>`];
+
+    sn.linkIds.forEach((lid, idx) => {
+      const l = computed.allLinks.find(x => x.id === lid);
+      if (!l) return;
+
+      // First hop node (before link)
+      if (idx === 0) {
+        parts.push(`<span style="color:var(--muted-subtle)">→</span>`);
+        if (l.fromIsExt) {
+          parts.push(`<span class="trace-hop ext"><span class="badge badge-xs">外部</span><strong>${esc(l.fromNode.name)}</strong><span class="mono">${esc(l.fromNode.addr)}:${l.listenPort}</span></span>`);
+        } else {
+          const originOff = l.fromNode && l.fromNode.online === false;
+          parts.push(`<span class="trace-hop ${originOff ? 'err' : ''}"><span class="dot ${originOff ? 'dot-err' : 'dot-ok'}"></span><strong>${esc(formatLinkOrigin(l))}</strong>${originOff ? '<span>离线</span>' : ''}</span>`);
+          if (originOff) failed = true;
+        }
+      }
+
+      // Connector segment between this hop and next hop
+      if (failed) {
+        parts.push(`<span class="trace-link-seg">— 未到达 →</span>`);
+      } else if (l.type === 'external') {
+        parts.push(`<span class="trace-link-seg">— 未检测 →</span>`);
+      } else if (l.status === 'error') {
+        failed = true;
+        parts.push(`<span class="trace-link-seg err">— ✕ ${esc(l.errorReason)} →</span>`);
+      } else if (l.status === 'warn') {
+        if (l.latencyMs !== null) totalLat += l.latencyMs;
+        parts.push(`<span class="trace-link-seg warn mono">— ${l.latencyMs}ms${l.lossPct ? ` · ${l.lossPct}%丢包` : ''} →</span>`);
+      } else if (l.status === 'unknown') {
+        parts.push(`<span class="trace-link-seg">— 未检测 →</span>`);
+      } else {
+        if (l.latencyMs !== null) totalLat += l.latencyMs;
+        parts.push(`<span class="trace-link-seg ok mono">— ${l.latencyMs}ms →</span>`);
+      }
+
+      // Target hop node
+      const isLast = idx === sn.linkIds.length - 1;
+      const nextLink = !isLast ? computed.allLinks.find(x => x.id === sn.linkIds[idx + 1]) : null;
+      const targetLabel = isLast
+        ? `出口 ${esc(l.toSrv?.name || l.targetAddr)} (${esc(l.targetAddr)})`
+        : (nextLink && nextLink.type === 'chain'
+            ? `${esc(l.toSrv?.name || l.toId)} · ${esc(nextLink.outboundName)}`
+            : `${esc(l.toSrv?.name || l.toId)}:${nextLink ? nextLink.listenPort : l.targetPort}`);
+
+      if (failed) {
+        parts.push(`<span class="trace-hop unreached"><strong>${targetLabel}</strong><span>未到达</span></span>`);
+      } else {
+        parts.push(`<span class="trace-hop"><span class="dot dot-ok"></span><strong>${targetLabel}</strong>${isLast ? '<span class="badge badge-success badge-xs">正常</span>' : ''}</span>`);
+      }
+    });
+
+    return `
+      <div class="trace-bar" id="trace-bar">
+        <div class="trace-top">
+          <div><strong>路径追踪：${esc(sn.name)}</strong></div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="mono">${failed ? '<strong style="color:var(--destructive)">链路中断</strong>' : `累计延迟 <strong>${totalLat} ms</strong>`}</span>
+            <button type="button" class="btn btn-xs" id="btn-clear-trace">清除追踪</button>
+          </div>
+        </div>
+        <div class="trace-hops">${parts.join('')}</div>
+      </div>`;
+  }
+
+  function populateGraphWorld(world) {
+    const { nodeRects, edgeGeoms, bounds } = computed.layout;
+    const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const colorOf = (st) => cssVar(st === 'error' ? '--line-err' : st === 'warn' ? '--line-warn' : st === 'ok' ? '--line-ok' : st === 'disabled' ? '--line-disabled' : '--line-unknown');
+
+    const selNodeId = state.selected?.kind === 'server' ? state.selected.id : null;
+    const selExtId = state.selected?.kind === 'ext' ? state.selected.id : null;
+    const activeUserId = state.hoveredUserId || (state.selected?.kind === 'user' ? state.selected.id : null);
+    const activeUserObj = activeUserId ? computed.activeUsers.find(u => u.id === activeUserId) : null;
+    const activeUserLinkSet = activeUserObj ? new Set(activeUserObj.viaLinkIds || []) : null;
+    const activeUserSrvSet = activeUserObj ? (() => {
+      const s = new Set();
+      if (computed.srvMap.has(activeUserObj.firstHopId)) s.add(activeUserObj.firstHopId);
+      if (computed.srvMap.has(activeUserObj.exitId)) s.add(activeUserObj.exitId);
+      (activeUserObj.viaLinkIds || []).forEach(lid => {
+        const l = computed.allLinks.find(x => x.id === lid);
+        if (l) {
+          if (computed.srvMap.has(l.fromId)) s.add(l.fromId);
+          if (computed.srvMap.has(l.toId)) s.add(l.toId);
+        }
+      });
+      return s;
+    })() : null;
+    // First Agent server the user enters (either direct firstHopId or target of external entry firstHopId)
+    const activeUserEntrySrvId = activeUserObj ? (() => {
+      if (computed.srvMap.has(activeUserObj.firstHopId)) return activeUserObj.firstHopId;
+      const extLink = computed.allLinks.find(l => l.fromId === activeUserObj.firstHopId);
+      return extLink ? extLink.toId : null;
+    })() : null;
+    const selEdgeKey = state.selected?.kind === 'edge' ? state.selected.edgeKey : null;
+
+    const markerDefs = ['ok', 'warn', 'error', 'unknown', 'disabled'].map(st =>
+      `<marker id="arr-${st}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${colorOf(st)}"/></marker>`
+    ).join('');
+
+    // Resolve effective status & label per edge (when a user is selected/hovered, reflect their actual rule!)
+    const resolveEdgeDisplay = (eg) => {
+      const e = eg.edge;
+      const isUserRel = !activeUserLinkSet || e.links.some(l => activeUserLinkSet.has(l.id));
+      let effStatus = e.status;
+      let effLb = eg.labelBox;
+      if (activeUserObj && isUserRel) {
+        const userLinks = e.links.filter(l => activeUserLinkSet.has(l.id));
+        let effFullText = eg.labelBox.fullText || eg.labelBox.text;
+        if (activeUserObj.multiRuleAmbiguous && e.links.length > 1) {
+          effStatus = 'unknown';
+          effFullText = '无法区分具体规则';
+        } else if (userLinks.length === 1) {
+          effStatus = userLinks[0].status;
+          effFullText = formatSingleLinkLabel(userLinks[0]);
+        } else if (userLinks.length > 1) {
+          const uErr = userLinks.filter(l => l.status === 'error').length;
+          const uWarn = userLinks.filter(l => l.status === 'warn').length;
+          effStatus = uErr > 0 ? 'error' : (uWarn > 0 ? 'warn' : (userLinks.some(l => l.status === 'ok') ? 'ok' : 'unknown'));
+          effFullText = formatMergedEdgeLabel({ links: userLinks, primary: userLinks[0] });
+        }
+        const hasF = effStatus === 'error';
+        const isB = effStatus === 'error' || effStatus === 'warn';
+        const iconRes = hasF ? 22 : 10;
+        const maxPW = Math.max(eg.labelBox.w, (computed.columns.length <= 3 ? 190 : 114) - 12);
+        const maxTW = Math.max(48, maxPW - iconRes - 8);
+        const effText = fitLabelText(effFullText, maxTW, isB);
+        const mW = measureLabelPx(effText, isB);
+        const newW = Math.min(maxPW, Math.max(64, Math.ceil(mW + iconRes + 12)));
+        const cx = eg.labelBox.x + eg.labelBox.w / 2;
+        effLb = { ...eg.labelBox, x: cx - newW / 2, w: newW, text: effText, fullText: effFullText };
+      }
+      return { effStatus, effLb, isUserRel };
+    };
+
+    const edgeLinesSvg = edgeGeoms.map(eg => {
+      const e = eg.edge;
+      const { effStatus, isUserRel } = resolveEdgeDisplay(eg);
+      const col = colorOf(effStatus);
+      const isSel = selEdgeKey === e.key;
+      const isRel = !selNodeId || e.fromId === selNodeId || e.toId === selNodeId;
+      const op = (selEdgeKey && !isSel) || (selNodeId && !isRel) || (activeUserLinkSet && !isUserRel) ? 0.2 : 1;
+      const dash = effStatus === 'unknown' ? '5 4' : (effStatus === 'disabled' ? '2 3' : '');
+      const d = eg.pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+      const leaderSvg = eg.labelBox.leader
+        ? `<line x1="${eg.labelBox.leader.x1.toFixed(1)}" y1="${eg.labelBox.leader.y1.toFixed(1)}" x2="${eg.labelBox.leader.x2.toFixed(1)}" y2="${eg.labelBox.leader.y2.toFixed(1)}" stroke="${col}" stroke-width="1" stroke-dasharray="2 2"/>`
+        : '';
+      return `<g opacity="${op}" data-edge-line="${esc(e.key)}" data-eff-status="${effStatus}">
+        <path class="edge-hit" d="${d}" fill="none" stroke="transparent" stroke-width="12" data-edge-hit="${esc(e.key)}"/>
+        <path d="${d}" fill="none" stroke="${col}" stroke-width="${isSel ? 2.4 : (effStatus === 'error' ? 2 : 1.5)}" ${dash ? `stroke-dasharray="${dash}"` : ''} marker-end="url(#arr-${effStatus})"/>
+        ${leaderSvg}
+      </g>`;
+    }).join('');
+
+    const edgeLabelsSvg = edgeGeoms.map(eg => {
+      const e = eg.edge;
+      const { effStatus, effLb: lb, isUserRel } = resolveEdgeDisplay(eg);
+      const isSel = selEdgeKey === e.key;
+      const isRel = !selNodeId || e.fromId === selNodeId || e.toId === selNodeId;
+      const op = (selEdgeKey && !isSel) || (selNodeId && !isRel) || (activeUserLinkSet && !isUserRel) ? 0.2 : 1;
+      const pillBg = effStatus === 'error' ? cssVar('--pill-err-bg') : effStatus === 'warn' ? cssVar('--pill-warn-bg') : cssVar('--card');
+      const pillBd = isSel ? cssVar('--primary') : (effStatus === 'error' ? cssVar('--destructive-border') : effStatus === 'warn' ? cssVar('--warning-border') : cssVar('--border-strong'));
+      const pillFg = effStatus === 'error' ? cssVar('--destructive') : effStatus === 'warn' ? cssVar('--warning') : cssVar('--foreground-secondary');
+      const hasFault = effStatus === 'error';
+      const faultMark = hasFault
+        ? `<g class="fault-icon" transform="translate(${(lb.x + 10).toFixed(1)}, ${(lb.y + lb.h / 2).toFixed(1)})"><circle r="5" fill="${cssVar('--destructive')}" /><path d="M-2 -2 L2 2 M2 -2 L-2 2" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></g>`
+        : '';
+      // Strictly place text in [lb.x + 20, lb.x + lb.w - 4] when fault icon is present (zero icon overlap!)
+      const textX = hasFault ? (lb.x + 20 + (lb.w - 24) / 2) : (lb.x + lb.w / 2);
+
+      return `<g opacity="${op}" data-edge-key="${esc(e.key)}" data-eff-status="${effStatus}">
+        <g class="edge-label-g" data-edge-hit="${esc(e.key)}">
+          <title>${esc(lb.fullText || lb.text)}</title>
+          <rect x="${lb.x.toFixed(1)}" y="${lb.y.toFixed(1)}" width="${lb.w.toFixed(1)}" height="${lb.h.toFixed(1)}" rx="4" fill="${pillBg}" stroke="${pillBd}" stroke-width="${isSel ? 1.5 : 1}"/>
+          ${faultMark}
+          <text x="${textX.toFixed(1)}" y="${(lb.y + lb.h / 2 + 3.8).toFixed(1)}" text-anchor="middle" font-size="11" font-family="var(--font-mono)" font-weight="${effStatus === 'error' || effStatus === 'warn' ? '600' : '500'}" fill="${pillFg}">${esc(lb.text)}</text>
+        </g>
+      </g>`;
+    }).join('');
+
+    let html = `<svg class="graph-svg" width="${bounds.maxX}" height="${bounds.maxY}"><defs>${markerDefs}</defs><g class="edges-lines-layer">${edgeLinesSvg}</g><g class="edges-labels-layer">${edgeLabelsSvg}</g></svg>`;
+
+    computed.columns.forEach(col => {
+      html += `<div class="col-label" style="left:${col.x}px;top:${col.headerY}px;width:${col.w}px"><span>${esc(col.title)}</span><span class="mono" style="color:var(--muted-subtle)">${col.nodes.length}</span></div>`;
+    });
+
+    nodeRects.forEach(r => {
+      const s = r.data;
+      const isSel = selNodeId === s.id;
+      const ownWarn = s.online && s.reasons.length > 0;
+      const stCls = !s.online ? 'srv-offline' : (ownWarn ? 'srv-warn' : '');
+      const dotCls = !s.online ? 'dot-muted' : (ownWarn ? 'dot-warn' : 'dot-ok');
+      const errCnt = computed.srvErrLinks.get(s.id) || 0;
+      const warnCnt = computed.srvWarnLinks.get(s.id) || 0;
+      const dimByEdge = selEdgeKey && !computed.visibleEdges.some(e => e.key === selEdgeKey && (e.fromId === s.id || e.toId === s.id));
+      const dimByUser = activeUserSrvSet && !activeUserSrvSet.has(s.id);
+      const isUserEntryHere = activeUserEntrySrvId === s.id;
+
+      // Attached external entries (first 2 + "另外 N 个")
+      const extList = computed.extByTargetSrv.get(s.id) || [];
+      let extHtml = '';
+      if (extList.length > 0) {
+        const shown = extList.slice(0, 2);
+        extHtml = `<div class="ext-attach-list">${shown.map(el => {
+          const x = el.fromNode;
+          const xSel = selExtId === x.id;
+          const xDim = activeUserObj && activeUserObj.firstHopId !== x.id;
+          return `<div class="ext-attach ${xSel ? 'selected' : ''} ${xDim ? 'dimmed' : ''}" data-ext-attach="${x.id}" title="${esc(x.name)} ${esc(x.addr)}:${x.port} → :${el.targetPort}（主控无法检测外部服务器）">
+            <span class="ext-attach-text mono">外部 ${esc(x.addr)}:${x.port}→:${el.targetPort}</span>
+            <span style="flex-shrink:0;color:var(--muted-subtle)">未检测</span>
+          </div>`;
+        }).join('')}${extList.length > 2 ? `<div class="ext-attach" style="justify-content:center;color:var(--muted-foreground)">另外 ${extList.length - 2} 个外部入口</div>` : ''}</div>`;
+      }
+
+      const footerItems = [];
+      if (isUserEntryHere) footerItems.push(`<span class="badge badge-xs badge-teal">从这里进入</span>`);
+      s.reasons.forEach(rs => footerItems.push(`<span class="badge badge-xs ${rs === '离线' ? 'badge-destructive' : 'badge-warning'}">${esc(rs)}</span>`));
+      if (s.online && errCnt > 0) footerItems.push(`<span class="g-note-err">${errCnt} 条链路故障</span>`);
+      else if (s.online && warnCnt > 0) footerItems.push(`<span class="g-note-warn">${warnCnt} 条链路延迟高</span>`);
+
+      html += `<div class="g-card ${stCls} ${isSel ? 'selected' : ''} ${(dimByEdge || dimByUser) ? 'dimmed' : ''}" data-node-id="${s.id}" tabindex="0" role="button" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">
+        ${extHtml}
+        <div class="g-row">
+          <div class="g-name-wrap"><span class="dot ${dotCls}"></span>${FLAGS[s.region] || ''}<span class="g-name">${esc(s.name)}</span></div>
+          <span class="mono" style="font-size:11px;color:var(--muted-subtle);flex-shrink:0">${esc(s.ver)}</span>
+        </div>
+        <div class="g-row">
+          <span class="g-sub mono" style="display:inline-flex;align-items:center;gap:3px">${esc(s.addr)}<button type="button" class="g-copy-btn" data-copy="${esc(s.addr)}" aria-label="复制地址" title="复制地址"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></span>
+          <span class="g-sub mono">${s.online ? `CPU ${s.cpu}% · 内存 ${s.mem}%` : '离线'}</span>
+        </div>
+        <div class="g-row">
+          <span class="g-sub mono">${s.online ? `↑${fmtRateShort(s.upKib)} ↓${fmtRateShort(s.downKib)}` : '—'}</span>
+          <span class="g-sub mono">${s.online ? `${fmtInt(s.conns)} 连接` : '0 连接'}</span>
+        </div>
+        ${footerItems.length ? `<div class="g-reasons">${footerItems.join('')}</div>` : ''}
+      </div>`;
+    });
+
+    world.innerHTML = html;
+  }
+
+  function updateScrollHint(stage) {
+    if (!stage) return;
+    const hint = document.getElementById('scroll-right-hint');
+    if (!hint) return;
+    const hasMoreRight = stage.scrollWidth > stage.clientWidth + 4 && (stage.scrollLeft + stage.clientWidth < stage.scrollWidth - 4);
+    hint.classList.toggle('visible', hasMoreRight);
+  }
+
+  // Dynamic stage height (180~580px, top/bottom padding <= 24px) + min readable scale >= 0.96 + auto-scroll to selected!
+  function applyReadableLayoutAndScroll(stage, customScale = null) {
+    if (!stage || !computed.layout) return;
+    const sizer = stage.querySelector('#graph-sizer');
+    const world = stage.querySelector('#graph-world');
+    const b = computed.layout.bounds;
+    const sw = stage.clientWidth || 900;
+
+    let scale = customScale;
+    if (scale === null) {
+      const fitW = (sw - 24) / Math.max(200, b.maxX);
+      scale = Math.max(MIN_READABLE_SCALE, Math.min(1.04, fitW));
+    }
+    state.camScale = scale;
+
+    const scaledW = Math.ceil(b.maxX * scale);
+    const scaledH = Math.ceil(b.maxY * scale);
+    // Dynamic stage height: tightly wraps content (no large empty top/bottom bands!), capped at 580px
+    const stageH = Math.max(180, Math.min(580, scaledH + 16));
+    stage.style.height = `${stageH}px`;
+
+    const padX = Math.max(12, Math.floor((sw - scaledW) / 2));
+    const padY = Math.max(6, Math.floor((stageH - scaledH) / 2));
+
+    sizer.style.width = `${Math.max(sw, scaledW + 24)}px`;
+    sizer.style.height = `${Math.max(stageH, scaledH + 20)}px`;
+    world.style.transform = `translate3d(${padX}px, ${padY}px, 0) scale(${scale})`;
+
+    // Auto-scroll to selected item so it is always visible!
+    if (state.selected) {
+      let targetX = null, targetY = null;
+      if (state.selected.kind === 'server') {
+        const r = computed.layout.nodeRects.get(state.selected.id);
+        if (r) { targetX = padX + r.cx * scale; targetY = padY + r.cy * scale; }
+      } else if (state.selected.kind === 'ext') {
+        const extLink = computed.allLinks.find(l => l.fromId === state.selected.id);
+        const r = extLink ? computed.layout.nodeRects.get(extLink.toId) : null;
+        if (r) { targetX = padX + r.cx * scale; targetY = padY + r.cy * scale; }
+      } else if (state.selected.kind === 'user') {
+        const u = computed.activeUsers.find(x => x.id === state.selected.id);
+        if (u) {
+          let entryId = u.firstHopId;
+          if (!computed.srvMap.has(entryId)) {
+            const extLink = computed.allLinks.find(l => l.fromId === entryId);
+            if (extLink) entryId = extLink.toId;
+          }
+          const r = computed.layout.nodeRects.get(entryId);
+          if (r) { targetX = padX + r.x * scale + 110; targetY = padY + r.cy * scale; }
+        }
+      } else if (state.selected.kind === 'edge') {
+        const eg = computed.layout.edgeGeoms.find(x => x.edge.key === state.selected.edgeKey);
+        if (eg) { targetX = padX + (eg.labelBox.x + eg.labelBox.w / 2) * scale; targetY = padY + (eg.labelBox.y + eg.labelBox.h / 2) * scale; }
+      }
+      if (targetX !== null) {
+        stage.scrollLeft = Math.max(0, Math.round(targetX - sw / 2));
+        stage.scrollTop = Math.max(0, Math.round(targetY - stageH / 2));
+      }
+    }
+    // Sync left/right side-panel & detail-panel height to actual graph stage + bottom strips so no blank whitespace stretches below
+    const extraH = (computed.foldedNormalCount > 0 || (state.expandAllD && computed.allMergedEdges.length > 22) ? 40 : 0)
+      + (computed.standaloneServers.length > 0 ? 44 : 0);
+    const targetH = Math.max(340, stageH + extraH);
+    const slp = document.getElementById('source-list-panel');
+    if (slp) slp.style.maxHeight = `${targetH}px`;
+    const dlp = document.getElementById('dest-list-panel');
+    if (dlp) dlp.style.maxHeight = `${targetH}px`;
+    const dp = document.getElementById('detail-panel');
+    if (dp && window.innerWidth >= 768) dp.style.maxHeight = `${targetH}px`;
+    updateScrollHint(stage);
+  }
+
+  function renderLinksTableHtml(links) {
+    const th = (key, label) => `<th data-sort="${key}">${label}${state.sortKey === key ? (state.sortDir === 'asc' ? ' ↑' : ' ↓') : ''}</th>`;
+    return `
+      <div class="table-wrap"><table class="zp-table">
+        <thead><tr>
+          ${th('status', '状态')}${th('from', '起点服务器 / 入口')}${th('to', '目标服务器 / 地址:端口')}${th('type', '类型')}
+          <th>协议</th>${th('latency', '延迟')}${th('loss', '丢包')}<th>抖动</th>
+          ${th('rate', '当前速率 ↑/↓')}${th('conns', '连接数')}<th>影响订阅节点</th><th>最后检测</th>
+        </tr></thead>
+        <tbody>${links.length === 0 ? `<tr><td colspan="12" style="text-align:center;color:var(--muted-foreground);padding:24px">无匹配的链路</td></tr>` : links.map(l => {
+          const sm = STATUS_META[l.status];
+          const edgeKey = `${l.fromId}->${l.toId}`;
+          const isSel = state.selected?.kind === 'edge' && state.selected.activeLinkId === l.id;
+          const originMain = l.type === 'chain'
+            ? `${esc(l.fromNode?.name || l.fromId)} <span class="badge badge-xs">${esc(l.outboundName)}</span>`
+            : `${esc(l.fromNode?.name || l.fromId)}<span class="mono" style="color:var(--muted-foreground)">:${l.listenPort}</span>`;
+          return `<tr class="${isSel ? 'row-selected' : ''}" data-link-row="${l.id}" data-edge-key="${esc(edgeKey)}">
+            <td>
+              <span class="badge ${sm.badge}">${sm.label}</span>
+              ${l.errorReason ? `<div class="cell-err" title="${esc(l.rawErrorCode)}">${esc(l.errorReason)}</div>` : ''}
+              ${l.type === 'external' ? `<div class="cell-sub">主控无法检测外部服务器</div>` : (l.status === 'unknown' ? `<div class="cell-sub"><a href="#enable-hc" style="color:var(--primary-ink);text-decoration:none" onclick="event.stopPropagation();showToast('将打开「${esc(l.name)}」开启健康检查');return false">开启检测</a></div>` : '')}
+            </td>
+            <td><div style="font-weight:500">${originMain}</div><div class="cell-sub">${esc(l.name)}</div></td>
+            <td><div>${esc(l.toSrv?.name || l.targetAddr)}<span class="mono" style="color:var(--muted-foreground)">:${l.targetPort}</span></div><div class="cell-sub mono">${esc(l.targetAddr)}</div></td>
+            <td><span class="badge">${TYPE_LABELS[l.type]}</span></td>
+            <td class="mono" style="font-size:12px">${esc(l.proto)}</td>
+            <td class="mono" style="font-weight:600;color:${l.status === 'error' ? 'var(--destructive)' : l.status === 'warn' ? 'var(--warning)' : 'var(--foreground)'}">${l.latencyMs !== null ? `${l.latencyMs} ms` : '—'}</td>
+            <td class="mono">${l.lossPct !== null ? `${l.lossPct}%` : '—'}</td>
+            <td class="mono">${l.jitterMs !== null ? `${l.jitterMs} ms` : '—'}</td>
+            <td class="mono">${l.type === 'external' ? '<span style="font-size:11.5px;color:var(--muted-foreground)">合并统计</span>' : (l.upKib === null ? '—' : `↑${fmtRateShort(l.upKib)} / ↓${fmtRateShort(l.downKib)}`)}</td>
+            <td class="mono">${fmtInt(l.conns)}</td>
+            <td style="font-size:12px">${l.subNodeNames.length ? `${l.subNodeNames.length} 个` : '—'}</td>
+            <td class="mono" style="font-size:12px;color:var(--muted-foreground)">${esc(l.lastCheck)}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>`;
+  }
+
+  function renderDetailPanel(panel) {
+    if (!panel || !state.selected) return;
+
+    if (state.selected.kind === 'user') {
+      const u = computed.activeUsers.find(x => x.id === state.selected.id);
+      if (!u) { state.selected = null; renderAll(); return; }
+      const knownIPs = u.sources.filter(s => s.ip).length;
+      const firstNode = computed.srvMap.get(u.firstHopId) || computed.extMap.get(u.firstHopId);
+      const exitNode = computed.srvMap.get(u.exitId);
+
+      panel.innerHTML = `
+        <div class="dp-head">
+          <div>
+            <div class="dp-title"><span>${esc(u.name)}</span><span class="badge badge-teal badge-xs">在线用户</span></div>
+            <div class="dp-sub mono">首跳 ${esc(firstNode?.name || u.firstHopId)} → 落地 ${esc(exitNode?.name || u.exitId)}</div>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="dp-close" aria-label="关闭详情">✕</button>
+        </div>
+        <div class="dp-body">
+          ${u.multiRuleAmbiguous ? `<div class="dp-box" style="font-size:12px;color:var(--muted-foreground)">该中转到落地存在多条规则，仅凭落地连接来源 IP 无法区分具体哪一条，连线按服务器级别展示。</div>` : ''}
+          <div class="dp-kv-grid">
+            <div class="dp-kv"><div class="dp-kv-k">活跃连接（落地）</div><div class="dp-kv-v mono">${fmtInt(u.conns)}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">当前速率</div><div class="dp-kv-v mono">${fmtRate(u.kibps)}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">已知来源 IP 数</div><div class="dp-kv-v mono">${knownIPs > 0 ? knownIPs : '未知'}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">接入方式</div><div class="dp-kv-v">${u.firstHopId === u.exitId ? '直连落地' : (computed.extMap.has(u.firstHopId) ? '经外部入口' : '经中转接入')}</div></div>
+          </div>
+          <div>
+            <div class="dp-sec-title"><span>来源 IP 明细（${u.sources.length}）</span></div>
+            <div class="dp-list">
+              ${u.sources.map(src => {
+                if (src.kind === 'recent_port') {
+                  return `<div class="dp-box" style="display:flex;flex-direction:column;gap:4px">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                      <span class="mono" style="font-weight:600">${esc(src.ip)}</span>
+                      <span class="badge badge-xs badge-teal">最近来源 · ${esc(src.recentAt)}</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--muted-foreground)">${FLAGS[src.region] || ''} ${esc(src.regionLabel)} · ${esc(src.isp)}</div>
+                    <div style="font-size:11.5px;color:var(--muted-foreground)">订阅节点：${esc(src.subNode)}（独立端口反查，不显示实时连接数与速率）</div>
+                  </div>`;
+                }
+                if (src.kind === 'via_relay_unknown' || src.kind === 'via_ext_masked') {
+                  return `<div class="dp-box" style="display:flex;flex-direction:column;gap:4px">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                      <strong>${esc(src.isp)}</strong>
+                      <span class="badge badge-xs">${esc(src.regionLabel)}</span>
+                    </div>
+                    <div class="mono" style="font-size:11.5px;color:var(--muted-foreground)">${fmtInt(src.conns)} 连接 · ${fmtRate(src.kibps)} · 最早 ${esc(src.earliest)}</div>
+                    <div style="font-size:11.5px;color:var(--muted-foreground)">订阅节点：${esc(src.subNode)}</div>
+                  </div>`;
+                }
+                return `<div class="dp-box" style="display:flex;flex-direction:column;gap:4px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                    <span class="mono" style="font-weight:600">${esc(src.ip)}</span>
+                    <span class="mono" style="font-size:11.5px">${fmtRate(src.kibps)}</span>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--muted-foreground)">${FLAGS[src.region] || ''} ${esc(src.regionLabel)} · ${esc(src.isp)} · ${fmtInt(src.conns)} 连接 · 最早 ${esc(src.earliest)}</div>
+                  <div style="font-size:11.5px;color:var(--muted-foreground)">订阅节点：${esc(src.subNode)}</div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+        <div class="dp-foot">
+          <button class="btn btn-primary btn-xs" onclick="showToast('将跳转到用户「${esc(u.name)}」详情页')">查看用户</button>
+          <button class="btn btn-xs" onclick="showToast('将跳转到实时连接并筛选用户「${esc(u.name)}」')">查看连接</button>
+        </div>`;
+      panel.querySelector('#dp-close').onclick = () => { state.selected = null; renderAll(); };
+      return;
+    }
+
+    if (state.selected.kind === 'ext') {
+      const x = computed.extMap.get(state.selected.id);
+      if (!x) { state.selected = null; renderAll(); return; }
+      const outLinks = computed.allLinks.filter(l => l.fromId === x.id);
+      panel.innerHTML = `
+        <div class="dp-head">
+          <div>
+            <div class="dp-title"><span>${esc(x.name)}</span><span class="badge badge-xs">外部 · 无 Agent</span></div>
+            <div class="dp-sub mono">${esc(x.addr)}:${x.port}</div>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="dp-close" aria-label="关闭详情">✕</button>
+        </div>
+        <div class="dp-body">
+          <div class="dp-box" style="font-size:12px;color:var(--foreground-secondary)">
+            外部服务器未安装 Agent，主控无法探测其在线状态、CPU/内存或独立统计速率；<strong>${esc(x.mergeNote)}</strong>。
+          </div>
+          <div class="dp-kv-grid">
+            <div class="dp-kv"><div class="dp-kv-k">外部地址:端口</div><div class="dp-kv-v mono">${esc(x.addr)}:${x.port}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">检测状态</div><div class="dp-kv-v">未检测（无 Agent）</div></div>
+          </div>
+          <div>
+            <div class="dp-sec-title"><span>转发目标（${outLinks.length}）</span></div>
+            <div class="dp-list">${outLinks.map(l => `<div class="dp-list-item"><span>→ ${esc(l.toSrv?.name)}:${l.targetPort}</span><span class="badge badge-xs">未检测</span></div>`).join('')}</div>
+          </div>
+        </div>
+        <div class="dp-foot">
+          <button class="btn btn-xs" onclick="showToast('将打开外部入口编辑弹窗')">编辑外部入口</button>
+          <button class="btn btn-xs" onclick="showToast('已复制 nftables 转发命令')">复制转发命令</button>
+        </div>`;
+      panel.querySelector('#dp-close').onclick = () => { state.selected = null; renderAll(); };
+      return;
+    }
+
+    if (state.selected.kind === 'edge') {
+      const eg = computed.allMergedEdges.find(e => e.key === state.selected.edgeKey);
+      if (!eg) { state.selected = null; renderAll(); return; }
+      const link = eg.links.find(l => l.id === state.selected.activeLinkId) || eg.primary;
+      state.selected.activeLinkId = link.id;
+      const sm = STATUS_META[link.status];
+      const isExt = link.type === 'external';
+      const canProbe = !isExt && link.fromNode?.canProbeNow !== false;
+      const advice = isExt
+        ? '外部服务器未安装 Agent，主控无法直接检测该跳连通性；请检查外部机器的 nftables 转发规则与目标端口放行情况。'
+        : (link.errorReason ? ADVICE_MAP[link.errorReason] : (link.status === 'warn' ? ADVICE_MAP['延迟偏高'] : ''));
+
+      const hist = state.historyRange === '24h' ? link.history24h : link.history1h;
+      const sparkHtml = link.hasProbe && hist
+        ? (() => {
+            const maxV = Math.max(...hist, 100);
+            const pts = hist.map((v, i) => `${(i * (260 / (hist.length - 1))).toFixed(1)},${(42 - (v / maxV) * 36).toFixed(1)}`).join(' ');
+            const col = link.status === 'error' ? 'var(--destructive)' : link.status === 'warn' ? 'var(--warning)' : 'var(--primary)';
+            return `<svg width="100%" height="46" viewBox="0 0 260 46"><polyline fill="none" stroke="${col}" stroke-width="1.8" points="${pts}"/></svg>`;
+          })()
+        : `<div style="font-size:12px;color:var(--muted-foreground);padding:4px 0">${isExt ? '外部入口无历史探测数据。' : (link.type === 'chain' ? '链式出站仅上报可用性与延迟（无丢包和历史），配置 TCPing 探测后可查看趋势。' : '仅转发健康检查（无丢包与历史曲线），配置 TCPing 探测后可查看趋势。')}</div>`;
+
+      const sampleConns = link.conns > 0 ? [
+        { src: '203.0.113.81', dst: 'example.com:443', bytes: '42.6 MiB' },
+        { src: '203.0.113.84', dst: 'cdn.example.net:443', bytes: '18.3 MiB' },
+        { src: '198.51.100.42', dst: 'api.example.org:443', bytes: '7.1 MiB' },
+      ] : [];
+
+      panel.innerHTML = `
+        <div class="dp-head">
+          <div>
+            <div class="dp-title"><span>${esc(link.name)}</span><span class="badge ${sm.badge}">${sm.label}</span></div>
+            <div class="dp-sub mono">${esc(formatLinkOrigin(link))} → ${esc(link.toSrv?.name || link.targetAddr)}:${link.targetPort}</div>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="dp-close" aria-label="关闭详情">✕</button>
+        </div>
+        <div class="dp-body">
+          ${eg.links.length > 1 ? `
+            <div>
+              <div class="dp-sec-title"><span>合并规则（${eg.links.length} 条）</span></div>
+              <div class="dp-list">${eg.links.map(rl => `<button type="button" class="dp-list-item" data-pick-rule="${rl.id}" style="cursor:pointer;${rl.id === link.id ? 'border-color:var(--primary);background:var(--primary-soft)' : ''}">
+                <span>${rl.type === 'chain' ? esc(rl.outboundName) : `:${rl.listenPort}`} · ${esc(rl.name)}</span>
+                <span class="badge badge-xs ${STATUS_META[rl.status].badge}">${STATUS_META[rl.status].label}</span>
+              </button>`).join('')}</div>
+            </div>` : ''}
+
+          ${advice ? `<div class="dp-advice ${link.status === 'error' ? 'err' : ''}"><strong>${link.errorReason ? `故障原因：${esc(link.errorReason)}` : (isExt ? '外部入口说明' : '排查建议')}</strong><div style="margin-top:3px">${esc(advice)}</div></div>` : ''}
+
+          <div class="dp-kv-grid">
+            <div class="dp-kv"><div class="dp-kv-k">类型 / 协议</div><div class="dp-kv-v">${TYPE_LABELS[link.type]} · ${esc(link.proto)}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">负载方式</div><div class="dp-kv-v">${esc(link.lbMode)}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">${link.type === 'chain' ? '出站名称 / 出口 IP' : '监听 / 出口 IP'}</div><div class="dp-kv-v mono" style="font-size:11.5px">${link.type === 'chain' ? `${esc(link.outboundName)} / ${esc(link.egressIP)}` : `${esc(link.listenIP)} / ${esc(link.egressIP)}`}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">延迟 / 丢包</div><div class="dp-kv-v mono">${link.latencyMs !== null ? `${link.latencyMs} ms` : '—'} / ${link.lossPct !== null ? `${link.lossPct}%` : '—'}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">当前速率 ↑/↓</div><div class="dp-kv-v mono" style="font-size:11.5px">${isExt ? '与目标合并统计' : (link.upKib === null ? '—' : `↑${fmtRate(link.upKib)} / ↓${fmtRate(link.downKib)}`)}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">影响订阅节点 / 用户</div><div class="dp-kv-v mono">${link.subNodeNames.length} 节点 / ${link.userCount} 用户</div></div>
+          </div>
+
+          <div>
+            <div class="dp-sec-title"><span>目标健康情况（${link.targets.length}）</span><span class="mono" style="font-size:11px;color:var(--muted-foreground)">${esc(link.lastCheck)}</span></div>
+            <div class="dp-list">${link.targets.map(t => `<div class="dp-list-item"><span class="mono">${esc(t.addr)}</span><span class="badge badge-xs ${isExt ? '' : (t.ok ? 'badge-success' : 'badge-destructive')}" title="${esc(t.rawCode ? '原始错误：' + t.rawCode : '')}">${isExt ? '未检测' : (t.ok ? (t.latencyMs !== null ? `${t.latencyMs}ms` : '正常') : esc(t.reason || '异常'))}</span></div>`).join('')}</div>
+          </div>
+
+          <div>
+            <div class="dp-sec-title"><span>延迟与丢包走势</span><div class="seg" id="dp-hist-seg"><button type="button" data-hr="1h" class="${state.historyRange === '1h' ? 'active' : ''}">1 小时</button><button type="button" data-hr="24h" class="${state.historyRange === '24h' ? 'active' : ''}">24 小时</button></div></div>
+            <div class="dp-box">${sparkHtml}</div>
+          </div>
+
+          <div>
+            <div class="dp-sec-title"><span>当前连接（前 ${sampleConns.length} / ${fmtInt(link.conns)}）</span></div>
+            <div class="dp-list">${sampleConns.length ? sampleConns.map(c => `<div class="dp-list-item"><span class="mono" style="font-size:11.5px">${esc(c.src)} → ${esc(c.dst)}</span><span class="mono" style="color:var(--muted-foreground)">${c.bytes}</span></div>`).join('') : '<div style="font-size:12px;color:var(--muted-foreground)">暂无活跃连接</div>'}</div>
+          </div>
+
+          ${link.subNodeNames.length ? `<div><div class="dp-sec-title"><span>受影响的订阅节点（${link.subNodeNames.length}）</span></div><div style="display:flex;flex-wrap:wrap;gap:5px">${link.subNodeNames.map(n => `<span class="badge">${esc(n)}</span>`).join('')}</div></div>` : ''}
+          ${(() => {
+            const passUsers = computed.activeUsers.filter(u => (u.viaLinkIds || []).includes(link.id)).slice(0, 5);
+            return passUsers.length ? `<div><div class="dp-sec-title"><span>经过的用户（${passUsers.length}）</span></div><div class="dp-list">${passUsers.map(u => `<div class="dp-list-item"><span>${esc(u.name)}</span><span class="mono" style="color:var(--muted-foreground)">${fmtInt(u.conns)} 连接 · ${fmtRateShort(u.kibps)}</span></div>`).join('')}</div></div>` : '';
+          })()}
+
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted-foreground);cursor:pointer">
+            <input type="checkbox" id="chk-mask-diag" ${state.maskDiag ? 'checked' : ''}/> 复制诊断信息时脱敏 IP 与名称
+          </label>
+        </div>
+        <div class="dp-foot">
+          <button class="btn btn-primary btn-xs" id="btn-probe-now" ${canProbe ? '' : 'disabled'} title="${isExt ? '外部服务器无 Agent，无法检测' : (canProbe ? '立即发起连通性探测' : '起点服务器 Agent 版本过旧，需升级 Agent')}">${isExt ? '无法检测（无 Agent）' : (canProbe ? '立即检测' : '立即检测（需升级 Agent）')}</button>
+          <button class="btn btn-xs" onclick="showToast('将跳转到「${esc(link.name)}」配置')">查看配置</button>
+          <button class="btn btn-xs" id="btn-copy-diag">复制诊断信息</button>
+        </div>`;
+
+      panel.querySelector('#dp-close').onclick = () => { state.selected = null; renderAll(); };
+      panel.querySelectorAll('[data-pick-rule]').forEach(b => b.onclick = () => { state.selected.activeLinkId = b.dataset.pickRule; renderDetailPanel(panel); });
+      panel.querySelectorAll('#dp-hist-seg button').forEach(b => b.onclick = () => { state.historyRange = b.dataset.hr; renderDetailPanel(panel); });
+      const chkM = panel.querySelector('#chk-mask-diag');
+      if (chkM) chkM.onchange = (e) => { state.maskDiag = e.target.checked; };
+      const btnP = panel.querySelector('#btn-probe-now');
+      if (btnP && canProbe) btnP.onclick = () => showToast(`已向 ${link.fromNode?.name} 下发立即检测任务`);
+      panel.querySelector('#btn-copy-diag').onclick = () => {
+        const f = state.maskDiag ? '起点-A' : formatLinkOrigin(link);
+        const t = state.maskDiag ? '目标-B' : `${link.toSrv?.name || link.targetAddr}:${link.targetPort} (${link.targetAddr})`;
+        const rawSuffix = link.rawErrorCode ? ` [${link.rawErrorCode}]` : '';
+        const txt = `[ZProxy 链路诊断] ${f} -> ${t} | 状态:${sm.label}${link.errorReason ? '(' + link.errorReason + rawSuffix + ')' : ''} | 延迟:${link.latencyMs ?? '—'}ms | 丢包:${link.lossPct ?? '—'}% | 影响订阅节点:${link.subNodeNames.length}`;
+        navigator.clipboard?.writeText(txt).catch(() => {});
+        showToast(state.maskDiag ? '已复制脱敏诊断信息' : '已复制诊断信息');
+      };
+    } else if (state.selected.kind === 'server') {
+      const s = computed.srvMap.get(state.selected.id);
+      if (!s) { state.selected = null; renderAll(); return; }
+      const upLinks = computed.allLinks.filter(l => l.toId === s.id);
+      const dnLinks = computed.allLinks.filter(l => l.fromId === s.id);
+      const blastSubs = new Set();
+      [...upLinks, ...dnLinks].forEach(l => l.subNodeNames.forEach(n => blastSubs.add(n)));
+
+      panel.innerHTML = `
+        <div class="dp-head">
+          <div>
+            <div class="dp-title">${FLAGS[s.region] || ''}<span>${esc(s.name)}</span><span class="badge ${s.online ? 'badge-success' : 'badge-destructive'}">${s.online ? '在线' : '离线'}</span></div>
+            <div class="dp-sub mono">${esc(s.addr)} · Agent ${esc(s.ver)}</div>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="dp-close" aria-label="关闭详情">✕</button>
+        </div>
+        <div class="dp-body">
+          ${s.reasons.length ? `<div class="dp-advice ${!s.online ? 'err' : ''}"><strong>自身告警：</strong>${s.reasons.map(esc).join('、')}</div>` : ''}
+          <div class="dp-kv-grid">
+            <div class="dp-kv"><div class="dp-kv-k">CPU / 内存</div><div class="dp-kv-v mono">${s.online ? `${s.cpu}% / ${s.mem}%` : '—'}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">活跃连接</div><div class="dp-kv-v mono">${s.online ? fmtInt(s.conns) : '0'}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">上行速率</div><div class="dp-kv-v mono">${s.online ? fmtRate(s.upKib) : '—'}</div></div>
+            <div class="dp-kv"><div class="dp-kv-k">下行速率</div><div class="dp-kv-v mono">${s.online ? fmtRate(s.downKib) : '—'}</div></div>
+          </div>
+          <div>
+            <div class="dp-sec-title"><span>上游链路（${upLinks.length}）</span></div>
+            <div class="dp-list">${upLinks.length ? upLinks.map(l => `<div class="dp-list-item"><span>${esc(formatLinkOrigin(l))}</span><span class="badge badge-xs ${STATUS_META[l.status].badge}">${STATUS_META[l.status].label}</span></div>`).join('') : '<div style="font-size:12px;color:var(--muted-foreground)">无上游链路</div>'}</div>
+          </div>
+          <div>
+            <div class="dp-sec-title"><span>下游链路（${dnLinks.length}）</span></div>
+            <div class="dp-list">${dnLinks.length ? dnLinks.map(l => `<div class="dp-list-item"><span>→ ${esc(l.toSrv?.name || l.targetAddr)}:${l.targetPort}</span><span class="badge badge-xs ${STATUS_META[l.status].badge}">${STATUS_META[l.status].label}</span></div>`).join('') : '<div style="font-size:12px;color:var(--muted-foreground)">无下游转发链路（落地出站）</div>'}</div>
+          </div>
+          <div>
+            <div class="dp-sec-title"><span>入站列表（${s.inbounds.length}）</span></div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px">${s.inbounds.map(i => `<span class="badge mono">${esc(i)}</span>`).join('')}</div>
+          </div>
+          ${(() => {
+            const relLinkIds = new Set([...upLinks, ...dnLinks].map(l => l.id));
+            const srvUsers = computed.activeUsers.filter(u => u.firstHopId === s.id || u.exitId === s.id || (u.viaLinkIds || []).some(lid => relLinkIds.has(lid))).slice(0, 5);
+            return srvUsers.length ? `<div><div class="dp-sec-title"><span>经过的用户（${srvUsers.length}）</span></div><div class="dp-list">${srvUsers.map(u => `<div class="dp-list-item"><span>${esc(u.name)}</span><span class="mono" style="color:var(--muted-foreground)">${fmtInt(u.conns)} 连接 · ${fmtRateShort(u.kibps)}</span></div>`).join('')}</div></div>` : '';
+          })()}
+          <div>
+            <div class="dp-sec-title"><span>故障影响范围</span></div>
+            <div class="dp-box" style="font-size:12px">若该服务器故障，将影响 <strong>${upLinks.length + dnLinks.length}</strong> 条链路及 <strong>${blastSubs.size}</strong> 个订阅节点。</div>
+          </div>
+        </div>
+        <div class="dp-foot">
+          <button class="btn btn-primary btn-xs" onclick="showToast('将跳转到服务器「${esc(s.name)}」详情页')">查看服务器</button>
+          <button class="btn btn-xs" onclick="showToast('将跳转到「${esc(s.name)}」Agent 日志')">查看日志</button>
+          <button class="btn btn-xs" onclick="showToast('将打开「${esc(s.name)}」网络诊断工具')">诊断</button>
+        </div>`;
+      panel.querySelector('#dp-close').onclick = () => { state.selected = null; renderAll(); };
+    }
+  }
+
+  function renderMobileArea() {
+    const mEl = document.getElementById('mobile-area');
+    if (state.dsKey === 'E' || state.dsKey === 'F' || state.dsKey === 'G') { mEl.innerHTML = ''; return; }
+    const showPanel = state.selected && !state.panelCollapsed;
+    mEl.innerHTML = `
+      ${computed.traceInfo && computed.traceInfo.kind === 'subnode' ? `<div class="card">${renderTraceBarHtml(computed.traceInfo.subNode)}</div>` : ''}
+      <div style="font-size:13px;font-weight:600;color:var(--foreground-secondary)">链路状态（${computed.filteredLinks.length}）</div>
+      ${computed.filteredLinks.map(l => {
+        const sm = STATUS_META[l.status];
+        return `<div class="m-link-card ${l.status === 'error' ? 'err' : l.status === 'warn' ? 'warn' : ''}" data-m-link="${l.id}" data-edge-key="${esc(l.fromId + '->' + l.toId)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><strong style="font-size:13px">${esc(l.name)}</strong><span class="badge badge-xs ${sm.badge}">${sm.label}</span></div>
+          <div class="mono" style="font-size:12px;color:var(--muted-foreground)">${esc(formatLinkOrigin(l))} → ${esc(l.toSrv?.name || l.targetAddr)}:${l.targetPort}</div>
+          ${l.errorReason ? `<div class="cell-err">${esc(l.errorReason)} · 影响 ${l.subNodeNames.length} 个订阅节点</div>` : (l.type === 'external' ? `<div style="font-size:12px;color:var(--muted-foreground)">外部入口 · 主控无法检测</div>` : `<div class="mono" style="font-size:12px">延迟 ${l.latencyMs !== null ? l.latencyMs + 'ms' : '—'} · 丢包 ${l.lossPct !== null ? l.lossPct + '%' : '—'} · ${fmtInt(l.conns)} 连接</div>`)}
+        </div>`;
+      }).join('')}
+      <aside class="detail-panel ${showPanel ? '' : 'hidden'}" id="m-detail-panel"></aside>`;
+    mEl.querySelectorAll('[data-m-link]').forEach(c => {
+      c.onclick = () => { state.selected = { kind: 'edge', edgeKey: c.dataset.edgeKey, activeLinkId: c.dataset.mLink }; state.panelCollapsed = false; renderAll(); };
+    });
+    const clr = mEl.querySelector('#btn-clear-trace');
+    if (clr) clr.onclick = () => { state.trace = ''; renderAll(); };
+    if (showPanel) renderDetailPanel(mEl.querySelector('#m-detail-panel'));
+  }
+
+  // =========================================================================
+  // 7. Events
+  // =========================================================================
+  const tooltipEl = document.getElementById('tooltip');
+  function showTip(x, y, html) {
+    tooltipEl.innerHTML = html;
+    tooltipEl.classList.add('visible');
+    tooltipEl.style.left = `${Math.min(window.innerWidth - 310, x + 12)}px`;
+    tooltipEl.style.top = `${Math.min(window.innerHeight - 140, y + 12)}px`;
+  }
+  function hideTip() { tooltipEl.classList.remove('visible'); }
+
+  function bindWorldEvents(world) {
+    world.querySelectorAll('[data-copy]').forEach(btn => {
+      btn.onclick = (e) => { e.stopPropagation(); navigator.clipboard?.writeText(btn.dataset.copy).catch(() => {}); showToast(`已复制 ${btn.dataset.copy}`); };
+    });
+
+    world.querySelectorAll('[data-ext-attach]').forEach(el => {
+      el.onclick = (e) => { e.stopPropagation(); hideTip(); state.selected = { kind: 'ext', id: el.dataset.extAttach }; state.panelCollapsed = false; renderAll(); };
+    });
+
+    world.querySelectorAll('.g-card[data-node-id]').forEach(card => {
+      const id = card.dataset.nodeId;
+      card.onclick = (e) => { e.stopPropagation(); hideTip(); state.selected = { kind: 'server', id }; state.panelCollapsed = false; renderAll(); };
+      card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); } };
+    });
+
+    world.querySelectorAll('[data-edge-hit]').forEach(el => {
+      const key = el.dataset.edgeHit;
+      const eg = computed.visibleEdges.find(x => x.key === key);
+      if (!eg) return;
+      el.onmouseenter = (ev) => {
+        const p = eg.primary;
+        showTip(ev.clientX, ev.clientY, `
+          <div style="font-weight:600;margin-bottom:4px">${esc(formatLinkOrigin(p))} → ${esc(p.toSrv?.name || p.targetAddr)}:${p.targetPort}</div>
+          <div class="tt-row"><span>状态</span><strong>${STATUS_META[eg.status].label}${p.errorReason ? ' · ' + esc(p.errorReason) : ''}</strong></div>
+          <div class="tt-row"><span>类型 / 规则数</span><strong>${TYPE_LABELS[p.type]} · ${eg.links.length} 条</strong></div>
+          <div class="tt-row"><span>延迟 / 丢包</span><strong class="mono">${p.latencyMs !== null ? p.latencyMs + ' ms' : '—'} / ${p.lossPct !== null ? p.lossPct + '%' : '—'}</strong></div>
+          <div class="tt-row"><span>速率 / 连接</span><strong class="mono">${p.type === 'external' ? '与目标合并统计' : `${fmtRate(eg.totalRate)} / ${fmtInt(eg.totalConns)}`}</strong></div>
+        `);
+      };
+      el.onmousemove = (ev) => { if (tooltipEl.classList.contains('visible')) showTip(ev.clientX, ev.clientY, tooltipEl.innerHTML); };
+      el.onmouseleave = hideTip;
+      el.onclick = (ev) => { ev.stopPropagation(); hideTip(); state.selected = { kind: 'edge', edgeKey: key, activeLinkId: eg.primary.id }; state.panelCollapsed = false; renderAll(); };
+    });
+  }
+
+  function bindGraphEvents(area) {
+    const stage = area.querySelector('#graph-stage');
+    const world = area.querySelector('#graph-world');
+    if (!stage || !world) return;
+
+    area.querySelector('#sw-sources').onclick = () => { state.showSources = !state.showSources; state.hoveredUserId = null; renderAll(); };
+    area.querySelectorAll('#seg-src-mode button').forEach(b => b.onclick = () => { state.sourceMode = b.dataset.sm; state.hoveredUserId = null; renderAll(); });
+    area.querySelector('#sw-dests').onclick = () => { state.showDests = !state.showDests; if (state.showDests && state.selected) state.panelCollapsed = true; renderAll(); };
+    const closeDests = area.querySelector('#btn-close-dests');
+    if (closeDests) closeDests.onclick = () => { state.showDests = false; renderAll(); };
+    area.querySelector('#btn-z-in').onclick = () => applyReadableLayoutAndScroll(stage, Math.min(1.6, state.camScale * 1.15));
+    area.querySelector('#btn-z-out').onclick = () => applyReadableLayoutAndScroll(stage, Math.max(MIN_READABLE_SCALE, state.camScale * 0.9));
+    area.querySelector('#btn-z-fit').onclick = () => applyReadableLayoutAndScroll(stage, null);
+    const tdp = area.querySelector('#btn-toggle-dp');
+    if (tdp) tdp.onclick = () => { state.panelCollapsed = !state.panelCollapsed; renderAll(); };
+    const clrT = area.querySelector('#btn-clear-trace');
+    if (clrT) clrT.onclick = () => { state.trace = ''; renderAll(); };
+    const expD = area.querySelector('#btn-expand-d');
+    if (expD) expD.onclick = () => { state.expandAllD = true; renderAll(); };
+    const colD = area.querySelector('#btn-collapse-d');
+    if (colD) colD.onclick = () => { state.expandAllD = false; renderAll(); };
+    const gft = area.querySelector('#btn-goto-full-table');
+    if (gft) gft.onclick = () => { state.view = 'table'; renderAll(); };
+
+    stage.onscroll = () => updateScrollHint(stage);
+    const btnScrollR = area.querySelector('#btn-scroll-right');
+    if (btnScrollR) btnScrollR.onclick = () => { stage.scrollBy({ left: 260, behavior: 'smooth' }); };
+
+    // Left visitor source list events (click + hover highlight without tearing down list)
+    area.querySelectorAll('[data-sl-user]').forEach(row => {
+      const uid = row.dataset.slUser;
+      row.onclick = () => { state.hoveredUserId = null; state.selected = { kind: 'user', id: uid }; state.panelCollapsed = false; renderAll(); };
+      row.onmouseenter = () => {
+        if (state.hoveredUserId !== uid) {
+          state.hoveredUserId = uid;
+          populateGraphWorld(world);
+          bindWorldEvents(world);
+        }
+      };
+      row.onmouseleave = () => {
+        if (state.hoveredUserId === uid) {
+          state.hoveredUserId = null;
+          populateGraphWorld(world);
+          bindWorldEvents(world);
+        }
+      };
+    });
+    const btnSlOther = area.querySelector('#btn-sl-other');
+    if (btnSlOther) btnSlOther.onclick = () => { state.expandOtherUsers = !state.expandOtherUsers; renderAll(); };
+    const btnSlClr = area.querySelector('#btn-sl-clear-filter');
+    if (btnSlClr) btnSlClr.onclick = () => { state.selected = null; renderAll(); };
+
+    bindWorldEvents(world);
+
+    area.querySelectorAll('[data-standalone]').forEach(btn => {
+      btn.onclick = () => { state.selected = { kind: 'server', id: btn.dataset.standalone }; state.panelCollapsed = false; renderAll(); };
+    });
+
+    // Drag-to-scroll on stage
+    let pan = null;
+    stage.onpointerdown = (ev) => {
+      if (ev.target !== stage && ev.target.id !== 'graph-sizer' && !ev.target.classList.contains('graph-svg')) return;
+      pan = { x: ev.clientX, y: ev.clientY, sl: stage.scrollLeft, st: stage.scrollTop, moved: false };
+      stage.classList.add('panning');
+      stage.setPointerCapture(ev.pointerId);
+    };
+    stage.onpointermove = (ev) => {
+      if (!pan) return;
+      if (Math.hypot(ev.clientX - pan.x, ev.clientY - pan.y) > 3) pan.moved = true;
+      stage.scrollLeft = pan.sl - (ev.clientX - pan.x);
+      stage.scrollTop = pan.st - (ev.clientY - pan.y);
+      // Sync left/right side-panel & detail-panel height to actual graph stage + bottom strips so no blank whitespace stretches below
+    const extraH = (computed.foldedNormalCount > 0 || (state.expandAllD && computed.allMergedEdges.length > 22) ? 40 : 0)
+      + (computed.standaloneServers.length > 0 ? 44 : 0);
+    const targetH = Math.max(340, stageH + extraH);
+    const slp = document.getElementById('source-list-panel');
+    if (slp) slp.style.maxHeight = `${targetH}px`;
+    const dlp = document.getElementById('dest-list-panel');
+    if (dlp) dlp.style.maxHeight = `${targetH}px`;
+    const dp = document.getElementById('detail-panel');
+    if (dp && window.innerWidth >= 768) dp.style.maxHeight = `${targetH}px`;
+    updateScrollHint(stage);
+    };
+    stage.onpointerup = () => {
+      if (!pan) return;
+      stage.classList.remove('panning');
+      const moved = pan.moved;
+      pan = null;
+      if (!moved && state.selected) { state.selected = null; hideTip(); renderAll(); }
+    };
+  }
+
+  function bindTableEvents(area) {
+    area.querySelectorAll('th[data-sort]').forEach(th => {
+      th.onclick = () => {
+        const k = th.dataset.sort;
+        if (state.sortKey === k) state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+        else { state.sortKey = k; state.sortDir = 'asc'; }
+        renderAll();
+      };
+    });
+    area.querySelectorAll('tr[data-link-row]').forEach(tr => {
+      tr.onclick = () => { state.selected = { kind: 'edge', edgeKey: tr.dataset.edgeKey, activeLinkId: tr.dataset.linkRow }; state.panelCollapsed = false; renderAll(); };
+    });
+  }
+
+  let toastTimer = null;
+  window.showToast = (msg) => {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  };
+
+  function clearFilters() {
+    state.search = '';
+    state.onlyAbnormal = false;
+    state.status = 'all';
+    state.type = 'all';
+    state.trace = '';
+    renderAll();
+  }
+
+  function switchDataset(dsKey) {
+    state.dsKey = dsKey;
+    state.selected = null;
+    state.expandAllD = false;
+    state.partialExpanded = false;
+    data = buildDataset(dsKey);
+    document.querySelectorAll('#proto-opts button').forEach(b => b.classList.toggle('active', b.dataset.ds === dsKey));
+    clearFilters();
+  }
+
+  document.getElementById('btn-theme').onclick = () => {
+    state.theme = state.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', state.theme === 'dark');
+    document.getElementById('btn-theme').textContent = state.theme === 'dark' ? '亮色模式' : '暗色模式';
+    renderAll();
+  };
+  document.getElementById('auto-refresh-toggle').onclick = () => { state.autoRefresh = !state.autoRefresh; document.getElementById('auto-refresh-track').classList.toggle('on', state.autoRefresh); };
+  document.getElementById('btn-refresh').onclick = () => { document.getElementById('updated-text').textContent = '刚刚更新'; showToast('已刷新拓扑状态'); };
+  document.getElementById('inp-search').oninput = (e) => { state.search = e.target.value; renderAll(); };
+  document.getElementById('btn-only-abnormal').onclick = () => { state.onlyAbnormal = !state.onlyAbnormal; if (state.onlyAbnormal) state.status = 'all'; renderAll(); };
+  document.getElementById('sel-status').onchange = (e) => { state.status = e.target.value; state.onlyAbnormal = false; renderAll(); };
+  document.getElementById('sel-type').onchange = (e) => { state.type = e.target.value; renderAll(); };
+  document.getElementById('sel-trace').onchange = (e) => { state.trace = e.target.value; renderAll(); };
+  document.getElementById('btn-clear-filters').onclick = clearFilters;
+  document.querySelectorAll('#seg-view button').forEach(b => b.onclick = () => { state.view = b.dataset.view; renderAll(); });
+
+  const pFab = document.getElementById('proto-fab');
+  const pMenu = document.getElementById('proto-menu');
+  pFab.onclick = (e) => { e.stopPropagation(); const o = pMenu.classList.toggle('open'); pFab.setAttribute('aria-expanded', String(o)); };
+  document.addEventListener('click', (e) => { if (pMenu.classList.contains('open') && !pMenu.contains(e.target) && e.target !== pFab) pMenu.classList.remove('open'); });
+  document.querySelectorAll('#proto-opts button').forEach(b => b.onclick = () => { switchDataset(b.dataset.ds); pMenu.classList.remove('open'); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { pMenu.classList.remove('open'); hideTip(); if (state.selected) { state.selected = null; renderAll(); } }
+  });
+  window.addEventListener('resize', () => { const st = document.getElementById('graph-stage'); if (st) applyReadableLayoutAndScroll(st, null); });
+
+  // =========================================================================
+  // 8. Verification Hook
+  // =========================================================================
+  window.__TOPO_OPS_DEBUG__ = {
+    switchDataset,
+    setTheme: (t) => { if (state.theme !== t) document.getElementById('btn-theme').click(); },
+    setView: (v) => { state.view = v; renderAll(); },
+    setTrace: (tr) => { state.trace = tr; renderAll(); },
+    setShowSources: (v) => { state.showSources = !!v; state.hoveredUserId = null; renderAll(); },
+    setShowDests: (v) => { state.showDests = !!v; if (state.showDests && state.selected) state.panelCollapsed = true; renderAll(); },
+    setSourceMode: (m) => { state.sourceMode = m; state.hoveredUserId = null; renderAll(); },
+    selectUser: (id) => { state.selected = { kind: 'user', id }; state.panelCollapsed = false; renderAll(); },
+    selectExt: (id) => { state.selected = { kind: 'ext', id }; state.panelCollapsed = false; renderAll(); },
+    selectEdge: (edgeKey, linkId) => { state.selected = { kind: 'edge', edgeKey, activeLinkId: linkId }; state.panelCollapsed = false; renderAll(); },
+    selectServer: (id) => { state.selected = { kind: 'server', id }; state.panelCollapsed = false; renderAll(); },
+    clearSelection: () => { state.selected = null; state.hoveredUserId = null; hideTip(); renderAll(); },
+    getSummary: () => computed.summary,
+    getLinks: () => computed.allLinks.map(l => ({ id: l.id, key: `${l.fromId}->${l.toId}`, status: l.status, latencyMs: l.latencyMs, lossPct: l.lossPct })),
+    checkAllServerColsVisible: () => {
+      const stage = document.getElementById('graph-stage');
+      if (!stage) return { ok: false, clipped: ['no-stage'] };
+      const sr = stage.getBoundingClientRect();
+      const clipped = [];
+      document.querySelectorAll('#graph-world .g-card').forEach(el => {
+        const cr = el.getBoundingClientRect();
+        if (cr.left < sr.left - 2 || cr.right > sr.right + 2) {
+          clipped.push({ id: el.dataset.nodeId, left: Math.round(cr.left - sr.left), rightOverflow: Math.round(cr.right - sr.right) });
+        }
+      });
+      return { ok: clipped.length === 0, clipped, stageW: Math.round(sr.width), scrollW: stage.scrollWidth };
+    },
+    checkCardChildClipping: () => {
+      const clipped = [];
+      document.querySelectorAll('#graph-world .g-card').forEach(card => {
+        const cr = card.getBoundingClientRect();
+        // Check every visible row, badge, note, and ext-attach inside the card
+        card.querySelectorAll('.g-row, .g-reasons, .g-reasons > *, .ext-attach').forEach(ch => {
+          const r = ch.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) return;
+          if (r.top < cr.top - 0.5 || r.bottom > cr.bottom + 0.5) {
+            clipped.push({
+              card: card.dataset.nodeId,
+              text: (ch.textContent || '').trim().slice(0, 32),
+              topDiff: +(r.top - cr.top).toFixed(1),
+              botDiff: +(cr.bottom - r.bottom).toFixed(1),
+            });
+          }
+        });
+      });
+      return { ok: clipped.length === 0, clipped };
+    },
+    checkLabelTextFit: () => {
+      const overflows = [];
+      const iconHits = [];
+      document.querySelectorAll('#graph-world .edge-label-g').forEach(g => {
+        const rect = g.querySelector('rect');
+        const text = g.querySelector('text');
+        const icon = g.querySelector('.fault-icon');
+        if (!rect || !text) return;
+        const rr = rect.getBoundingClientRect();
+        const tr = text.getBoundingClientRect();
+        if (tr.left < rr.left - 1 || tr.right > rr.right + 1 || tr.top < rr.top - 1 || tr.bottom > rr.bottom + 1) {
+          overflows.push({ text: text.textContent, leftDiff: +(tr.left - rr.left).toFixed(1), rightDiff: +(tr.right - rr.right).toFixed(1) });
+        }
+        if (icon) {
+          const ir = icon.getBoundingClientRect();
+          if (tr.left < ir.right - 0.5) {
+            iconHits.push({ text: text.textContent, gap: +(tr.left - ir.right).toFixed(1) });
+          }
+        }
+      });
+      return { ok: overflows.length === 0 && iconHits.length === 0, overflows, iconHits };
+    },
+    checkGeometry: () => {
+      if (!computed.layout) return { overlaps: [], crossings: [], labelOverlaps: [], labelCardHits: [], labelOtherEdgeHits: 0, minBodyFontPx: 12, padTop: 0, padBot: 0, scale: 1 };
+      const cards = [...computed.layout.nodeRects.values()];
+      const overlaps = [];
+      for (let i = 0; i < cards.length; i++) {
+        for (let j = i + 1; j < cards.length; j++) {
+          const a = cards[i], b = cards[j];
+          if (a.x < b.x + b.w - 0.5 && a.x + a.w > b.x + 0.5 && a.y < b.y + b.h - 0.5 && a.y + a.h > b.y + 0.5) overlaps.push([a.id, b.id]);
+        }
+      }
+      const crossings = [];
+      const labels = computed.layout.edgeGeoms.map(eg => eg.labelBox);
+      const labelOverlaps = [];
+      const labelCardHits = [];
+      let labelOtherEdgeHits = 0;
+
+      for (let i = 0; i < labels.length; i++) {
+        for (let j = i + 1; j < labels.length; j++) {
+          const a = labels[i], b = labels[j];
+          if (a.x < b.x + b.w - 0.5 && a.x + a.w > b.x + 0.5 && a.y < b.y + b.h - 0.5 && a.y + a.h > b.y + 0.5) labelOverlaps.push([a.text, b.text]);
+        }
+        for (const c of cards) {
+          const a = labels[i];
+          if (a.x < c.x + c.w - 0.5 && a.x + a.w > c.x + 0.5 && a.y < c.y + c.h - 0.5 && a.y + a.h > c.y + 0.5) labelCardHits.push([a.text, c.id]);
+        }
+        // Check if label[i] touches ANY OTHER edge's line segments
+        for (let oi = 0; oi < computed.layout.edgeGeoms.length; oi++) {
+          if (oi === i) continue;
+          const opts = computed.layout.edgeGeoms[oi].pts;
+          for (let k = 1; k < opts.length; k++) {
+            if (segIntersectsRect(opts[k - 1].x, opts[k - 1].y, opts[k].x, opts[k].y, labels[i])) {
+              labelOtherEdgeHits++;
+              break;
+            }
+          }
+        }
+      }
+      for (const eg of computed.layout.edgeGeoms) {
+        for (let k = 1; k < eg.pts.length; k++) {
+          const p0 = eg.pts[k - 1], p1 = eg.pts[k];
+          for (let s = 1; s < 10; s++) {
+            const px = p0.x + (p1.x - p0.x) * (s / 10);
+            const py = p0.y + (p1.y - p0.y) * (s / 10);
+            for (const c of cards) {
+              if (c.id === eg.edge.fromId || c.id === eg.edge.toId) continue;
+              if (px > c.x + 1 && px < c.x + c.w - 1 && py > c.y + 1 && py < c.y + c.h - 1) { crossings.push({ edge: eg.edge.key, card: c.id }); break; }
+            }
+          }
+        }
+      }
+      const stage = document.getElementById('graph-stage');
+      const stageRect = stage ? stage.getBoundingClientRect() : null;
+      let padTop = 0, padBot = 0;
+      if (stageRect) {
+        const cardEls = [...document.querySelectorAll('#graph-world .g-card')];
+        if (cardEls.length) {
+          const minTop = Math.min(...cardEls.map(e => e.getBoundingClientRect().top));
+          const maxBot = Math.max(...cardEls.map(e => e.getBoundingClientRect().bottom));
+          padTop = Math.max(0, Math.round(minTop - stageRect.top));
+          padBot = Math.max(0, Math.round(stageRect.bottom - maxBot));
+        }
+      }
+      const minBodyFontPx = Number((11.5 * state.camScale).toFixed(2));
+      return { overlaps, crossings, labelOverlaps, labelCardHits, labelOtherEdgeHits, minBodyFontPx, padTop, padBot, scale: Number(state.camScale.toFixed(3)), cardCount: cards.length, edgeCount: computed.layout.edgeGeoms.length };
+    },
+  };
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

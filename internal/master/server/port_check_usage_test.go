@@ -57,3 +57,14 @@ func addrWarnings(warns []string) []string {
 	}
 	return out
 }
+
+func TestFormatUsageConflictUsesDisplayName(t *testing.T) {
+	got := formatUsageConflict(store.PortAllocation{Start: 30101, End: 30201, Kind: "forward", Owner: "forward relay (id=11)", Name: "relay", ItemID: 11}, "tcp")
+	if want := "30101–30201 已被转发「relay」占用（TCP）"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	got = formatUsageConflict(store.PortAllocation{Start: 443, End: 443, Kind: "inbound", Owner: "inbound tag-1 (id=1)", Name: "Demo HK", ItemID: 1}, "udp")
+	if want := "443 已被入站「Demo HK」占用（UDP）"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { Pencil, Trash2 } from 'lucide-react'
+import { Globe, Pencil, Trash2 } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
@@ -26,6 +26,7 @@ export function ForwardsRelayList({
   onEnableHealthCheck,
   onEdit,
   onDelete,
+  onAddExtEntry,
 }: {
   filtered: Forward[]
   nodeMap: Map<number, NodeItem>
@@ -35,6 +36,7 @@ export function ForwardsRelayList({
   onEnableHealthCheck: (f: Forward) => void
   onEdit: (f: Forward) => void
   onDelete: (f: Forward) => void
+  onAddExtEntry?: (f: Forward) => void
 }) {
   return (
     <>
@@ -43,7 +45,7 @@ export function ForwardsRelayList({
           <TableHeader>
             <TableRow>
               <TableHead className="w-[112px] xl:w-[144px]">名称</TableHead>
-              <TableHead className="w-[74px] xl:w-[90px] px-2">转发节点</TableHead>
+              <TableHead className="w-[74px] xl:w-[90px] px-2">转发服务器</TableHead>
               <TableHead className="w-[100px] xl:w-[132px] px-2 whitespace-nowrap">监听</TableHead>
               <TableHead className="w-[62px] px-2 whitespace-nowrap">协议</TableHead>
               <TableHead className="px-2">目标</TableHead>
@@ -135,6 +137,17 @@ export function ForwardsRelayList({
                       >
                         {f.enabled ? '停用' : '启用'}
                       </Button>
+                      {onAddExtEntry && Boolean(f.relay_inbound_id || f.relay_forward_id || f.relay_inbound) && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          title="添加外部入口"
+                          aria-label="添加外部入口"
+                          onClick={() => onAddExtEntry(f)}
+                        >
+                          <Globe className="size-3.5" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -228,6 +241,11 @@ export function ForwardsRelayList({
               >
                 {f.enabled ? '停用' : '启用'}
               </Button>
+              {onAddExtEntry && Boolean(f.relay_inbound_id || f.relay_forward_id || f.relay_inbound) && (
+                <Button variant="outline" size="xs" onClick={() => onAddExtEntry(f)}>
+                  添加外部入口
+                </Button>
+              )}
               <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
                 <Pencil className="size-3" />
                 编辑

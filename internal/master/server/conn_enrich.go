@@ -47,6 +47,53 @@ type enrichedConnDTO struct {
 	connEnrichment
 }
 
+// resolveForwardLandingInboundID 沿多跳转发链查找最终落地入站 ID（供连接列表与拓扑共用）。
+func resolveForwardLandingInboundID(f store.Forward, fwdByID map[int64]store.Forward) int64 {
+	cur := f
+	visited := map[int64]bool{cur.ID: true}
+	for hop := 0; hop < 10; hop++ {
+		if cur.RelayInboundID != nil && *cur.RelayInboundID > 0 {
+			return *cur.RelayInboundID
+		}
+		if cur.RelayForwardID == nil || *cur.RelayForwardID <= 0 {
+			return 0
+		}
+		nextID := *cur.RelayForwardID
+		if visited[nextID] {
+			return 0
+		}
+		visited[nextID] = true
+		next, ok := fwdByID[nextID]
+		if !ok {
+			return 0
+		}
+		cur = next
+	}
+	return 0
+}
+
+// inboundPortRangeStart 提取端口范围类入站的起始端口（优先走 store.InboundPortRange，兜底解析 settings_json）。
+func inboundPortRangeStart(inb store.Inbound) int {
+	if s, _, ok := store.InboundPortRange(inb.Protocol, inb.SettingsJSON); ok && s > 0 {
+		return s
+	}
+	var raw map[string]any
+	if json.Unmarshal([]byte(inb.SettingsJSON), &raw) == nil {
+		if v, ok := raw["port_range_start"].(float64); ok && v > 0 {
+			return int(v)
+		}
+	}
+	return 0
+}
+
+// resolveUserIDByForwardOffset 根据落地入站起始端口、端口→用户映射与转发 offset 反查用户 ID。
+func resolveUserIDByForwardOffset(rangeStart int, portToUser map[int]int64, offset int) int64 {
+	if rangeStart <= 0 || offset < 0 || len(portToUser) == 0 {
+		return 0
+	}
+	return portToUser[rangeStart+offset]
+}
+
 // enrichConnections 批量解析连接列表里的转发标签（含多跳端口段转发反查用户）。
 func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns []wire.ConnInfo) []connEnrichment {
 	out := make([]connEnrichment, len(conns))
@@ -77,30 +124,6 @@ func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns [
 	}
 	landingCache := make(map[int64]*landingUserPortCache)
 
-	resolveLandingInboundID := func(f store.Forward) int64 {
-		cur := f
-		visited := map[int64]bool{cur.ID: true}
-		for hop := 0; hop < 10; hop++ {
-			if cur.RelayInboundID != nil && *cur.RelayInboundID > 0 {
-				return *cur.RelayInboundID
-			}
-			if cur.RelayForwardID == nil || *cur.RelayForwardID <= 0 {
-				return 0
-			}
-			nextID := *cur.RelayForwardID
-			if visited[nextID] {
-				return 0
-			}
-			visited[nextID] = true
-			next, ok := fwdByID[nextID]
-			if !ok {
-				return 0
-			}
-			cur = next
-		}
-		return 0
-	}
-
 	resolveUserByOffset := func(landingInbID int64, offset int) int64 {
 		if landingInbID <= 0 || offset < 0 {
 			return 0
@@ -109,12 +132,7 @@ func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns [
 		if !loaded {
 			cache = &landingUserPortCache{portToUser: make(map[int]int64)}
 			if inb, ierr := s.store.GetInbound(ctx, landingInbID); ierr == nil {
-				var raw map[string]any
-				if json.Unmarshal([]byte(inb.SettingsJSON), &raw) == nil {
-					if v, ok := raw["port_range_start"].(float64); ok && v > 0 {
-						cache.rangeStart = int(v)
-					}
-				}
+				cache.rangeStart = inboundPortRangeStart(inb)
 				if cache.rangeStart > 0 {
 					if ups, uerr := s.store.ListUserPortsByInbound(ctx, landingInbID); uerr == nil {
 						for _, up := range ups {
@@ -125,10 +143,7 @@ func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns [
 			}
 			landingCache[landingInbID] = cache
 		}
-		if cache.rangeStart <= 0 {
-			return 0
-		}
-		return cache.portToUser[cache.rangeStart+offset]
+		return resolveUserIDByForwardOffset(cache.rangeStart, cache.portToUser, offset)
 	}
 
 	for i, c := range conns {
@@ -148,7 +163,7 @@ func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns [
 		}
 		e.ForwardName = fwd.Name
 		if hasOffset {
-			if landingID := resolveLandingInboundID(fwd); landingID > 0 {
+			if landingID := resolveForwardLandingInboundID(fwd, fwdByID); landingID > 0 {
 				e.ResolvedUserID = resolveUserByOffset(landingID, offset)
 			}
 		}

@@ -207,7 +207,7 @@ export function NodeOverviewTab({
       {/* 本节点入站精简列表 */}
       <Card>
         <CardHeader>
-          <CardTitle>本节点入站（{inbounds.length}）</CardTitle>
+          <CardTitle>本服务器入站（{inbounds.length}）</CardTitle>
           {inbounds.length > 0 ? (
             <button
               type="button"

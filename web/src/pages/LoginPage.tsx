@@ -306,7 +306,7 @@ export function LoginPage() {
         ) : !challenge ? (
           <>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em] text-foreground">登录控制平面</h1>
-            <p className="mb-5 mt-1 text-[13px] text-muted-foreground">个人多节点代理管理系统</p>
+            <p className="mb-5 mt-1 text-[13px] text-muted-foreground">个人多服务器代理管理系统</p>
 
             <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="flex flex-col gap-3.5">
               <div className="flex flex-col gap-1.5">

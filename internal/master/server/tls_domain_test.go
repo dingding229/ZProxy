@@ -143,8 +143,8 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 				},
 			},
 		})
-		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "节点域名") {
-			t.Fatalf("expected 400 with Chinese 节点域名 error for %q, got %d %s", bad, rr.Code, rr.Body.String())
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "服务器域名") {
+			t.Fatalf("expected 400 with Chinese 服务器域名 error for %q, got %d %s", bad, rr.Code, rr.Body.String())
 		}
 	}
 
@@ -176,7 +176,7 @@ func TestInboundTLSServerNameValidationAndEcho(t *testing.T) {
 			"server_name": "wrong.example.com",
 		},
 	})
-	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "节点域名") {
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "服务器域名") {
 		t.Fatalf("expected 400 for inline cert mismatch, got %d %s", rr.Code, rr.Body.String())
 	}
 	rr = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", nodeID), map[string]any{

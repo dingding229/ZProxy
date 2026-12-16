@@ -128,14 +128,14 @@ export function NodeForwardsCards({
       {/* 3 & 4. 中转入口（本节点承载 & 指向本节点入站） */}
       <Card>
             <CardHeader>
-              <CardTitle>本节点承载的转发（{hostedRelays.length}）</CardTitle>
+              <CardTitle>本服务器承载的转发（{hostedRelays.length}）</CardTitle>
               <Link to="/forwards" className="text-[12px] text-primary-ink hover:underline">
                 全部转发 →
               </Link>
             </CardHeader>
             {hostedRelays.length === 0 ? (
               <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                本节点暂未承载转发
+                本服务器暂未承载转发
               </CardContent>
             ) : (
               <>
@@ -228,11 +228,11 @@ export function NodeForwardsCards({
 
           <Card>
             <CardHeader>
-              <CardTitle>指向本节点入站的转发（{inboundRelays.length}）</CardTitle>
+              <CardTitle>指向本服务器入站的转发（{inboundRelays.length}）</CardTitle>
             </CardHeader>
             {inboundRelays.length === 0 ? (
               <CardContent className="py-3.5 text-[13px] text-muted-foreground">
-                暂无指向本节点入站的转发
+                暂无指向本服务器入站的转发
               </CardContent>
             ) : (
               <>
@@ -240,7 +240,7 @@ export function NodeForwardsCards({
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>转发节点</TableHead>
+                        <TableHead>转发服务器</TableHead>
                         <TableHead className="w-[150px]">转发监听</TableHead>
                         <TableHead>目标入站</TableHead>
                         <TableHead className="w-[160px] text-right">今日流量</TableHead>

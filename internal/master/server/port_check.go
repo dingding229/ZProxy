@@ -45,7 +45,7 @@ func (s *Server) checkNodePortsLive(ctx context.Context, node store.Node, req wi
 	if s.hub == nil || !s.hub.Online(node.ID) {
 		return nodePortCheckResult{
 			Checked: "none",
-			Warning: fmt.Sprintf("节点「%s」离线，未能确认端口是否被占用", node.Name),
+			Warning: fmt.Sprintf("服务器「%s」离线，未能确认端口是否被占用", node.Name),
 		}
 	}
 
@@ -60,20 +60,20 @@ func (s *Server) checkNodePortsLive(ctx context.Context, node store.Node, req wi
 		if err != nil {
 			return nodePortCheckResult{
 				Checked: "none",
-				Warning: fmt.Sprintf("节点「%s」端口检查超时或失败，未能确认端口是否被占用", node.Name),
+				Warning: fmt.Sprintf("服务器「%s」端口检查超时或失败，未能确认端口是否被占用", node.Name),
 			}
 		}
 		if env.Type == wire.TypeError {
 			return nodePortCheckResult{
 				Checked: "none",
-				Warning: fmt.Sprintf("节点「%s」端口检查失败，未能确认端口是否被占用", node.Name),
+				Warning: fmt.Sprintf("服务器「%s」端口检查失败，未能确认端口是否被占用", node.Name),
 			}
 		}
 		resp, err := wire.DecodeData[wire.ProbeRunResp](env)
 		if err != nil || resp.PortCheck == nil {
 			return nodePortCheckResult{
 				Checked: "none",
-				Warning: fmt.Sprintf("节点「%s」端口检查响应异常，未能确认端口是否被占用", node.Name),
+				Warning: fmt.Sprintf("服务器「%s」端口检查响应异常，未能确认端口是否被占用", node.Name),
 			}
 		}
 		var conflicts []wire.PortConflict
@@ -96,14 +96,14 @@ func (s *Server) checkNodePortsLive(ctx context.Context, node store.Node, req wi
 	if err != nil {
 		return nodePortCheckResult{
 			Checked: "none",
-			Warning: fmt.Sprintf("节点「%s」旧版 Agent 端口扫描失败，未能确认端口是否被占用", node.Name),
+			Warning: fmt.Sprintf("服务器「%s」旧版 Agent 端口扫描失败，未能确认端口是否被占用", node.Name),
 		}
 	}
 	scanResp, err := wire.DecodeData[wire.PortGuardScanResp](env)
 	if err != nil {
 		return nodePortCheckResult{
 			Checked: "none",
-			Warning: fmt.Sprintf("节点「%s」旧版 Agent 端口扫描响应异常，未能确认端口是否被占用", node.Name),
+			Warning: fmt.Sprintf("服务器「%s」旧版 Agent 端口扫描响应异常，未能确认端口是否被占用", node.Name),
 		}
 	}
 	if s.portGuard != nil {
@@ -365,16 +365,16 @@ func formatPortConflictMessage(nodeName string, conflicts []wire.PortConflict, i
 	if len(conflicts) == 0 {
 		return ""
 	}
-	prefix := "该节点"
+	prefix := "该服务器"
 	if strings.TrimSpace(nodeName) != "" {
-		prefix = fmt.Sprintf("节点「%s」", nodeName)
+		prefix = fmt.Sprintf("服务器「%s」", nodeName)
 	}
 	if !isRange && len(conflicts) == 1 {
 		c := conflicts[0]
 		protoLabel := strings.ToUpper(c.Proto)
 		switch c.Reason {
 		case "permission":
-			return fmt.Sprintf("端口 %d 在%s无绑定权限（%s），请更换端口或检查节点权限", c.Port, prefix, protoLabel)
+			return fmt.Sprintf("端口 %d 在%s无绑定权限（%s），请更换端口或检查服务器权限", c.Port, prefix, protoLabel)
 		case "addr_not_available":
 			return fmt.Sprintf("%s上不存在所选监听地址（端口 %d/%s），请检查监听地址", prefix, c.Port, protoLabel)
 		default:
@@ -687,6 +687,19 @@ func (s *Server) handleCheckNodePort(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// formatUsageConflict 把数据库占用翻译成面板提示，只展示显示名称，不暴露内部 tag 与 ID。
+func formatUsageConflict(a store.PortAllocation, proto string) string {
+	kind := "入站"
+	if a.Kind == "forward" {
+		kind = "转发"
+	}
+	ports := strconv.Itoa(a.Start)
+	if a.End > a.Start {
+		ports = fmt.Sprintf("%d–%d", a.Start, a.End)
+	}
+	return fmt.Sprintf("%s 已被%s「%s」占用（%s）", ports, kind, a.Name, strings.ToUpper(proto))
+}
+
 func checkUsageOverlap(usage *store.NodePorts, network string, start, end int, excludeInboundID, excludeForwardID int64) error {
 	if usage == nil {
 		return nil
@@ -699,7 +712,7 @@ func checkUsageOverlap(usage *store.NodePorts, network string, start, end int, e
 				continue
 			}
 			if start <= a.End && a.Start <= end {
-				return fmt.Errorf("端口 %d 已被本节点 %s 占用（%s）", max(start, a.Start), a.Owner, strings.ToUpper(proto))
+				return errors.New(formatUsageConflict(a, proto))
 			}
 		}
 		return nil

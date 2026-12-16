@@ -158,7 +158,7 @@ export function RouteSetsTab() {
         return {
           value: o.tag,
           label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
-          badge: o.node_id ? '单节点' : '全局',
+          badge: o.node_id ? '单服务器' : '全局',
         }
       }),
     ],
@@ -174,7 +174,7 @@ export function RouteSetsTab() {
   const warningsByRule = useMemo(() => {
     const m = new Map<number, string[]>()
     for (const w of activeSet?.warnings ?? []) {
-      const nName = nodeNameMap.get(w.node_id) ?? `节点 #${w.node_id}`
+      const nName = nodeNameMap.get(w.node_id) ?? `服务器 #${w.node_id}`
       const arr = m.get(w.rule_id) ?? []
       arr.push(nName)
       m.set(w.rule_id, arr)
@@ -229,8 +229,8 @@ export function RouteSetsTab() {
       setDirty(false)
       toast.success(
         boundNodes.length > 0
-          ? `已保存方案并热下发至 ${boundNodes.length} 个绑定节点`
-          : '已保存路由方案（当前尚未绑定节点）',
+          ? `已保存方案并热下发至 ${boundNodes.length} 台绑定服务器`
+          : '已保存路由方案（当前尚未绑定服务器）',
       )
     } catch (err) {
       toast.error(formatRoutingError(err))
@@ -360,7 +360,7 @@ export function RouteSetsTab() {
                 <GitBranch className="size-3.5" />
                 <span>{rs.name}</span>
                 <span className="tabular-mono text-[11px] text-muted-foreground">
-                  {rs.rules?.length ?? 0} 规则 · {count} 节点
+                  {rs.rules?.length ?? 0} 规则 · {count} 服务器
                 </span>
               </button>
             )
@@ -378,7 +378,7 @@ export function RouteSetsTab() {
             <EmptyState
               icon={<GitBranch />}
               title="还没有路由方案"
-              description="创建路由方案后，可配置分流规则、套用预设模板，并在节点详情页将方案绑定到节点。"
+              description="创建路由方案后，可配置分流规则、套用预设模板，并在服务器详情页将方案绑定到服务器。"
               action={
                 <Button variant="default" onClick={() => setCreateOpen(true)}>
                   <Plus />

@@ -446,7 +446,17 @@ func (m *Manager) Apply(ctx context.Context, cfg wire.ConfigApply) wire.ConfigRe
 			errs = append(errs, snellFatals...)
 		}
 		if len(snellWarns) > 0 {
-			errs = append(errs, snellWarns...)
+			// 已纳入 RuntimeWarnings 的动态告警（如 nft 缺失）不固化到 lastApplyRes.Errors，
+			// 由后续 res.Errors / CurrentConfigResult 动态叠加，确保自动恢复后能立即清除。
+			rtSet := make(map[wire.InboundError]struct{})
+			for _, rw := range m.snellMgr.RuntimeWarnings() {
+				rtSet[rw] = struct{}{}
+			}
+			for _, sw := range snellWarns {
+				if _, dynamic := rtSet[sw]; !dynamic {
+					errs = append(errs, sw)
+				}
+			}
 		}
 	}
 
@@ -580,6 +590,8 @@ func (m *Manager) startPortHopReconcileLoop(ctx context.Context) {
 	if interval <= 0 {
 		interval = time.Second
 	}
+	var lastErrMu sync.Mutex
+	var lastErrMsg string
 	m.portHopLoop.Start(ctx, interval, func() {
 		if m.closed.Load() || m.nftMgr == nil {
 			return
@@ -588,9 +600,21 @@ func (m *Manager) startPortHopReconcileLoop(ctx context.Context) {
 		reconciled, err := m.nftMgr.RetryPendingPortHops(rctx)
 		cancel()
 		if err != nil {
-			m.log.Warn("retry pending nft port hops failed", "err", err)
+			msg := err.Error()
+			lastErrMu.Lock()
+			same := msg == lastErrMsg
+			lastErrMsg = msg
+			lastErrMu.Unlock()
+			if !same {
+				m.log.Warn("retry pending nft port hops failed", "err", err)
+			} else {
+				m.log.Debug("retry pending nft port hops failed", "err", err)
+			}
 		}
 		if reconciled {
+			lastErrMu.Lock()
+			lastErrMsg = ""
+			lastErrMu.Unlock()
 			m.log.Info("nft port hop stale chain reconciliation completed")
 			m.notifyRuntimeWarnChange()
 		}

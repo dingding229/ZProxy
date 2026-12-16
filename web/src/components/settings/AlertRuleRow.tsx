@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
 const CATEGORY_LABELS: Record<string, string> = {
-  node: '节点',
+  node: '服务器',
   user: '用户',
   cert: '证书',
   probe: '探测',

@@ -181,7 +181,7 @@ export function IPBlockAddDialog({
       dirty={isDirty}
       closeable={!createM.isPending}
       title={dialogTitle}
-      description="支持单个 IPv4 / IPv6 或 CIDR 网段，按来源 IP 在节点入口处拦截连接。"
+      description="支持单个 IPv4 / IPv6 或 CIDR 网段，按来源 IP 在服务器入口处拦截连接。"
       wide
       footer={({ requestClose }) => (
         <>
@@ -255,19 +255,19 @@ export function IPBlockAddDialog({
         </div>
 
         <div className="flex flex-col gap-2">
-          <Label>生效节点范围</Label>
+          <Label>生效服务器范围</Label>
           <SegmentedControl
             value={scope}
             onChange={setScope}
             items={[
-              { value: 'all', label: '全部节点' },
-              { value: 'selected', label: '指定节点' },
+              { value: 'all', label: '全部服务器' },
+              { value: 'selected', label: '指定服务器' },
             ]}
           />
           {scope === 'selected' && (
             <div className="flex flex-wrap gap-2 rounded-[8px] border border-border bg-muted/30 p-3">
               {nodes.length === 0 ? (
-                <span className="text-[12px] text-muted-foreground">暂无可用节点</span>
+                <span className="text-[12px] text-muted-foreground">暂无可用服务器</span>
               ) : (
                 nodes.map((n) => {
                   const checked = selectedNodeIds.includes(n.id)
@@ -291,7 +291,7 @@ export function IPBlockAddDialog({
                 })
               )}
               {selectedNodeIds.length === 0 && nodes.length > 0 && (
-                <p className="m-0 w-full text-[11px] text-destructive">请至少选择一个节点</p>
+                <p className="m-0 w-full text-[11px] text-destructive">请至少选择一台服务器</p>
               )}
             </div>
           )}

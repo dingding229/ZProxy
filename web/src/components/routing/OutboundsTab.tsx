@@ -66,7 +66,7 @@ function typeLabel(item: OutboundItem): string {
     direct: '自定义直连',
     socks5: 'SOCKS5',
     http: 'HTTP',
-    node: '节点链式',
+    node: '服务器链式',
     wireguard: 'WireGuard',
   }
   return map[item.type] ?? item.type
@@ -75,7 +75,7 @@ function typeLabel(item: OutboundItem): string {
 function summarizeOutbound(item: OutboundItem): string {
   const s = item.settings ?? {}
   if (isAutoWarpOutbound(item)) {
-    return `每节点自动注册 · MTU ${s.mtu || 1280}`
+    return `每服务器自动注册 · MTU ${s.mtu || 1280}`
   }
   if (item.type === 'socks5' || item.type === 'http') {
     const auth = s.username ? `${s.username}@` : ''
@@ -103,26 +103,26 @@ function OutboundNodesPanel({ outbound }: { outbound: OutboundItem }) {
     return (
       <div className="flex items-center gap-2 py-3 text-[12.5px] text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
-        加载各节点状态…
+        加载各服务器状态…
       </div>
     )
   }
   if (nodesQ.isError) {
     return (
       <div className="py-2 text-[12.5px] text-destructive">
-        加载节点状态失败：{formatRoutingError(nodesQ.error)}
+        加载服务器状态失败：{formatRoutingError(nodesQ.error)}
       </div>
     )
   }
   const rows = nodesQ.data?.nodes ?? []
   if (rows.length === 0) {
-    return <div className="py-2 text-[12.5px] text-muted-foreground">暂无节点</div>
+    return <div className="py-2 text-[12.5px] text-muted-foreground">暂无服务器</div>
   }
 
   return (
     <div className="flex flex-col gap-2">
       <div className="text-[12px] font-medium text-muted-foreground">
-        各节点运行与注册状态（GET /api/outbounds/{outbound.id}/nodes）
+        各服务器运行与注册状态（GET /api/outbounds/{outbound.id}/nodes）
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {rows.map((st) => (
@@ -292,7 +292,7 @@ export function OutboundsTab() {
             <EmptyState
               icon={<Network />}
               title="还没有自定义出站"
-              description="可创建每节点自动注册的 WARP 出口、SOCKS5 / HTTP 上游代理、自建 WireGuard 或节点链式出口。"
+              description="可创建每服务器自动注册的 WARP 出口、SOCKS5 / HTTP 上游代理、自建 WireGuard 或服务器链式出口。"
               action={
                 <Button
                   variant="default"
@@ -333,7 +333,7 @@ export function OutboundsTab() {
                         <TableCell className="pr-0">
                           <button
                             type="button"
-                            aria-label={expanded ? '收起节点状态' : '展开节点状态'}
+                            aria-label={expanded ? '收起服务器状态' : '展开服务器状态'}
                             onClick={() => setExpandedId(expanded ? null : o.id)}
                             className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
                           >
@@ -377,7 +377,7 @@ export function OutboundsTab() {
                         <TableCell className="whitespace-nowrap">
                           {o.node_id ? (
                             <Badge variant="info">
-                              {nodeNameMap.get(o.node_id) ?? `节点 #${o.node_id}`}
+                              {nodeNameMap.get(o.node_id) ?? `服务器 #${o.node_id}`}
                             </Badge>
                           ) : (
                             <Badge variant="success">全局</Badge>
@@ -477,7 +477,7 @@ export function OutboundsTab() {
                         size="xs"
                         onClick={() => setExpandedId(expanded ? null : o.id)}
                       >
-                        {expanded ? '收起节点' : '节点状态'}
+                        {expanded ? '收起服务器' : '服务器状态'}
                       </Button>
                       <Button variant="outline" size="xs" onClick={() => setTesting(o)}>
                         测试

@@ -244,7 +244,7 @@ export function TrafficInboundsTab({
                 <TableHead className="w-[34px] pr-0" />
                 <TableHead>入站</TableHead>
                 <TableHead>协议</TableHead>
-                <TableHead>所属节点</TableHead>
+                <TableHead>所属服务器</TableHead>
                 <TableHead>上行</TableHead>
                 <TableHead>下行</TableHead>
                 <TableHead>总计</TableHead>

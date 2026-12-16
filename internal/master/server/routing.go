@@ -143,13 +143,13 @@ func computeOutboundEgressDelivery(o store.Outbound, node *store.Node) *outbound
 	if o.Type == wire.OutboundTypeSocks5 || o.Type == wire.OutboundTypeHTTP {
 		return &outboundEgressDeliveryDTO{
 			Status: "stripped",
-			Detail: "该节点 Agent 需升级至 1.0.2+ 才生效，当前下发已忽略出口源地址（使用系统默认）",
+			Detail: "该服务器 Agent 需升级至 1.0.2+ 才生效，当前下发已忽略出口源地址（使用系统默认）",
 		}
 	}
 	if hasV4 && hasV6 {
 		return &outboundEgressDeliveryDTO{
 			Status: "degraded",
-			Detail: "该节点 Agent 需升级至 1.0.2+，当前仅下发 IPv4 源地址，IPv6 出口未生效",
+			Detail: "该服务器 Agent 需升级至 1.0.2+，当前仅下发 IPv4 源地址，IPv6 出口未生效",
 		}
 	}
 	return &outboundEgressDeliveryDTO{

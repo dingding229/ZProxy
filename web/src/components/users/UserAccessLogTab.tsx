@@ -195,8 +195,8 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
         <div className="flex items-center gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[12px] text-warning">
           <AlertTriangle className="size-4 shrink-0" />
           <span>
-            部分节点离线或未响应（
-            {partialNodes.map((nid) => nodeNameMap.get(nid) ?? `节点 #${nid}`).join('、')}
+            部分服务器离线或未响应（
+            {partialNodes.map((nid) => nodeNameMap.get(nid) ?? `服务器 #${nid}`).join('、')}
             ），访问记录可能不完整
           </span>
         </div>
@@ -217,7 +217,7 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
           <div>
             <CardTitle>访问记录</CardTitle>
             <CardDescription>
-              按需向节点查询本地访问日志，支持按注册域名汇总或查看逐条连接明细
+              按需向服务器查询本地访问日志，支持按注册域名汇总或查看逐条连接明细
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -278,13 +278,13 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                 setCursor('')
               }}
               options={[
-                { value: 'all', label: '全部节点' },
+                { value: 'all', label: '全部服务器' },
                 ...nodes.map((n) => ({
                   value: String(n.id),
                   label: n.online ? n.name : `${n.name}（离线）`,
                 })),
               ]}
-              ariaLabel="按节点筛选访问记录"
+              ariaLabel="按服务器筛选访问记录"
             />
             <form
               className="flex items-center gap-1.5"

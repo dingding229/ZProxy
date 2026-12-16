@@ -140,11 +140,11 @@ export function RealityProbeDialog({
   const handleRunProbe = async () => {
     const nid = Number(selectedNodeId)
     if (!nid) {
-      setErrorMsg('请选择检测节点')
+      setErrorMsg('请选择检测服务器')
       return
     }
     if (isNodeOffline) {
-      setErrorMsg('所选检测节点当前离线，请切换在线节点后再试')
+      setErrorMsg('所选检测服务器当前离线，请切换在线服务器后再试')
       return
     }
     const targets = buildTargetList()
@@ -176,7 +176,7 @@ export function RealityProbeDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="REALITY 伪装目标检测"
-      description="从指定节点实测候选域名的 TLS 1.3、H2、X25519、证书匹配与握手延迟"
+      description="从指定服务器实测候选域名的 TLS 1.3、H2、X25519、证书匹配与握手延迟"
       wide
       className="sm:max-w-[860px]"
       footer={
@@ -200,24 +200,24 @@ export function RealityProbeDialog({
         {/* Node selector */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <Label>执行检测的节点</Label>
+            <Label>执行检测的服务器</Label>
             <Select
               value={selectedNodeId}
               onChange={setSelectedNodeId}
               options={nodeOptions}
               className="w-full"
-              ariaLabel="选择检测节点"
+              ariaLabel="选择检测服务器"
             />
           </div>
           <div className="flex items-end">
             {isNodeOffline ? (
               <div className="flex w-full items-center gap-2 rounded-[8px] border border-warning/40 bg-warning-soft px-3 py-2 text-[12px] text-warning">
                 <AlertTriangle className="size-4 shrink-0" />
-                <span>当前所选节点离线，无法发起检测，请切换其他在线节点。</span>
+                <span>当前所选服务器离线，无法发起检测，请切换其他在线服务器。</span>
               </div>
             ) : (
               <p className="m-0 text-[12px] text-muted-foreground">
-                建议在即将部署该入站的节点上直接检测，以获得最真实的连通性与延迟。
+                建议在即将部署该入站的服务器上直接检测，以获得最真实的连通性与延迟。
               </p>
             )}
           </div>

@@ -97,16 +97,16 @@ func checkForwardLocalAddrWarnings(node store.Node, listen, sendThrough string) 
 	var warnings []string
 	if checkListen {
 		if len(localSet) == 0 {
-			warnings = append(warnings, fmt.Sprintf("节点 %s 尚未上报本机地址列表，无法确认监听地址 %s 是否存在于该节点", node.Name, listen))
+			warnings = append(warnings, fmt.Sprintf("服务器 %s 尚未上报本机地址列表，无法确认监听地址 %s 是否存在于该服务器", node.Name, listen))
 		} else if _, ok := localSet[listen]; !ok {
-			warnings = append(warnings, fmt.Sprintf("监听地址 %s 不在节点 %s 当前上报的本机地址列表中，下发后可能绑定失败", listen, node.Name))
+			warnings = append(warnings, fmt.Sprintf("监听地址 %s 不在服务器 %s 当前上报的本机地址列表中，下发后可能绑定失败", listen, node.Name))
 		}
 	}
 	if checkSendThrough {
 		if len(localSet) == 0 {
-			warnings = append(warnings, fmt.Sprintf("节点 %s 尚未上报本机地址列表，无法确认出口源地址 %s 是否存在于该节点", node.Name, sendThrough))
+			warnings = append(warnings, fmt.Sprintf("服务器 %s 尚未上报本机地址列表，无法确认出口源地址 %s 是否存在于该服务器", node.Name, sendThrough))
 		} else if _, ok := localSet[sendThrough]; !ok {
-			warnings = append(warnings, fmt.Sprintf("出口源地址 %s 不在节点 %s 当前上报的本机地址列表中，转发连接目标时可能绑定失败", sendThrough, node.Name))
+			warnings = append(warnings, fmt.Sprintf("出口源地址 %s 不在服务器 %s 当前上报的本机地址列表中，转发连接目标时可能绑定失败", sendThrough, node.Name))
 		}
 	}
 	return warnings

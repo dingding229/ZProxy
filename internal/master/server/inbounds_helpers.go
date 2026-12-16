@@ -57,6 +57,7 @@ type inboundDTO struct {
 	Sort            int               `json:"sort"`
 	RelayCount      int               `json:"relay_count"`
 	Relays          []relaySummaryDTO `json:"relays,omitempty"`
+	ExtEntryCount   int               `json:"ext_entry_count"`
 	CreatedAt       int64             `json:"created_at"`
 	UpdatedAt       int64             `json:"updated_at"`
 }

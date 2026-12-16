@@ -89,7 +89,7 @@ export function NodeDetailHeader({
 
   const handleCopyAddress = () => {
     if (!node.address) return
-    void copyAddress(node.address, '节点地址')
+    void copyAddress(node.address, '服务器地址')
   }
 
   return (
@@ -150,8 +150,8 @@ export function NodeDetailHeader({
                 <button
                   type="button"
                   onClick={() => void handleCopyAddress()}
-                  title={addrCopied ? '已复制' : '复制节点地址'}
-                  aria-label="复制节点地址"
+                  title={addrCopied ? '已复制' : '复制服务器地址'}
+                  aria-label="复制服务器地址"
                   className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
                   {addrCopied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
@@ -191,7 +191,7 @@ export function NodeDetailHeader({
                 variant="outline"
                 size="sm"
                 disabled={!node.online || upgradeBusy}
-                title={!node.online ? '节点离线，无法在线升级' : undefined}
+                title={!node.online ? '服务器离线，无法在线升级' : undefined}
                 onClick={onUpgrade}
               >
                 {upgradeBusy ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
@@ -204,7 +204,7 @@ export function NodeDetailHeader({
             </Button>
             <Button variant="outline" size="sm" onClick={onEdit}>
               <Pencil />
-              编辑节点
+              编辑服务器
             </Button>
             <div className="relative" ref={moreMenuRef}>
               <Button
@@ -264,10 +264,10 @@ export function NodeDetailHeader({
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
             <div>
-              <div className="font-semibold">节点地址无效，订阅将无法连接</div>
+              <div className="font-semibold">服务器地址无效，订阅将无法连接</div>
               <div className="mt-0.5 text-[12px]">
                 当前地址「<span className="tabular-mono font-medium">{node.address}</span>
-                」不是合法的域名、IPv4 或 IPv6，请修改为正确的节点地址。
+                」不是合法的域名、IPv4 或 IPv6，请修改为正确的服务器地址。
               </div>
             </div>
           </div>
@@ -280,7 +280,7 @@ export function NodeDetailHeader({
           <div className="flex items-start gap-2.5">
             <AlertTriangle className="mt-0.5 size-[18px] shrink-0" />
             <div>
-              <div className="font-semibold">节点地址不是完整域名或 IP，客户端可能无法解析</div>
+              <div className="font-semibold">服务器地址不是完整域名或 IP，客户端可能无法解析</div>
               <div className="mt-0.5 text-[12px]">
                 当前地址「<span className="tabular-mono font-medium">{node.address}</span>
                 」为单标签主机名，若用于外部客户端订阅请改为完整域名或公网 IP。
@@ -288,7 +288,7 @@ export function NodeDetailHeader({
             </div>
           </div>
           <Button variant="outline" size="sm" onClick={onEdit}>
-            编辑节点
+            编辑服务器
           </Button>
         </div>
       ) : null}

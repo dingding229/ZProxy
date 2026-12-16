@@ -14,6 +14,7 @@ type PortAllocation struct {
 	Kind   string `json:"kind"`  // inbound | inbound_range | inbound_hop | snell_port | forward
 	Owner  string `json:"owner"` // 人类可读归属，例如 "inbound socks-main (id=1)"、"forward web (id=2)"
 	ItemID int64  `json:"item_id"`
+	Name   string `json:"name,omitempty"` // 面板显示名称（入站显示名 / 转发名），供用户提示使用
 }
 
 // NodePorts 描述某个节点按 tcp / udp 区分的全部已占用端口与端口区间。
@@ -142,7 +143,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 
 	// 1. 入站（含端口范围与 Hysteria2 端口跳跃范围）
 	inbRows, err := q.QueryContext(ctx,
-		`SELECT id, tag, protocol, port, settings_json FROM inbounds WHERE node_id = ?`,
+		`SELECT id, tag, COALESCE(NULLIF(name, ''), tag), protocol, port, settings_json FROM inbounds WHERE node_id = ?`,
 		nodeID,
 	)
 	if err != nil {
@@ -150,9 +151,9 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 	}
 	for inbRows.Next() {
 		var id int64
-		var tag, proto, settingsJSON string
+		var tag, inbName, proto, settingsJSON string
 		var port int
-		if err := inbRows.Scan(&id, &tag, &proto, &port, &settingsJSON); err != nil {
+		if err := inbRows.Scan(&id, &tag, &inbName, &proto, &port, &settingsJSON); err != nil {
 			inbRows.Close()
 			return nil, fmt.Errorf("store: scan inbound port usage: %w", err)
 		}
@@ -169,6 +170,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 				Kind:   kind,
 				Owner:  owner,
 				ItemID: id,
+				Name:   inbName,
 			})
 		}
 		for _, r := range u.udp {
@@ -184,6 +186,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 				Kind:   kind,
 				Owner:  owner,
 				ItemID: id,
+				Name:   inbName,
 			})
 		}
 	}
@@ -195,7 +198,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 
 	// 2. user_ports（逐用户分配的端口，覆盖 SS2022 chacha20 与 Snell）
 	spRows, err := q.QueryContext(ctx,
-		`SELECT up.inbound_id, i.tag, up.port
+		`SELECT up.inbound_id, i.tag, COALESCE(NULLIF(i.name, ''), i.tag), up.port
 		   FROM user_ports up
 		   JOIN inbounds i ON i.id = up.inbound_id
 		  WHERE i.node_id = ?`,
@@ -206,9 +209,9 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 	}
 	for spRows.Next() {
 		var inbID int64
-		var tag string
+		var tag, inbName string
 		var port int
-		if err := spRows.Scan(&inbID, &tag, &port); err != nil {
+		if err := spRows.Scan(&inbID, &tag, &inbName, &port); err != nil {
 			spRows.Close()
 			return nil, fmt.Errorf("store: scan snell_port usage: %w", err)
 		}
@@ -221,6 +224,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 			Kind:   "user_port",
 			Owner:  fmt.Sprintf("inbound %s user_port (id=%d)", tag, inbID),
 			ItemID: inbID,
+			Name:   inbName,
 		}
 		out.TCP = append(out.TCP, alloc)
 		out.UDP = append(out.UDP, alloc)
@@ -259,6 +263,7 @@ func nodePortUsageQuery(ctx context.Context, q queryRunner, nodeID int64) (*Node
 			Kind:   "forward",
 			Owner:  fmt.Sprintf("forward %s (id=%d)", name, id),
 			ItemID: id,
+			Name:   name,
 		}
 		if network == wire.ForwardNetTCP || network == wire.ForwardNetTCPUDP {
 			out.TCP = append(out.TCP, alloc)

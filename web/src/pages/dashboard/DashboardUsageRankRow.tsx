@@ -3,7 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react'
 import type { NodeItem } from '@/api/types/nodes'
 import type { SubNodeStatsRange, SubNodeTrafficItem } from '@/api/types/stats'
 import type { ServerTrafficItem } from '@/api/traffic'
-import { computeBalancedRankLimit, computeSharePct } from '@/lib/dashboard'
+import { computeBalancedRankLimit, computeSharePct, visibleSubNodes } from '@/lib/dashboard'
 import { fmtBytes, fmtPct } from '@/lib/format'
 import { getNodeConnectionState } from '@/lib/nodeStatus'
 import { countryCodeToFlag, PROTOCOLS, type ProtocolId } from '@/lib/protocols'
@@ -22,7 +22,6 @@ export interface DashboardUsageRankRowProps {
   serversError: boolean
   onRetryServers: () => void
   subNodes: SubNodeTrafficItem[]
-  subNodesHasEstimated: boolean
   subNodesLoading: boolean
   subNodesError: boolean
   onRetrySubNodes: () => void
@@ -57,12 +56,15 @@ export function DashboardUsageRankRow({
   serversLoading,
   serversError,
   onRetryServers,
-  subNodes,
-  subNodesHasEstimated,
+  subNodes: allSubNodes,
   subNodesLoading,
   subNodesError,
   onRetrySubNodes,
 }: DashboardUsageRankRowProps) {
+  // 已隐藏的订阅节点不在概览列出（流量明细页仍可查看其用量）
+  const subNodes = visibleSubNodes(allSubNodes)
+  const subNodesHasEstimated = subNodes.some((s) => s.estimated)
+
   const nodeMap = new Map<number, NodeItem>()
   for (const n of nodes) nodeMap.set(n.id, n)
 
@@ -129,7 +131,7 @@ export function DashboardUsageRankRow({
             <div className="min-w-0">
               <CardTitle>服务器用量</CardTitle>
               <CardDescription className="truncate">
-                按服务器合计流量排序，点击进入节点详情
+                按服务器合计流量排序，点击进入服务器详情
               </CardDescription>
             </div>
             <Link
@@ -169,7 +171,7 @@ export function DashboardUsageRankRow({
                   const state = getNodeConnectionState(item.node)
                   const dotVariant =
                     state === 'online' ? 'success' : state === 'pending' ? 'warning' : 'destructive'
-                  const flag = countryCodeToFlag(item.node.country_code)
+                  const flag = countryCodeToFlag(item.node.effective_country_code)
                   const sharePct = computeSharePct(item.total, grandServerTotal)
                   const barWidth =
                     item.total > 0 ? Math.max(4, Math.round((item.total / maxServerTotal) * 100)) : 0
@@ -298,7 +300,7 @@ export function DashboardUsageRankRow({
                     total > 0 ? Math.max(4, Math.round((total / maxSubTotal) * 100)) : 0
                   const landingNode = nodeMap.get(sn.landing_node_id)
                   const landingFlag = landingNode
-                    ? countryCodeToFlag(landingNode.country_code)
+                    ? countryCodeToFlag(landingNode.effective_country_code)
                     : ''
                   const isRelay = sn.kind === 'relay' && sn.forward_id && sn.forward_id > 0
 
@@ -313,10 +315,20 @@ export function DashboardUsageRankRow({
                             {sn.display_name}
                           </span>
                           <Badge
-                            variant={sn.kind === 'relay' ? 'info' : 'default'}
+                            variant={
+                              sn.kind === 'relay'
+                                ? 'info'
+                                : sn.kind === 'external'
+                                  ? 'warning'
+                                  : 'default'
+                            }
                             className="shrink-0 text-[10px]"
                           >
-                            {sn.kind === 'relay' ? '中转' : '直连'}
+                            {sn.kind === 'relay'
+                              ? '中转'
+                              : sn.kind === 'external'
+                                ? '外部'
+                                : '直连'}
                           </Badge>
                           <Badge
                             variant="default"
@@ -324,11 +336,6 @@ export function DashboardUsageRankRow({
                           >
                             {protocolLabel(sn.protocol)}
                           </Badge>
-                          {!sn.visible && (
-                            <Badge variant="warning" className="shrink-0 text-[10px]">
-                              已隐藏
-                            </Badge>
-                          )}
                           {sn.disabled && (
                             <Badge variant="destructive" className="shrink-0 text-[10px]">
                               已停用
@@ -336,12 +343,22 @@ export function DashboardUsageRankRow({
                           )}
                         </div>
                         <div className="tabular-mono flex shrink-0 items-center gap-2 text-[12px]">
-                          <span className="hidden text-[11px] text-muted-foreground md:inline">
-                            ↑{fmtBytes(sn.up)} / ↓{fmtBytes(sn.down)}
-                          </span>
-                          <span className="font-semibold text-foreground">
-                            {fmtBytes(total)}
-                          </span>
+                          {sn.kind === 'external' ? (
+                            <span className="text-[11px] font-normal text-muted-foreground">
+                              {sn.merged_target === 'relay'
+                                ? '与该中转合并统计'
+                                : '与直连合并统计'}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="hidden text-[11px] text-muted-foreground md:inline">
+                                ↑{fmtBytes(sn.up)} / ↓{fmtBytes(sn.down)}
+                              </span>
+                              <span className="font-semibold text-foreground">
+                                {fmtBytes(total)}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <div className="flex h-4 items-center justify-between gap-2">

@@ -26,7 +26,7 @@ export function NodeSettingsTab({
 
   const addressRows = [
     { label: '所在地区', value: regionLabel, copyable: false },
-    { label: '节点地址', value: node.address || '—', copyable: Boolean(node.address) },
+    { label: '服务器地址', value: node.address || '—', copyable: Boolean(node.address) },
     { label: '中转专用地址', value: node.relay_address || '—', copyable: Boolean(node.relay_address) },
     { label: '手动出口 IP', value: node.egress_ips || '—', copyable: Boolean(node.egress_ips) },
     { label: '检测到的出口 IP (IPv4)', value: node.reported_ipv4 || '—', copyable: Boolean(node.reported_ipv4) },
@@ -112,7 +112,7 @@ export function NodeSettingsTab({
               </div>
             ) : (
               <p className="m-0 text-[12px] text-muted-foreground">
-                该节点 Agent 尚未上报本机网卡地址（节点离线或 Agent 版本低于 1.0.2）。
+                该服务器 Agent 尚未上报本机网卡地址（服务器离线或 Agent 版本低于 1.0.2）。
               </p>
             )}
           </div>

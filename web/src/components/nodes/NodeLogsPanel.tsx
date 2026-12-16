@@ -77,19 +77,19 @@ async function probeStreamFailure(
       // ignore non-JSON body
     }
     if (resp.status === 409 || code === 'node_offline') {
-      return { offline: true, fatal: false, message: '节点当前离线，无法建立实时日志流' }
+      return { offline: true, fatal: false, message: '服务器当前离线，无法建立实时日志流' }
     }
     if (resp.status === 429 || code === 'sse_limit_exceeded') {
       return { offline: false, fatal: true, message: '当前并发日志流已达上限，请先关闭其他日志页面后重试' }
     }
     if (resp.status === 404 || code === 'not_found') {
-      return { offline: false, fatal: true, message: '节点不存在或已被删除' }
+      return { offline: false, fatal: true, message: '服务器不存在或已被删除' }
     }
     if (resp.status === 501 || resp.status === 400) {
       return { offline: false, fatal: true, message: msg || '当前 Agent 不支持该日志流参数' }
     }
     if (resp.status === 401 || resp.status === 403) {
-      return { offline: false, fatal: true, message: '登录会话已失效或无权限查看节点日志，请重新登录' }
+      return { offline: false, fatal: true, message: '登录会话已失效或无权限查看服务器日志，请重新登录' }
     }
     return { offline: false, fatal: false, message: msg || `日志流连接失败（HTTP ${resp.status}）` }
   } catch (err) {
@@ -217,10 +217,10 @@ export function NodeLogsPanel({
         setReconnectAttempt(0)
         setStreaming(false)
         if (fallbackOffline) {
-          setErrorMessage(reasonHint || '节点当前离线，多次重连仍未恢复，请稍后手动重试')
+          setErrorMessage(reasonHint || '服务器当前离线，多次重连仍未恢复，请稍后手动重试')
           setConnState('offline')
         } else {
-          setErrorMessage(reasonHint || '节点日志流多次自动重连失败，请检查节点状态后点击「重新连接」')
+          setErrorMessage(reasonHint || '服务器日志流多次自动重连失败，请检查服务器状态后点击「重新连接」')
           setConnState('error')
         }
         return
@@ -265,10 +265,10 @@ export function NodeLogsPanel({
         setReconnectAttempt(0)
         setStreaming(false)
         if (res.offline) {
-          setErrorMessage(res.message || '节点当前离线，无法建立实时日志流')
+          setErrorMessage(res.message || '服务器当前离线，无法建立实时日志流')
           setConnState('offline')
         } else {
-          setErrorMessage(res.message || '无法建立节点日志流')
+          setErrorMessage(res.message || '无法建立服务器日志流')
           setConnState('error')
         }
       })
@@ -413,10 +413,10 @@ export function NodeLogsPanel({
       if (cancelled || everConnected) return
       closeCurrentStream()
       if (isAutoRetry) {
-        scheduleAutoReconnect('连接节点日志流超时')
+        scheduleAutoReconnect('连接服务器日志流超时')
       } else {
         setStreaming(false)
-        setErrorMessage('连接节点日志流超时，请确认节点在线且 Agent 版本支持实时日志回传')
+        setErrorMessage('连接服务器日志流超时，请确认服务器在线且 Agent 版本支持实时日志回传')
         setConnState('error')
       }
     }, HANDSHAKE_TIMEOUT_MS)
@@ -511,10 +511,10 @@ export function NodeLogsPanel({
           closeCurrentStream()
           refreshNodeStatus()
           if (everConnected || isAutoRetry) {
-            scheduleAutoReconnect('节点暂时离线', true)
+            scheduleAutoReconnect('服务器暂时离线', true)
           } else {
             setStreaming(false)
-            setErrorMessage('节点当前离线，无法建立实时日志流')
+            setErrorMessage('服务器当前离线，无法建立实时日志流')
             setConnState('offline')
           }
         } else if (st.state === 'unsupported' || st.state === 'error') {
@@ -536,7 +536,7 @@ export function NodeLogsPanel({
       if (cancelled) return
       closeCurrentStream()
       refreshNodeStatus()
-      scheduleAutoReconnect('节点连接已断开', true)
+      scheduleAutoReconnect('服务器连接已断开', true)
     })
 
     es.onerror = () => {
@@ -745,7 +745,7 @@ export function NodeLogsPanel({
             {connState === 'offline' && (
               <Badge variant="destructive">
                 <WifiOff className="size-3" />
-                节点离线
+                服务器离线
               </Badge>
             )}
             {connState === 'error' && (
@@ -907,7 +907,7 @@ export function NodeLogsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-border bg-warning-soft px-4 py-2 text-[12px] text-warning">
           <span className="flex items-center gap-1.5">
             <Loader2 className="size-3.5 shrink-0 animate-spin" />
-            {errorMessage || '节点日志流已断开，正在尝试自动重连…'}
+            {errorMessage || '服务器日志流已断开，正在尝试自动重连…'}
           </span>
           <div className="flex items-center gap-1.5">
             <Button
@@ -931,7 +931,7 @@ export function NodeLogsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-[12px] text-destructive">
           <span className="flex items-center gap-1.5">
             <AlertTriangle className="size-3.5 shrink-0" />
-            {errorMessage || '节点日志流已断开'}
+            {errorMessage || '服务器日志流已断开'}
           </span>
           <Button variant="destructive-outline" size="xs" onClick={handleStartStreaming}>
             <RefreshCw className="size-3" />

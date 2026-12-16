@@ -246,6 +246,7 @@ export const inboundSchema = z.object({
     .array(inboundRelayBriefSchema)
     .nullish()
     .transform((v) => v ?? []),
+  ext_entry_count: z.number().int().optional().default(0),
   access_log: z.boolean(),
   enabled: z.boolean(),
   sort: z.number().int(),

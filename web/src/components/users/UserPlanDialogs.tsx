@@ -254,7 +254,7 @@ export function RenewUserPlanDialog({
           />
         </div>
         <p className="m-0 text-[12px] text-muted-foreground">
-          若该套餐当前为「已到期」状态，续期后将自动恢复生效并推送节点配置。
+          若该套餐当前为「已到期」状态，续期后将自动恢复生效并推送服务器配置。
         </p>
       </form>
     </Dialog>

@@ -15,6 +15,7 @@ import {
   ListTree,
   LogOut,
   MoreHorizontal,
+  Network,
   Package,
   PanelLeft,
   Search,
@@ -154,6 +155,7 @@ export function AppLayout({
             count: totalConns > 0 ? totalConns : undefined,
           },
           { id: 'probes', label: '线路质量', to: '/probes', icon: Gauge },
+          { id: 'topology', label: '网络拓扑', to: '/topology', icon: Network },
         ],
       },
       {
@@ -161,7 +163,7 @@ export function AppLayout({
         items: [
           {
             id: 'nodes',
-            label: '节点',
+            label: '服务器',
             to: '/nodes',
             icon: Server,
             count: nodesReady ? nodes.length : undefined,
@@ -219,12 +221,13 @@ export function AppLayout({
     if (pathname.startsWith('/traffic')) return { group: '监控', page: '流量明细' }
     if (pathname.startsWith('/connections')) return { group: '监控', page: '实时连接' }
     if (pathname.startsWith('/probes')) return { group: '监控', page: '线路质量' }
+    if (pathname.startsWith('/topology')) return { group: '监控', page: '网络拓扑' }
     if (pathname.startsWith('/nodes/')) {
       const id = Number(pathname.split('/')[2])
       const node = nodes.find((n) => n.id === id)
-      return { group: '资源', page: '节点', parentTo: '/nodes', detail: node ? node.name : `#${id}` }
+      return { group: '资源', page: '服务器', parentTo: '/nodes', detail: node ? node.name : `#${id}` }
     }
-    if (pathname.startsWith('/nodes')) return { group: '资源', page: '节点' }
+    if (pathname.startsWith('/nodes')) return { group: '资源', page: '服务器' }
     if (pathname.startsWith('/users/')) {
       const id = Number(pathname.split('/')[2])
       const u = users.find((x) => x.id === id)
@@ -328,8 +331,8 @@ export function AppLayout({
             to="/nodes"
             title={
               nodesReady
-                ? `${onlineNodes}/${nodes.length} 节点在线${nodeCounts.pending > 0 ? `（${nodeCounts.pending} 等待接入）` : ''}`
-                : '正在加载节点状态'
+                ? `${onlineNodes}/${nodes.length} 服务器在线${nodeCounts.pending > 0 ? `（${nodeCounts.pending} 等待接入）` : ''}`
+                : '正在加载服务器状态'
             }
             className={cn(
               'flex items-center gap-2 overflow-hidden whitespace-nowrap rounded-[8px] border border-border bg-muted text-[12px] text-foreground-secondary no-underline transition-colors hover:bg-accent hover:no-underline',
@@ -352,7 +355,7 @@ export function AppLayout({
                 <strong className="tabular-mono font-semibold text-foreground">
                   {nodesReady ? `${onlineNodes}/${nodes.length}` : '—'}
                 </strong>{' '}
-                节点在线
+                服务器在线
               </span>
             )}
           </Link>
@@ -549,7 +552,9 @@ export function AppLayout({
         <main
           className={cn(
             'mx-auto w-full flex-1 px-3.5 pb-24 pt-4 md:px-6 md:pb-14 md:pt-6',
-            pathname === '/' || pathname === '' ? 'max-w-[1920px]' : 'max-w-[1280px]',
+            pathname === '/' || pathname === '' || pathname.startsWith('/topology')
+              ? 'max-w-[1920px]'
+              : 'max-w-[1280px]',
           )}
         >
           {children}
@@ -563,7 +568,7 @@ export function AppLayout({
       >
         {[
           { to: '/', label: '概览', icon: LayoutGrid, exact: true },
-          { to: '/nodes', label: '节点', icon: Server },
+          { to: '/nodes', label: '服务器', icon: Server },
           { to: '/users', label: '用户', icon: Users },
           { to: '/inbounds', label: '入站', icon: Inbox },
         ].map((item) => {
@@ -604,6 +609,7 @@ export function AppLayout({
             { to: '/routing', label: '出站与分流', icon: GitBranch },
             { to: '/access-rules', label: '访问规则', icon: ShieldBan },
             { to: '/probes', label: '线路质量', icon: Gauge },
+            { to: '/topology', label: '网络拓扑', icon: Network },
             { to: '/traffic', label: '流量明细', icon: Activity },
             { to: '/connections', label: '实时连接', icon: GitFork },
             { to: '/logs', label: '日志中心', icon: FileText },

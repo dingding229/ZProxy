@@ -131,8 +131,9 @@ type Manager struct {
 	stats   *stats.Stats
 	log     *slog.Logger
 
-	collectMu    sync.Mutex
-	mu           sync.Mutex
+	collectMu          sync.Mutex
+	nftSyncMu          sync.Mutex // 串行化 Apply 与 nftRecoverLoop 的期望读取与 nft 写入，杜绝旧恢复覆盖新配置（DIAGFIX2-#2）
+	mu                 sync.Mutex
 	bins         BinPaths
 	auditBinDir  string
 	auditWorkDir string
@@ -141,13 +142,25 @@ type Manager struct {
 	audit        *AuditController
 	procs        map[procKey]*userProc
 	stlsServers  map[procKey]*snellSTLSServer
-	portOwners   map[int]portOwner
-	prevCounter  map[int]nft.PortCounter
-	nftBroken    bool
-	closed       bool
+	portOwners         map[int]portOwner
+	prevCounter        map[int]nft.PortCounter
+	nftBroken          bool
+	auditNFTBroken     bool
+	lastPortNFTFailMsg string
+	lastActiveTags     []string
+	lastAuditBindings  []auditUserBinding
+	closed             bool
+
+	nftRecoverMu      sync.Mutex
+	nftRecoverRunning bool
+	nftRecoverDone    chan struct{}
+	nftRecoverBase    time.Duration
+	nftRecoverMax     time.Duration
 
 	warnMu              sync.Mutex
 	runtimeWarns        map[procKey]runtimeWarn
+	portNFTWarns        []wire.InboundError
+	auditNFTWarns       []wire.InboundError
 	onRuntimeWarnChange func()
 
 	ipLimitMu       sync.Mutex
@@ -219,6 +232,8 @@ func NewManager(dataDir string, bins BinPaths, nftMgr *nft.Manager, st *stats.St
 		maxBackoff:         maxBackoff,
 		healthyClearTime:   defaultHealthyClearTime,
 		auditFastExitWin:   defaultAuditFastExitWin,
+		nftRecoverBase:     defaultNFTRecoverBase,
+		nftRecoverMax:      defaultNFTRecoverMax,
 	}
 	m.audit.SetSourceLookup(m.LookupUniqueSourceIP)
 	return m
@@ -253,20 +268,23 @@ func (m *Manager) SetOnRuntimeWarnChange(fn func()) {
 	m.warnMu.Unlock()
 }
 
-// RuntimeWarnings 返回当前所有 Snell 子进程的运行期告警（如连续启动失败或审计降级）。
+// RuntimeWarnings 返回当前所有 Snell 子进程的运行期告警（如连续启动失败、审计降级或 nftables 不可用）。
 func (m *Manager) RuntimeWarnings() []wire.InboundError {
 	m.warnMu.Lock()
-	if len(m.runtimeWarns) == 0 {
+	total := len(m.runtimeWarns) + len(m.portNFTWarns) + len(m.auditNFTWarns)
+	if total == 0 {
 		m.warnMu.Unlock()
 		return nil
 	}
-	out := make([]wire.InboundError, 0, len(m.runtimeWarns))
+	out := make([]wire.InboundError, 0, total)
 	for k, w := range m.runtimeWarns {
 		out = append(out, wire.InboundError{
 			Tag:   k.tag,
 			Error: w.msg,
 		})
 	}
+	out = append(out, m.portNFTWarns...)
+	out = append(out, m.auditNFTWarns...)
 	m.warnMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Tag != out[j].Tag {
@@ -445,6 +463,13 @@ func (m *Manager) drainForShutdown(detach bool) ([]*userProc, bool) {
 	}
 	m.mu.Unlock()
 
+	m.nftRecoverMu.Lock()
+	recoverDone := m.nftRecoverDone
+	m.nftRecoverMu.Unlock()
+	if recoverDone != nil {
+		<-recoverDone
+	}
+
 	m.closeAllShadowTLS()
 
 	m.connMu.Lock()
@@ -454,6 +479,8 @@ func (m *Manager) drainForShutdown(detach bool) ([]*userProc, bool) {
 
 	m.warnMu.Lock()
 	clear(m.runtimeWarns)
+	m.portNFTWarns = nil
+	m.auditNFTWarns = nil
 	m.warnMu.Unlock()
 
 	return procs, true

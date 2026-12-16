@@ -200,7 +200,7 @@ export interface NodeWarpStatus {
 export function formatUpgradeError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409 || err.code === 'node_offline') {
-      return '节点当前离线，无法执行升级'
+      return '服务器当前离线，无法执行升级'
     }
     if (err.code === 'invalid_signature') {
       return `发布包签名校验失败，已拒绝升级（${err.message}）`
@@ -212,10 +212,10 @@ export function formatUpgradeError(err: unknown): string {
       return `升级请求无效：${err.message}`
     }
     if (err.status === 404) {
-      return `未找到指定的节点或发布版本（${err.message}）`
+      return `未找到指定的服务器或发布版本（${err.message}）`
     }
     if (err.status === 502 || err.code === 'agent_error') {
-      return `向节点下发升级指令失败：${err.message}`
+      return `向服务器下发升级指令失败：${err.message}`
     }
     return err.message || `升级失败（HTTP ${err.status}）`
   }
@@ -336,6 +336,7 @@ export interface NodeItem {
   access_control_applied_rev?: number
   access_control_effective_mode?: 'strict' | 'remote_dns_compat' | 'unknown'
   port_guard_state?: string
+  snell_nft_missing?: boolean
   warp_statuses?: NodeWarpStatus[]
   install_command?: string
   install_command_insecure?: string

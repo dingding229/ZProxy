@@ -143,16 +143,78 @@ export function computeBalancedRankLimit(
   return Math.min(maxLimit, Math.max(Math.min(l, r), minFloor))
 }
 
+/**
+ * 计算概览底部「线路质量」与「即将到期与额度」统一行数上限 K：
+ * - 两张卡均有数据时，K = clamp(min(probeCount, expiryCount), 3, 6)
+ * - 只有一张卡有数据时，K = min(6, 该卡条数)
+ * - 均无数据时返回默认 3
+ */
+export function computeInsightsRowLimit(probeCount: number, expiryCount: number): number {
+  const p = Math.max(0, Math.floor(probeCount))
+  const e = Math.max(0, Math.floor(expiryCount))
+  if (p > 0 && e > 0) {
+    return Math.min(6, Math.max(3, Math.min(p, e)))
+  }
+  const single = p > 0 ? p : e
+  if (single <= 0) return 3
+  return Math.min(6, single)
+}
+
+/**
+ * 在协议较少（1–3 个）时，按行预算 K 与各协议可见订阅节点数分配每个协议块内展示的订阅节点行数：
+ * - 1 个协议：最多 min(6, max(1, K)) 行（如 K=6 时 5–6 行，K=3 时 3 行）
+ * - 2 个协议：总预算 K>=5 时取 K（各 2–3 行），K=4 取 4（各 2 行），K<=3 取 2（各 1 行）
+ * - 3 个协议：K>=5 时总预算 3（各 1 行）；K<=4 时返回 [0,0,0]（紧凑协议块不展开明细，避免撑高整排导致另两卡行内拉空）
+ * 若某协议可用节点不足，多余配额按轮询补给其余仍有余量的协议。
+ */
+export function allocateProtocolBreakdownRows(
+  availableCounts: readonly number[],
+  rowBudgetK: number,
+): number[] {
+  const n = availableCounts.length
+  if (n === 0 || n > 3) return availableCounts.map(() => 0)
+
+  const k = Math.max(1, Math.min(6, Math.floor(rowBudgetK)))
+  let totalBudget: number
+  if (n === 1) {
+    totalBudget = k
+  } else if (n === 2) {
+    totalBudget = k >= 5 ? k : k === 4 ? 4 : 2
+  } else {
+    totalBudget = k >= 5 ? 3 : 0
+  }
+
+  const caps = availableCounts.map((c) => Math.max(0, Math.floor(c)))
+  const allocated = new Array<number>(n).fill(0)
+  let remaining = totalBudget
+
+  while (remaining > 0) {
+    let progressed = false
+    for (let i = 0; i < n && remaining > 0; i++) {
+      if (allocated[i] < caps[i]) {
+        allocated[i] += 1
+        remaining -= 1
+        progressed = true
+      }
+    }
+    if (!progressed) break
+  }
+
+  return allocated
+}
+
 export interface NodeProbeQualitySummary {
   nodeId: number
   nodeName: string
-  avgMs: number
+  avgMs: number | null // 没有任何成功响应目标时为 null（界面显示「超时」）
   lossPct: number
   targetCount: number
+  successCount: number
+  allTimeout: boolean
   score: number // 越大越差（丢包权重高于延迟）
 }
 
-/** 按节点汇总探测矩阵的平均延迟与丢包率，最差的排在最前。 */
+/** 按服务器汇总探测矩阵的平均延迟与丢包率：仅统计有成功响应的目标计算延迟，全部超时的排最前。 */
 export function summarizeProbeQualityByNode(
   cells: ReadonlyArray<{
     node_id: number
@@ -162,40 +224,57 @@ export function summarizeProbeQualityByNode(
     has_data?: boolean
   }>,
 ): NodeProbeQualitySummary[] {
-  const grouped = new Map<number, { name: string; sumMs: number; sumLoss: number; count: number }>()
+  const grouped = new Map<
+    number,
+    { name: string; sumMs: number; successCount: number; sumLoss: number; count: number }
+  >()
   for (const c of cells) {
     if (c.has_data === false) continue
     if (c.avg_ms <= 0 && c.loss_pct <= 0) continue
+    const loss = Math.max(0, c.loss_pct)
+    const hasSuccess = c.avg_ms > 0 && loss < 100
     const cur = grouped.get(c.node_id)
     if (cur) {
-      cur.sumMs += Math.max(0, c.avg_ms)
-      cur.sumLoss += Math.max(0, c.loss_pct)
+      if (hasSuccess) {
+        cur.sumMs += c.avg_ms
+        cur.successCount += 1
+      }
+      cur.sumLoss += loss
       cur.count += 1
     } else {
       grouped.set(c.node_id, {
         name: c.node_name,
-        sumMs: Math.max(0, c.avg_ms),
-        sumLoss: Math.max(0, c.loss_pct),
+        sumMs: hasSuccess ? c.avg_ms : 0,
+        successCount: hasSuccess ? 1 : 0,
+        sumLoss: loss,
         count: 1,
       })
     }
   }
   return Array.from(grouped.entries())
     .map(([nodeId, g]) => {
-      const avgMs = g.sumMs / g.count
       const lossPct = g.sumLoss / g.count
-      // 丢包 1% 等价于 +25ms 惩罚，确保高丢包排在前面
-      const score = lossPct * 25 + avgMs
+      const allTimeout = g.successCount === 0
+      const avgMs = allTimeout ? null : g.sumMs / g.successCount
+      // 丢包 1% 等价于 +25ms 惩罚，确保高丢包排在前面；全部超时在排序中置顶
+      const score = lossPct * 25 + (avgMs ?? 0)
       return {
         nodeId,
         nodeName: g.name,
         avgMs,
         lossPct,
         targetCount: g.count,
+        successCount: g.successCount,
+        allTimeout,
         score,
       }
     })
-    .sort((a, b) => b.score - a.score || a.nodeName.localeCompare(b.nodeName))
+    .sort(
+      (a, b) =>
+        (b.allTimeout ? 1 : 0) - (a.allTimeout ? 1 : 0) ||
+        b.score - a.score ||
+        a.nodeName.localeCompare(b.nodeName),
+    )
 }
 
 export interface ProbeTargetQualityRow {
@@ -204,12 +283,13 @@ export interface ProbeTargetQualityRow {
   nodeName: string
   targetId: number
   targetName: string
-  avgMs: number
+  avgMs: number | null // 100% 丢包或无成功响应时为 null（界面显示「超时」）
   lossPct: number
+  allTimeout: boolean
   score: number
 }
 
-/** 节点较少时按「节点 × 探测目标」逐条展开，最差的排在最前。 */
+/** 服务器较少时按「服务器 × 探测目标」逐条展开，全部超时排最前，其余按评分最差优先。 */
 export function summarizeProbeQualityByTarget(
   cells: ReadonlyArray<{
     node_id: number
@@ -224,8 +304,9 @@ export function summarizeProbeQualityByTarget(
   return cells
     .filter((c) => c.has_data !== false && (c.avg_ms > 0 || c.loss_pct > 0))
     .map((c) => {
-      const avgMs = Math.max(0, c.avg_ms)
       const lossPct = Math.max(0, c.loss_pct)
+      const allTimeout = !(c.avg_ms > 0 && lossPct < 100)
+      const avgMs = allTimeout ? null : c.avg_ms
       return {
         key: `${c.node_id}-${c.target_id}`,
         nodeId: c.node_id,
@@ -234,11 +315,13 @@ export function summarizeProbeQualityByTarget(
         targetName: c.target_name,
         avgMs,
         lossPct,
-        score: lossPct * 25 + avgMs,
+        allTimeout,
+        score: lossPct * 25 + (avgMs ?? 0),
       }
     })
     .sort(
       (a, b) =>
+        (b.allTimeout ? 1 : 0) - (a.allTimeout ? 1 : 0) ||
         b.score - a.score ||
         a.nodeName.localeCompare(b.nodeName) ||
         a.targetName.localeCompare(b.targetName),
@@ -270,4 +353,9 @@ export function sortExpiryAndQuotaEntries(
       a.urgencyScore - b.urgencyScore ||
       a.title.localeCompare(b.title),
   )
+}
+
+/** 概览「订阅节点用量」只列出未隐藏的订阅节点。 */
+export function visibleSubNodes<T extends { visible: boolean }>(items: readonly T[]): T[] {
+  return items.filter((it) => it.visible)
 }

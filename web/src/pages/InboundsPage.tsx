@@ -26,6 +26,7 @@ import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { ExtEntryFormDialog } from '@/components/extEntries/ExtEntryFormDialog'
 import { InboundsTable, type AggregatedInbound } from './inbounds/InboundsTable'
 
 const InboundFormDialog = lazy(() =>
@@ -59,6 +60,7 @@ export function InboundsPage() {
   const [reorderOpen, setReorderOpen] = useState(false)
   const [reorderNodeId, setReorderNodeId] = useState<number>(0)
   const [deleteTarget, setDeleteTarget] = useState<AggregatedInbound | null>(null)
+  const [extEntryInbound, setExtEntryInbound] = useState<AggregatedInbound | null>(null)
 
   const nodesQ = useNodes()
   const usersQ = useUsers()
@@ -99,7 +101,7 @@ export function InboundsPage() {
     const list = inboundsQ.data?.inbounds ?? []
     return list.map((ib) => ({
       ...ib,
-      nodeName: ib.node_name || nodeNameMap.get(ib.node_id) || `节点 #${ib.node_id}`,
+      nodeName: ib.node_name || nodeNameMap.get(ib.node_id) || `服务器 #${ib.node_id}`,
     }))
   }, [inboundsQ.data?.inbounds, nodeNameMap])
 
@@ -180,6 +182,7 @@ export function InboundsPage() {
       onSelectSort={handleSelectSort}
       onEdit={openEdit}
       onDelete={setDeleteTarget}
+      onAddExtEntry={setExtEntryInbound}
     />
   )
 
@@ -189,7 +192,7 @@ export function InboundsPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">入站配置</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            管理各节点协议监听、用户授权与访问日志
+            管理各服务器协议监听、用户授权与访问日志
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -242,14 +245,14 @@ export function InboundsPage() {
           <CardContent className="p-0">
             <EmptyState
               icon={<Inbox />}
-              title="还没有接入任何节点"
-              description="请先在节点管理页面创建节点，再为其配置入站监听。"
+              title="还没有接入任何服务器"
+              description="请先在服务器管理页面创建服务器，再为其配置入站监听。"
               action={
                 <Link
                   to="/nodes"
                   className="inline-flex h-[34px] items-center rounded-[6px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground no-underline hover:bg-primary-hover"
                 >
-                  前往节点管理
+                  前往服务器管理
                 </Link>
               }
             />
@@ -261,7 +264,7 @@ export function InboundsPage() {
             <EmptyState
               icon={<Inbox />}
               title="还没有配置任何入站"
-              description="支持 VLESS、Shadowsocks-2022、Trojan、VMess、Hysteria2、AnyTLS、Snell、SOCKS5 等协议，创建后自动下发至对应节点。"
+              description="支持 VLESS、Shadowsocks-2022、Trojan、VMess、Hysteria2、AnyTLS、Snell、SOCKS5 等协议，创建后自动下发至对应服务器。"
               action={
                 <Button variant="default" onClick={() => openCreate()}>
                   <Plus />
@@ -280,10 +283,10 @@ export function InboundsPage() {
                   value={filterNode}
                   onChange={setFilterNode}
                   options={[
-                    { value: 'all', label: '全部节点' },
+                    { value: 'all', label: '全部服务器' },
                     ...nodes.map((n) => ({ value: String(n.id), label: n.name })),
                   ]}
-                  ariaLabel="按节点筛选"
+                  ariaLabel="按服务器筛选"
                 />
                 <Select
                   value={filterProto}
@@ -303,7 +306,7 @@ export function InboundsPage() {
                   onChange={setViewMode}
                   items={[
                     { value: 'flat', label: '列表' },
-                    { value: 'grouped', label: '按节点分组' },
+                    { value: 'grouped', label: '按服务器分组' },
                   ]}
                 />
               </div>
@@ -373,17 +376,80 @@ export function InboundsPage() {
         </Suspense>
       )}
 
+      {extEntryInbound && (
+        <ExtEntryFormDialog
+          open={Boolean(extEntryInbound)}
+          onOpenChange={(open) => {
+            if (!open) setExtEntryInbound(null)
+          }}
+          target={{
+            kind: 'inbound',
+            id: extEntryInbound.id,
+            targetNodeName: extEntryInbound.nodeName,
+            targetNodeAddress: nodes.find((n) => n.id === extEntryInbound.node_id)?.address ?? '',
+            targetNodeRelayAddress:
+              nodes.find((n) => n.id === extEntryInbound.node_id)?.relay_address ?? '',
+            targetNodeReportedIPv4:
+              nodes.find((n) => n.id === extEntryInbound.node_id)?.reported_ipv4 ?? '',
+            targetNodeReportedIPv6:
+              nodes.find((n) => n.id === extEntryInbound.node_id)?.reported_ipv6 ?? '',
+            targetListenPort:
+              typeof extEntryInbound.settings.port_range_start === 'number' &&
+              extEntryInbound.settings.port_range_start > 0
+                ? extEntryInbound.settings.port_range_start
+                : extEntryInbound.port,
+            targetPublicPort: extEntryInbound.public_port,
+            targetNetwork:
+              extEntryInbound.protocol === 'hysteria2'
+                ? 'udp'
+                : extEntryInbound.protocol === 'snell' ||
+                    extEntryInbound.protocol === 'ss2022' ||
+                    extEntryInbound.protocol === 'socks5'
+                  ? 'tcp+udp'
+                  : 'tcp',
+            portSpan:
+              typeof extEntryInbound.settings.port_range_start === 'number' &&
+              typeof extEntryInbound.settings.port_range_end === 'number' &&
+              extEntryInbound.settings.port_range_end >= extEntryInbound.settings.port_range_start
+                ? extEntryInbound.settings.port_range_end -
+                  extEntryInbound.settings.port_range_start +
+                  1
+                : 1,
+            landingNodeName: extEntryInbound.nodeName,
+            landingInboundPort:
+              typeof extEntryInbound.settings.port_range_start === 'number' &&
+              extEntryInbound.settings.port_range_start > 0
+                ? extEntryInbound.settings.port_range_start
+                : extEntryInbound.port,
+            landingInboundPortEnd:
+              typeof extEntryInbound.settings.port_range_end === 'number'
+                ? extEntryInbound.settings.port_range_end
+                : undefined,
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
         }}
         title="删除入站"
-        description={
-          deleteTarget && (deleteTarget.relays?.length ?? 0) > 0
-            ? `确定删除节点「${deleteTarget.nodeName}」上的入站「${getInboundDisplayName(deleteTarget)}」吗？以下 ${deleteTarget.relays.length} 个关联转发将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}。`
-            : `确定删除节点「${deleteTarget?.nodeName ?? ''}」上的入站「${deleteTarget ? getInboundDisplayName(deleteTarget) : ''}」吗？保存后节点将停止该端口监听。`
-        }
+        description={(() => {
+          if (!deleteTarget) return ''
+          const extras: string[] = []
+          if ((deleteTarget.relays?.length ?? 0) > 0) {
+            extras.push(
+              `以下 ${deleteTarget.relays.length} 个关联转发将一并删除：${deleteTarget.relays.map((r) => `${r.node_name} :${formatPortRange(r.port, r.port_end)}`).join('、')}`,
+            )
+          }
+          if ((deleteTarget.ext_entry_count ?? 0) > 0) {
+            extras.push(`同时会一并删除 ${deleteTarget.ext_entry_count} 个关联外部入口`)
+          }
+          return extras.length > 0
+            ? `确定删除服务器「${deleteTarget.nodeName}」上的入站「${getInboundDisplayName(deleteTarget)}」吗？${extras.join('；')}。`
+            : `确定删除服务器「${deleteTarget.nodeName}」上的入站「${getInboundDisplayName(deleteTarget)}」吗？保存后服务器将停止该端口监听。`
+        })()}
         confirmLabel="确认删除"
         loading={deleteMut.isPending}
         onConfirm={() => void handleDelete()}

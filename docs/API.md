@@ -412,7 +412,7 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/users/{id}/subscription` | 获取用户订阅链接（`url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`）；传 `?preview=1&target=clash` 可预览输出内容。（短链接接口 `POST /api/users/{id}/sub-short-code` 已移除） |
+| `GET /api/users/{id}/subscription` | 获取用户订阅链接（`url`、各客户端目标链接 `targets`、最近拉取记录 `fetches`），响应带 `Cache-Control: no-store`；传 `?preview=1&target=surge` 可预览输出内容，其中每个支持的非信息节点在 `nodes[]` 中附带 `link`（单节点专属配置行，支持 `uri` / `v2ray` / `shadowrocket` / `surge` / `loon` / `qx` / `clash` / `mihomo` / `stash`，`singbox` 与 `egern` 留空）。（短链接接口 `POST /api/users/{id}/sub-short-code` 已移除） |
 | `GET /api/subscription/targets` | 返回主控支持的全部订阅客户端目标格式清单。节点命名模板支持 `{name}`（入站显示名称）、`{node}`、`{relay}`、`{protocol}`、`{inbound}`、`{port}`，默认直连模板为 `{name}`、默认中转模板为 `{relay} → {name}`。 |
 | `GET /api/settings/sub-security` | 获取订阅安全配置（暴力防护阈值、限流阈值、跳过内网 IP、仅限代理客户端）。 |
 | `PUT /api/settings/sub-security` | 更新订阅安全配置（支持部分字段更新，立即生效）。 |

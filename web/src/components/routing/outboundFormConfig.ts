@@ -42,27 +42,27 @@ export const MODE_CARDS: Array<{
 }> = [
   {
     id: 'warp_auto',
-    title: 'WARP（每节点自动注册）',
-    desc: '全局可用，各节点按需自动注册独立 WARP 账户',
+    title: 'WARP（每服务器自动注册）',
+    desc: '全局可用，各服务器按需自动注册独立 WARP 账户',
     icon: Sparkles,
     recommended: true,
   },
   {
     id: 'warp_import',
     title: 'WARP 手动导入',
-    desc: '导入已有 WARP 密钥与 Reserved（绑定单节点）',
+    desc: '导入已有 WARP 密钥与 Reserved（绑定单服务器）',
     icon: Upload,
   },
   {
     id: 'wireguard',
     title: '自建 WireGuard',
-    desc: '连接自建 WG 出口节点（绑定单节点）',
+    desc: '连接自建 WG 出口服务器（绑定单服务器）',
     icon: Shield,
   },
   {
     id: 'socks5',
     title: 'SOCKS5 代理',
-    desc: '全局或单节点转发至上游 SOCKS5',
+    desc: '全局或单服务器转发至上游 SOCKS5',
     icon: Network,
   },
   {
@@ -73,7 +73,7 @@ export const MODE_CARDS: Array<{
   },
   {
     id: 'node',
-    title: '节点链式转发',
+    title: '服务器链式转发',
     desc: '将流量链式转发至面板内另一落地入站',
     icon: Link2,
   },

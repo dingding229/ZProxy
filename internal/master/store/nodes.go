@@ -104,20 +104,22 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 
 // NodeListExtra 汇总 GET /api/nodes 列表所需的单节点聚合元数据，避免 4 次独立查库。
 type NodeListExtra struct {
-	ForwardCount int
-	UpgradeState string
-	PortGuard    string
-	WarpCount    int
+	ForwardCount      int
+	UpgradeState      string
+	PortGuard         string
+	WarpCount         int
+	SnellInboundCount int
 }
 
-// ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态及 WARP 账号数。
+// ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态、WARP 账号数及启用的 Snell 入站数。
 func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra, bool, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT n.id,
 		       (SELECT COUNT(*) FROM forwards f WHERE f.node_id = n.id) AS forward_count,
 		       COALESCE((SELECT a.state FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1), '') AS upgrade_state,
 		       COALESCE((SELECT pg.last_state FROM node_port_guard pg WHERE pg.node_id = n.id), '') AS pg_state,
-		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count
+		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count,
+		       (SELECT COUNT(*) FROM inbounds i WHERE i.node_id = n.id AND i.protocol = 'snell' AND i.enabled = 1) AS snell_inbound_count
 		  FROM nodes n`)
 	if err != nil {
 		return nil, false, fmt.Errorf("store: list node list extras: %w", err)
@@ -129,7 +131,7 @@ func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra
 	for rows.Next() {
 		var nid int64
 		var ex NodeListExtra
-		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount); err != nil {
+		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount, &ex.SnellInboundCount); err != nil {
 			return nil, false, fmt.Errorf("store: scan node list extras: %w", err)
 		}
 		if ex.WarpCount > 0 {
@@ -141,6 +143,18 @@ func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra
 		return nil, false, err
 	}
 	return out, anyWarp, nil
+}
+
+// CountEnabledSnellInboundsByNode 返回指定服务器当前启用的 Snell 入站数量。
+func (s *Store) CountEnabledSnellInboundsByNode(ctx context.Context, nodeID int64) (int, error) {
+	var cnt int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM inbounds WHERE node_id = ? AND protocol = 'snell' AND enabled = 1`,
+		nodeID,
+	).Scan(&cnt); err != nil {
+		return 0, fmt.Errorf("store: count enabled snell inbounds for node %d: %w", nodeID, err)
+	}
+	return cnt, nil
 }
 
 func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
@@ -593,7 +607,9 @@ func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, 
 		return nil, err
 	}
 
-	// 删除前递归收集指向本节点入站或经本节点中转的跨节点转发，以便同事务递增受影响中转节点的 revision。
+	// 删除前递归收集所有将被级联删除的转发（含本服务器上的转发以及指向本服务器入站/转发的跨服务器转发），
+	// 同时收集被套餐引用的受影响中转/外部订阅节点及其跨服务器落地入站，以便删除后回收授权与端口。
+	affectedNodeSet := make(map[int64]bool)
 	rows, err := tx.QueryContext(ctx,
 		`WITH RECURSIVE chain(id, node_id) AS (
 		    SELECT f.id, f.node_id
@@ -612,18 +628,59 @@ func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, 
 	if err != nil {
 		return nil, fmt.Errorf("store: query affected relay nodes before delete node %d: %w", id, err)
 	}
-	var affectedNodes []int64
 	for rows.Next() {
 		var nid int64
 		if err := rows.Scan(&nid); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("store: scan affected relay node id: %w", err)
 		}
-		affectedNodes = append(affectedNodes, nid)
+		affectedNodeSet[nid] = true
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: iterate affected relay nodes: %w", err)
+	}
+
+	// 收集将被级联删除且被套餐引用的中转/外部订阅节点（其落地入站位于其他服务器）
+	planIDSet := make(map[int64]bool)
+	crossLandingInbSet := make(map[int64]int64) // landing_inbound_id -> landing_node_id
+	refRows, err := tx.QueryContext(ctx,
+		`WITH RECURSIVE del_fwds(id) AS (
+		    SELECT f.id
+		      FROM forwards f
+		     WHERE f.node_id = ?
+		        OR f.relay_inbound_id IN (SELECT id FROM inbounds WHERE node_id = ?)
+		    UNION
+		    SELECT f.id
+		      FROM forwards f
+		      JOIN del_fwds df ON f.relay_forward_id = df.id
+		 )
+		 SELECT DISTINCT psn.plan_id, sn.inbound_id, i.node_id
+		   FROM plan_sub_nodes psn
+		   JOIN sub_nodes sn ON sn.id = psn.sub_node_id
+		   JOIN inbounds i ON i.id = sn.inbound_id
+		  WHERE (sn.forward_id IN (SELECT id FROM del_fwds)
+		         OR sn.ext_entry_id IN (SELECT id FROM ext_entries WHERE forward_id IN (SELECT id FROM del_fwds))
+		         OR i.node_id = ?)`,
+		id, id, id,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: query plan refs before delete node %d: %w", id, err)
+	}
+	for refRows.Next() {
+		var pid, inbID, landNodeID int64
+		if err := refRows.Scan(&pid, &inbID, &landNodeID); err != nil {
+			refRows.Close()
+			return nil, fmt.Errorf("store: scan plan ref before delete node %d: %w", id, err)
+		}
+		planIDSet[pid] = true
+		if landNodeID != id && inbID > 0 {
+			crossLandingInbSet[inbID] = landNodeID
+		}
+	}
+	refRows.Close()
+	if err := refRows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate plan refs before delete node %d: %w", id, err)
 	}
 
 	res, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
@@ -638,6 +695,41 @@ func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, 
 		return nil, ErrNotFound
 	}
 	now := Now()
+	for _, pid := range sortedKeys(planIDSet) {
+		inbIDs, err := s.derivePlanInboundIDsTx(ctx, tx, pid)
+		if err != nil {
+			return nil, err
+		}
+		if err := recordPlanInboundsHistoryTx(ctx, tx, pid, inbIDs, now); err != nil {
+			return nil, err
+		}
+	}
+	if len(crossLandingInbSet) > 0 {
+		var changedInbIDs []int64
+		for inbID, landNodeID := range crossLandingInbSet {
+			changed, err := syncInboundUserPortsWithDiffTx(ctx, tx, inbID)
+			if err != nil {
+				return nil, err
+			}
+			affectedNodeSet[landNodeID] = true
+			if changed {
+				changedInbIDs = append(changedInbIDs, inbID)
+			}
+		}
+		if len(changedInbIDs) > 0 {
+			relNodes, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, changedInbIDs, now)
+			if err != nil {
+				return nil, err
+			}
+			for _, rnid := range relNodes {
+				if rnid != id {
+					affectedNodeSet[rnid] = true
+				}
+			}
+		}
+	}
+	delete(affectedNodeSet, id)
+	affectedNodes := sortedKeys(affectedNodeSet)
 	if len(affectedNodes) > 0 {
 		if _, err := bumpNodesRevisionTx(ctx, tx, affectedNodes, now); err != nil {
 			return nil, err

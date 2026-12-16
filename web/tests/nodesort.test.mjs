@@ -106,3 +106,9 @@ test('NODESORT: hasNodeOrderChanged detects order differences accurately', () =>
   assert.equal(hasNodeOrderChanged([1, 2, 3], [1, 3, 2]), true)
   assert.equal(hasNodeOrderChanged([1, 2], [1, 2, 3]), true)
 })
+
+test('NODESORT: region sort uses auto-detected region when manual region is empty', () => {
+  const auto = { ...mk(1, 'Auto', ''), effective_country_code: 'HK' }
+  const sorted = sortNodesByRegion([mk(3, 'None', ''), mk(2, 'Manual', 'US'), auto])
+  assert.deepEqual(sorted.map((n) => n.id), [1, 2, 3])
+})

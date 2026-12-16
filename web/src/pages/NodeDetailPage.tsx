@@ -36,6 +36,8 @@ import { NodeDetailHeader } from '@/components/nodes/NodeDetailHeader'
 import { NodeKpiRow } from '@/components/nodes/NodeKpiRow'
 import { NodeOverviewTab } from '@/components/nodes/NodeOverviewTab'
 import { PortGuardPendingBanner } from '@/components/nodes/PortGuardPendingBanner'
+import { SnellNftMissingBanner } from '@/components/nodes/SnellNftMissingBanner'
+import { isNodeSnellNftMissing } from '@/lib/snellNftAlert'
 
 const EditNodeDialog = lazy(() =>
   import('@/components/EditNodeDialog').then((m) => ({ default: m.EditNodeDialog })),
@@ -196,8 +198,8 @@ export function NodeDetailPage({
           <CardContent className="p-0">
             <EmptyState
               icon={<Server />}
-              title="节点不存在"
-              description="该节点可能已被删除，或访问的链接无效。"
+              title="服务器不存在"
+              description="该服务器可能已被删除，或访问的链接无效。"
               action={
                 <Button variant="outline" onClick={() => void navigate({ to: '/nodes' })}>
                   返回列表
@@ -210,8 +212,8 @@ export function NodeDetailPage({
     }
     return (
       <ErrorState
-        title="加载节点详情失败"
-        message={nodeQ.error instanceof Error ? nodeQ.error.message : '节点无法访问，请稍后重试'}
+        title="加载服务器详情失败"
+        message={nodeQ.error instanceof Error ? nodeQ.error.message : '服务器无法访问，请稍后重试'}
         onRetry={() => void nodeQ.refetch()}
       />
     )
@@ -240,7 +242,7 @@ export function NodeDetailPage({
       toast.success('已重新下发配置')
     } catch (err) {
       if (err instanceof ApiError && err.code === 'node_offline') {
-        toast.error('节点当前离线，无法下发配置')
+        toast.error('服务器当前离线，无法下发配置')
       } else {
         toast.error(err instanceof ApiError ? err.message : '重新下发配置失败')
       }
@@ -252,7 +254,7 @@ export function NodeDetailPage({
       const res = await resetToken.mutateAsync()
       setConfirmReset(false)
       setResetResult(res)
-      toast.success('已重置节点令牌')
+      toast.success('已重置服务器令牌')
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '重置令牌失败')
     }
@@ -262,10 +264,10 @@ export function NodeDetailPage({
     try {
       await deleteNode.mutateAsync(node.id)
       setConfirmDelete(false)
-      toast.success(`已删除节点「${node.name}」`)
+      toast.success(`已删除服务器「${node.name}」`)
       void navigate({ to: '/nodes', replace: true })
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除节点失败')
+      toast.error(err instanceof ApiError ? err.message : '删除服务器失败')
     }
   }
 
@@ -307,6 +309,14 @@ export function NodeDetailPage({
       />
 
       <PortGuardPendingBanner nodeId={node.id} portGuardState={node.port_guard_state} />
+      <SnellNftMissingBanner
+        visible={isNodeSnellNftMissing(
+          node,
+          cfgRes,
+          inbounds.some((i) => i.protocol === 'snell' && i.enabled),
+        )}
+        agentVersion={node.agent_version}
+      />
 
       <NodeKpiRow
         node={node}
@@ -406,8 +416,8 @@ export function NodeDetailPage({
       <ConfirmDialog
         open={confirmReset}
         onOpenChange={setConfirmReset}
-        title="重置节点令牌"
-        description={`确定重置「${node.name}」的节点令牌吗？旧令牌将立即失效，当前在线 Agent 会断开连接。`}
+        title="重置服务器令牌"
+        description={`确定重置「${node.name}」的服务器令牌吗？旧令牌将立即失效，当前在线 Agent 会断开连接。`}
         confirmLabel="确认重置"
         destructive
         loading={resetToken.isPending}
@@ -416,8 +426,8 @@ export function NodeDetailPage({
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="删除节点"
-        description={`确定删除节点「${node.name}」吗？该节点关联的入站配置将一并移除，此操作不可撤销。`}
+        title="删除服务器"
+        description={`确定删除服务器「${node.name}」吗？该服务器关联的入站配置将一并移除，此操作不可撤销。`}
         confirmLabel="确认删除"
         destructive
         loading={deleteNode.isPending}
@@ -441,7 +451,7 @@ export function NodeDetailPage({
           if (!open) setResetResult(null)
         }}
         wide
-        title={`节点「${node.name}」新令牌已生成`}
+        title={`服务器「${node.name}」新令牌已生成`}
         footer={
           <Button variant="default" onClick={() => setResetResult(null)}>
             我已保存，关闭

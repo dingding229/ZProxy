@@ -146,7 +146,7 @@ export function SendThroughFields({
         <div className="flex items-start gap-2 rounded-[6px] border border-border bg-muted/50 px-2.5 py-2 text-[11.5px] text-muted-foreground">
           <Info className="mt-0.5 size-3.5 shrink-0" />
           <span>
-            全局出站适用于所有节点，因各节点网卡 IP 不同，仅可使用「系统默认」；如需指定出口 IP，请在上方选择具体节点。
+            全局出站适用于所有服务器，因各服务器网卡 IP 不同，仅可使用「系统默认」；如需指定出口 IP，请在上方选择具体服务器。
           </span>
         </div>
       )}
@@ -160,7 +160,7 @@ export function SendThroughFields({
               {[hasV4 ? `IPv4: ${sendThroughV4.trim()}` : '', hasV6 ? `IPv6: ${sendThroughV6.trim()}` : '']
                 .filter(Boolean)
                 .join('，')}
-              ），但并非所有节点都拥有该地址，可能导致部分节点建连失败，建议清空或改为绑定具体节点。
+              ），但并非所有服务器都拥有该地址，可能导致部分服务器建连失败，建议清空或改为绑定具体服务器。
             </span>
           </div>
           <button
@@ -181,7 +181,7 @@ export function SendThroughFields({
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <span>
-              该节点 Agent 需升级到 1.0.2 才生效（当前版本不支持为{' '}
+              该服务器 Agent 需升级到 1.0.2 才生效（当前版本不支持为{' '}
               {outboundType === 'socks5' ? 'SOCKS5' : 'HTTP'} 出站指定出口源地址
               {hasUnsupportedProxyLegacyIP
                 ? `；已配置的地址（${[hasV4 ? `IPv4: ${sendThroughV4.trim()}` : '', hasV6 ? `IPv6: ${sendThroughV6.trim()}` : ''].filter(Boolean).join('，')}）下发时会被忽略`
@@ -206,7 +206,7 @@ export function SendThroughFields({
 
       {!isGlobal && !isProxyUnsupportedOnNode && !hasReportedAddrs && (
         <p className="m-0 text-[11.5px] text-muted-foreground">
-          该节点 Agent 未上报本机地址（节点离线或 Agent 版本较低），可选择「手动输入…」。
+          该服务器 Agent 未上报本机地址（服务器离线或 Agent 版本较低），可选择「手动输入…」。
         </p>
       )}
 
@@ -214,7 +214,7 @@ export function SendThroughFields({
         <div className="flex items-start gap-2 rounded-[6px] border border-warning-border bg-warning-soft px-2.5 py-2 text-[11.5px] text-warning">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>
-            该节点 Agent 需升级到 1.0.2 才生效：旧版 Agent 仅支持单个直连出口源地址（当前下发优先 IPv4，升级 Agent 后 IPv6 出口将自动同时生效）。
+            该服务器 Agent 需升级到 1.0.2 才生效：旧版 Agent 仅支持单个直连出口源地址（当前下发优先 IPv4，升级 Agent 后 IPv6 出口将自动同时生效）。
           </span>
         </div>
       )}

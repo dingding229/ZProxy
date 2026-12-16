@@ -347,6 +347,34 @@ type userSubTargetDTO struct {
 	URL         string `json:"url"`
 }
 
+// adminPreviewNodeDTO 是管理端 GET /api/users/{id}/subscription?preview=1 专用节点视图，
+// 显式输出含用户凭据的单节点配置 link；其他接口直接序列化 subscription.PreviewNode 时不会带上 link。
+type adminPreviewNodeDTO struct {
+	Name      string `json:"name"`
+	Entry     string `json:"entry"`
+	RelayNode string `json:"relay_node"`
+	Protocol  string `json:"protocol"`
+	Included  bool   `json:"included"`
+	Reason    string `json:"reason"`
+	Link      string `json:"link,omitempty"`
+}
+
+func toAdminPreviewNodes(nodes []subscription.PreviewNode) []adminPreviewNodeDTO {
+	out := make([]adminPreviewNodeDTO, len(nodes))
+	for i, n := range nodes {
+		out[i] = adminPreviewNodeDTO{
+			Name:      n.Name,
+			Entry:     n.Entry,
+			RelayNode: n.RelayNode,
+			Protocol:  n.Protocol,
+			Included:  n.Included,
+			Reason:    n.Reason,
+			Link:      n.Link,
+		}
+	}
+	return out
+}
+
 func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -412,10 +440,11 @@ func (s *Server) handleGetUserSubscription(w http.ResponseWriter, r *http.Reques
 		if rendered.Fallback != "" {
 			resp["fallback"] = rendered.Fallback
 		}
-		resp["nodes"] = rendered.Nodes
+		resp["nodes"] = toAdminPreviewNodes(rendered.Nodes)
 		resp["content"] = rendered.Content
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
 }
 

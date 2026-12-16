@@ -60,8 +60,8 @@ function summarizeContent(item: IPListItem): string {
 }
 
 function formatScope(item: IPListItem, nodeNameMap: Map<number, string>): string {
-  if (item.all_nodes) return '全部节点'
-  if (!item.node_ids || item.node_ids.length === 0) return '节点已删（已停用）'
+  if (item.all_nodes) return '全部服务器'
+  if (!item.node_ids || item.node_ids.length === 0) return '服务器已删（已停用）'
   const names = item.node_ids.map((id) => nodeNameMap.get(id) ?? `#${id}`)
   if (names.length <= 2) return names.join('、')
   return `${names.slice(0, 2).join('、')} 等 ${names.length} 个`
@@ -137,7 +137,7 @@ export function IPListsSubTab() {
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <div className="flex flex-col gap-1">
-            <div className="font-semibold">部分节点尚未正常生效名单：</div>
+            <div className="font-semibold">部分服务器尚未正常生效名单：</div>
             <ul className="m-0 list-disc space-y-0.5 pl-4">
               {problemNodes.map((n) => {
                 const reason =
@@ -145,7 +145,7 @@ export function IPListsSubTab() {
                     ? `加载出错：${n.error || '未知原因'}`
                     : n.online
                       ? '正在下发同步中'
-                      : '节点离线，上线后自动同步'
+                      : '服务器离线，上线后自动同步'
                 return (
                   <li key={n.node_id}>
                     <span className="font-semibold">{n.node_name || `#${n.node_id}`}</span>：{reason}
@@ -161,7 +161,7 @@ export function IPListsSubTab() {
         <div className="flex items-start gap-2.5 rounded-[10px] border border-primary/25 bg-primary-soft px-4 py-2.5 text-[12px] leading-relaxed text-primary-ink">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
-            以下节点已生效，但系统没有 nftables，由 Agent 拦截：
+            以下服务器已生效，但系统没有 nftables，由 Agent 拦截：
             <strong>
               {userspaceOnlyNodes.map((n) => n.node_name || `#${n.node_id}`).join('、')}
             </strong>
@@ -177,7 +177,7 @@ export function IPListsSubTab() {
               IP 名单屏蔽
             </CardTitle>
             <CardDescription>
-              拦截的是「连节点」：按国家/地区、运营商或外部黑名单成批拦截来源 IP，白名单、节点 IP 与私网永远放行。
+              拦截的是「连服务器」：按国家/地区、运营商或外部黑名单成批拦截来源 IP，白名单、服务器 IP 与私网永远放行。
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -252,7 +252,7 @@ export function IPListsSubTab() {
                       <TableHead>内容摘要</TableHead>
                       <TableHead className="text-right">条数</TableHead>
                       <TableHead>处理方式</TableHead>
-                      <TableHead>生效节点</TableHead>
+                      <TableHead>生效服务器</TableHead>
                       <TableHead className="text-right">命中</TableHead>
                       <TableHead>更新状态</TableHead>
                       <TableHead>启用</TableHead>
@@ -478,7 +478,7 @@ export function IPListsSubTab() {
         }}
         title="删除 IP 名单"
         description={
-          deleting ? `确定删除名单「${deleting.name}」吗？删除后将立即同步至节点停止生效。` : ''
+          deleting ? `确定删除名单「${deleting.name}」吗？删除后将立即同步至服务器停止生效。` : ''
         }
         confirmLabel="删除"
         loading={deleteM.isPending}

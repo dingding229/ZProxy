@@ -122,7 +122,7 @@ export function formatPortGuardStateLabel(state?: string | null): {
 export function formatPortGuardReason(reason?: string | null): string {
   switch (reason) {
     case 'no_nft':
-      return '节点未安装 nftables，无法启用端口防护'
+      return '服务器未安装 nftables，无法启用端口防护'
     case 'no_permission':
       return 'Agent 缺少网络防火墙权限（需要 CAP_NET_ADMIN / root）'
     case 'no_conntrack':

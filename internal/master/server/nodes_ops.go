@@ -75,10 +75,35 @@ type nodeDTO struct {
 	RenewAt                       int64                   `json:"renew_at"`
 	Quota                         *store.NodeQuotaSummary `json:"quota,omitempty"`
 	PortGuardState                string                  `json:"port_guard_state,omitempty"`
+	SnellNFTMissing               bool                    `json:"snell_nft_missing,omitempty"`
 	AccessControlDesiredMode      string                  `json:"access_control_desired_mode"`
 	AccessControlAppliedMode      string                  `json:"access_control_applied_mode"`
 	AccessControlAppliedRev       int64                   `json:"access_control_applied_rev,omitempty"`
 	AccessControlEffectiveMode    string                  `json:"access_control_effective_mode"`
+}
+
+// HasSnellNFTMissingWarning 判断 Agent 上报的 ConfigResult 中是否包含缺少 nft 命令导致的 Snell 计量/审计告警（兼容新旧 Agent 文本）。
+// 仅按明确的缺命令文本判断（不把 nft 自身输出的 no such file or directory 误判为未安装 nftables，DIAGFIX2-#5）。
+func HasSnellNFTMissingWarning(cfgRes *wire.ConfigResult) bool {
+	if cfgRes == nil || len(cfgRes.Errors) == 0 {
+		return false
+	}
+	for _, ie := range cfgRes.Errors {
+		low := strings.ToLower(ie.Error)
+		isSnellNFTWarn := strings.Contains(low, "snell traffic accounting unavailable") ||
+			strings.Contains(low, "snell audit nft sync failed")
+		if !isSnellNFTWarn {
+			continue
+		}
+		if strings.Contains(low, "permission denied") {
+			continue
+		}
+		if strings.Contains(low, "nft binary not found") ||
+			strings.Contains(low, "executable file not found") {
+			return true
+		}
+	}
+	return false
 }
 
 // confirmedAppliedRevision 从实时会话状态提取节点已确认生效的配置版本号（R4-M05）。
@@ -510,7 +535,7 @@ func (s *Server) handleReorderNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, store.ErrNodeListChanged) {
-			writeError(w, http.StatusConflict, "conflict", "节点列表已变化，请刷新后重新排序")
+			writeError(w, http.StatusConflict, "conflict", "服务器列表已变化，请刷新后重新排序")
 			return
 		}
 		s.serverError(w, r, "handleReorderNodes", err)

@@ -1,5 +1,5 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Globe, Pencil, Trash2 } from 'lucide-react'
 import type { Inbound } from '@/api/types'
 import type { InboundSortDir, InboundTableSortKey } from '@/lib/inboundOrder'
 import {
@@ -68,6 +68,7 @@ export function InboundsTable({
   onSelectSort,
   onEdit,
   onDelete,
+  onAddExtEntry,
 }: {
   items: AggregatedInbound[]
   hideNodeCol?: boolean
@@ -78,6 +79,7 @@ export function InboundsTable({
   onSelectSort?: (key: InboundTableSortKey | '', dir: InboundSortDir | '') => void
   onEdit: (id: number) => void
   onDelete: (ib: AggregatedInbound) => void
+  onAddExtEntry?: (ib: AggregatedInbound) => void
 }) {
   const navigate = useNavigate()
   const mobileSortValue = sortBy && sortDir ? `${sortBy}:${sortDir}` : ''
@@ -87,8 +89,8 @@ export function InboundsTable({
     { value: 'name:desc', label: '名称（降序）' },
     ...(!hideNodeCol
       ? [
-          { value: 'node:asc', label: '节点（升序）' },
-          { value: 'node:desc', label: '节点（降序）' },
+          { value: 'node:asc', label: '服务器（升序）' },
+          { value: 'node:desc', label: '服务器（降序）' },
         ]
       : []),
     { value: 'protocol:asc', label: '协议（升序）' },
@@ -129,7 +131,7 @@ export function InboundsTable({
               {!hideNodeCol &&
                 (onToggleSort ? (
                   <SortableHead
-                    label="所属节点"
+                    label="所属服务器"
                     sortKey="node"
                     activeKey={sortBy}
                     activeDir={sortDir}
@@ -137,7 +139,7 @@ export function InboundsTable({
                     className="w-[10%]"
                   />
                 ) : (
-                  <TableHead className="w-[10%]">所属节点</TableHead>
+                  <TableHead className="w-[10%]">所属服务器</TableHead>
                 ))}
               {onToggleSort ? (
                 <SortableHead
@@ -314,6 +316,17 @@ export function InboundsTable({
                             详情
                           </Button>
                         </Link>
+                        {onAddExtEntry && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            title="添加外部入口"
+                            aria-label="添加外部入口"
+                            onClick={() => onAddExtEntry(ib)}
+                          >
+                            <Globe className="size-3.5" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-sm"
@@ -399,6 +412,11 @@ export function InboundsTable({
                     详情
                   </Button>
                 </Link>
+                {onAddExtEntry && (
+                  <Button variant="outline" size="xs" onClick={() => onAddExtEntry(ib)}>
+                    添加外部入口
+                  </Button>
+                )}
                 <Button variant="outline" size="xs" onClick={() => onEdit(ib.id)}>
                   <Pencil className="size-3" />
                   编辑

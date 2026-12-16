@@ -134,7 +134,7 @@ export function LatencyChart({
         viewBox={`0 0 ${layout.W} ${layout.H}`}
         className="h-[228px] w-full overflow-visible"
         role="img"
-        aria-label="节点延迟趋势图"
+        aria-label="服务器延迟趋势图"
         onMouseLeave={() => setHoverIdx(null)}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect()

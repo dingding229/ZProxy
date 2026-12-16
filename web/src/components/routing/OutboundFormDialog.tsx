@@ -212,7 +212,7 @@ export function OutboundFormDialog({
 
   const optionalNodeOptions: SelectOption[] = useMemo(
     () => [
-      { value: '', label: '全局（所有节点可用）' },
+      { value: '', label: '全局（所有服务器可用）' },
       ...nodes.map((n) => ({
         value: String(n.id),
         label: n.name,
@@ -237,7 +237,7 @@ export function OutboundFormDialog({
       inbounds.map((inb: Inbound) => ({
         value: String(inb.id),
         label: `${getInboundDisplayName(inb)} (${inb.protocol.toUpperCase()} :${inb.port})`,
-        badge: nodeNameMap.get(inb.node_id) ?? `节点 #${inb.node_id}`,
+        badge: nodeNameMap.get(inb.node_id) ?? `服务器 #${inb.node_id}`,
       })),
     [inbounds, nodeNameMap],
   )
@@ -355,7 +355,7 @@ export function OutboundFormDialog({
       if (mode === 'warp_import') {
         const nid = Number(nodeId)
         if (!nid) {
-          setFormErr('WARP 手动导入必须绑定一个节点')
+          setFormErr('WARP 手动导入必须绑定一台服务器')
           return
         }
         const addrs = parseAddressList(address)
@@ -379,7 +379,7 @@ export function OutboundFormDialog({
       if (mode === 'wireguard') {
         const nid = Number(nodeId)
         if (!nid) {
-          setFormErr('自建 WireGuard 出站必须绑定一个节点')
+          setFormErr('自建 WireGuard 出站必须绑定一台服务器')
           return
         }
         const addrs = parseAddressList(address)
@@ -443,7 +443,7 @@ export function OutboundFormDialog({
           via_user_id: uid,
           settings: {},
         })
-        toast.success(`已创建节点链式出站「${trimmedName}」`)
+        toast.success(`已创建服务器链式出站「${trimmedName}」`)
         onOpenChange(false)
         return
       }
@@ -532,23 +532,23 @@ export function OutboundFormDialog({
             <div className="flex flex-col gap-1.5">
               <Label>适用范围</Label>
               <div className="flex h-9 items-center rounded-[8px] border border-primary-border bg-primary-soft px-3 text-[12.5px] font-medium text-primary-ink">
-                全局（每个引用节点自动注册独立 WARP 账户）
+                全局（每台引用服务器自动注册独立 WARP 账户）
               </div>
             </div>
           ) : mode === 'warp_import' || mode === 'wireguard' ? (
             <div className="flex flex-col gap-1.5">
-              <Label>绑定节点（必填）</Label>
+              <Label>绑定服务器（必填）</Label>
               <Select
                 value={nodeId}
                 onChange={setNodeId}
                 options={requiredNodeOptions}
-                placeholder="选择绑定节点"
+                placeholder="选择绑定服务器"
                 disabled={Boolean(editing)}
               />
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <Label>适用节点范围</Label>
+              <Label>适用服务器范围</Label>
               <Select
                 value={nodeId}
                 onChange={(nextNodeId) => {
@@ -586,7 +586,7 @@ export function OutboundFormDialog({
                   }
                 }}
                 options={optionalNodeOptions}
-                placeholder="全局（所有节点可用）"
+                placeholder="全局（所有服务器可用）"
               />
             </div>
           )}

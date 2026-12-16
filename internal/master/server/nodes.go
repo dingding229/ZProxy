@@ -63,6 +63,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		if dto.PortGuardState == "" && ex.PortGuard != "" {
 			dto.PortGuardState = ex.PortGuard
 		}
+		if dto.Online && ex.SnellInboundCount > 0 {
+			if st, ok := s.hub.Status(n.ID); ok && HasSnellNFTMissingWarning(st.ConfigResult) {
+				dto.SnellNFTMissing = true
+			}
+		}
 		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
@@ -199,6 +204,13 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	dto := s.toNodeDTO(r.Context(), node)
 	if cnt, err := s.store.CountForwardsByNode(r.Context(), id); err == nil {
 		dto.ForwardCount = cnt
+	}
+	if dto.Online {
+		if snellCnt, err := s.store.CountEnabledSnellInboundsByNode(r.Context(), id); err == nil && snellCnt > 0 {
+			if st, ok := s.hub.Status(id); ok && HasSnellNFTMissingWarning(st.ConfigResult) {
+				dto.SnellNFTMissing = true
+			}
+		}
 	}
 	_, latestVer := s.listAgentReleases()
 	if latestVer != "" && strings.TrimSpace(node.AgentVersion) != "" && release.IsNewer(latestVer, node.AgentVersion) {
@@ -514,6 +526,8 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.Forget(id)
+	s.hub.InvalidateRelaySourceIPCache()
+	s.hub.ReconcileOnlineIPPolicies(r.Context())
 	for _, nid := range affectedRelayNodes {
 		s.hub.NotifyConfigChanged(nid)
 	}

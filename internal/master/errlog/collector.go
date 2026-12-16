@@ -543,7 +543,7 @@ func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.Erro
 		if e.NodeName != "" {
 			subjectName = e.NodeName
 		} else {
-			subjectName = fmt.Sprintf("节点 #%d", e.NodeID)
+			subjectName = fmt.Sprintf("服务器 #%d", e.NodeID)
 		}
 	} else if e.Source == store.ErrorSourceWeb {
 		subjectName = "前端网页"

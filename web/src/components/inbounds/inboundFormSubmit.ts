@@ -63,7 +63,7 @@ export function validateAndBuildInboundPayload(
   let valid = true
 
   if (!isEdit && (!vals.nodeId || vals.nodeId <= 0)) {
-    setError('nodeId', { message: '请选择所属节点' })
+    setError('nodeId', { message: '请选择所属服务器' })
     valid = false
   }
   const cleanName = vals.name.trim()
@@ -108,7 +108,7 @@ export function validateAndBuildInboundPayload(
     vals.protocol === 'vless' && vals.transport === 'xhttp' && vals.security === 'none'
   if (allowXhttpSplit && vals.xhttpSplit.enabled) {
     if (!vals.xhttpSplit.downloadInboundId || vals.xhttpSplit.downloadInboundId <= 0) {
-      setError('xhttpSplit.downloadInboundId', { message: '请选择同节点的下行 REALITY 入站' })
+      setError('xhttpSplit.downloadInboundId', { message: '请选择同服务器的下行 REALITY 入站' })
       valid = false
     }
     if (!vals.xhttpSplit.cdnHost.trim()) {
@@ -177,7 +177,7 @@ export function mapInboundApiError(
         setError('ss2022.portRangeStart', { message: msg })
       }
     } else {
-      setError('port', { message: msg || '监听端口与该节点上的其他入站或转发冲突' })
+      setError('port', { message: msg || '监听端口与该服务器上的其他入站或转发冲突' })
     }
   } else if (err.code === 'port_range_exhausted') {
     setError('root', { message: '端口范围已用完，请扩大范围' })

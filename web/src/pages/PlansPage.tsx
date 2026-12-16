@@ -46,7 +46,9 @@ export function PlansPage() {
       const label =
         sn.kind === 'direct'
           ? `[直连] ${inbName}`
-          : `[中转] ${sn.relay_node_name || `#${sn.relay_node_id}`} → ${inbName}`
+          : sn.kind === 'external'
+            ? `[外部] ${sn.ext_entry_name || `#${sn.ext_entry_id ?? ''}`} → ${inbName}`
+            : `[中转] ${sn.relay_node_name || `#${sn.relay_node_id}`} → ${inbName}`
       m.set(sn.id, { label, hidden: !sn.visible })
     }
     return m
@@ -287,7 +289,7 @@ export function PlansPage() {
         title="同步模板到全部实例"
         description={
           syncTarget
-            ? `确定将套餐「${syncTarget.name}」的额度、周期、计量方式、限速与并发上限覆写到当前 ${syncTarget.user_count} 份用户套餐实例吗？系统将立即重新评估状态并下发节点配置。`
+            ? `确定将套餐「${syncTarget.name}」的额度、周期、计量方式、限速与并发上限覆写到当前 ${syncTarget.user_count} 份用户套餐实例吗？系统将立即重新评估状态并下发服务器配置。`
             : ''
         }
         confirmLabel="确认同步"

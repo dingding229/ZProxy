@@ -102,7 +102,7 @@ export function CertificatesPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">证书管理</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            统一管理 TLS 证书库、ACME DNS-01 自动签发与续期，替换或续期后自动热下发至关联节点
+            统一管理 TLS 证书库、ACME DNS-01 自动签发与续期，替换或续期后自动热下发至关联服务器
           </p>
         </div>
         <Button variant="default" onClick={() => setCreateOpen(true)}>

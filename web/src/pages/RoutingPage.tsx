@@ -52,7 +52,7 @@ export function RoutingPage() {
       <div>
         <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">出站与分流</h1>
         <p className="mt-1 text-[13px] text-muted-foreground">
-          管理多协议出站（WARP / WireGuard / SOCKS5 / HTTP / 节点链式）、路由分流方案与 GeoData 数据源
+          管理多协议出站（WARP / WireGuard / SOCKS5 / HTTP / 服务器链式）、路由分流方案与 GeoData 数据源
         </p>
       </div>
 
@@ -68,9 +68,9 @@ export function RoutingPage() {
           meta={`共 ${totalRules} 条分流规则`}
         />
         <KpiCard
-          label="已绑定节点"
+          label="已绑定服务器"
           value={`${boundNodeCount} / ${nodes.length}`}
-          meta="在节点详情页绑定方案"
+          meta="在服务器详情页绑定方案"
         />
         <KpiCard
           label="GeoData 数据"

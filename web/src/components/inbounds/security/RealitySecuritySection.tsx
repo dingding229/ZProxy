@@ -220,7 +220,7 @@ export function RealitySecuritySection({
             <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12px] text-info">
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                域名需解析到本节点，Agent 会在回环地址启动内置 Caddy v2 风格诱饵站点（支持 TLS 1.2/1.3 与 HTTP/2、HTTP/1.1，不对外暴露端口），证书到期续签后自动重新下发。
+                域名需解析到本服务器，Agent 会在回环地址启动内置 Caddy v2 风格诱饵站点（支持 TLS 1.2/1.3 与 HTTP/2、HTTP/1.1，不对外暴露端口），证书到期续签后自动重新下发。
               </span>
             </div>
           </div>
@@ -246,7 +246,7 @@ export function RealitySecuritySection({
             )}
             {decoyMode === 'static' && (
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="ib-decoy-static-dir">节点上的静态目录（绝对路径）</Label>
+                <Label htmlFor="ib-decoy-static-dir">服务器上的静态目录（绝对路径）</Label>
                 <Input
                   id="ib-decoy-static-dir"
                   className="tabular-mono"
@@ -255,7 +255,7 @@ export function RealitySecuritySection({
                   placeholder="/var/www/decoy"
                 />
                 <p className="m-0 text-[12px] text-muted-foreground">
-                  只读托管节点本地目录，优先返回 index.html，关闭目录列表并阻止路径/符号链接逃逸。
+                  只读托管服务器本地目录，优先返回 index.html，关闭目录列表并阻止路径/符号链接逃逸。
                 </p>
                 {realityErrors?.decoyStaticDir?.message && (
                   <p className="m-0 text-[12px] text-destructive">{realityErrors.decoyStaticDir.message}</p>
@@ -352,7 +352,7 @@ export function RealitySecuritySection({
                 variant="outline"
                 size="sm"
                 onClick={() => setProbeOpen(true)}
-                title="从节点实测候选伪装目标"
+                title="从服务器实测候选伪装目标"
               >
                 <Radar className="size-3.5" />
                 检测
@@ -385,7 +385,7 @@ export function RealitySecuritySection({
         </>
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className={slotAfterShortIds ? 'flex flex-col gap-1.5' : 'flex flex-col gap-1.5 sm:col-span-2'}>
         <Label htmlFor="ib-sid">ShortIDs（0–16 位偶数 hex，逗号分隔）</Label>
         <Input
           id="ib-sid"

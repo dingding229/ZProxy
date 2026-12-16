@@ -26,6 +26,7 @@ import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { ExtEntryFormDialog } from '@/components/extEntries/ExtEntryFormDialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { ForwardsRelayList } from './forwards/ForwardsListSections'
@@ -52,6 +53,7 @@ export function ForwardsPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Forward | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Forward | null>(null)
+  const [extEntryForward, setExtEntryForward] = useState<Forward | null>(null)
   const [enableHealthTarget, setEnableHealthTarget] = useState<Forward | null>(null)
   const [deleteBlocked, setDeleteBlocked] = useState<{
     name: string
@@ -131,7 +133,7 @@ export function ForwardsPage() {
 
   const nodeOptions = useMemo(
     () => [
-      { value: 'all', label: '全部节点' },
+      { value: 'all', label: '全部服务器' },
       ...nodes.map((n) => ({ value: String(n.id), label: n.name })),
     ],
     [nodes],
@@ -233,7 +235,7 @@ export function ForwardsPage() {
                   value={filterNode}
                   onChange={setFilterNode}
                   options={nodeOptions}
-                  ariaLabel="按节点筛选"
+                  ariaLabel="按服务器筛选"
                 />
                 <Select
                   value={filterChain}
@@ -277,7 +279,7 @@ export function ForwardsPage() {
                   description={
                     hasFilter
                       ? '可调整筛选条件或重置筛选。'
-                      : '点击右上角「新建转发」选择转发节点与目标入站即可创建。'
+                      : '点击右上角「新建转发」选择转发服务器与目标入站即可创建。'
                   }
                   action={
                     hasFilter ? (
@@ -312,6 +314,7 @@ export function ForwardsPage() {
                 onEnableHealthCheck={setEnableHealthTarget}
                 onEdit={setEditTarget}
                 onDelete={setDeleteTarget}
+                onAddExtEntry={setExtEntryForward}
               />
             )}
           </Card>
@@ -344,6 +347,40 @@ export function ForwardsPage() {
         onConfirm={() => void handleConfirmEnableHealth()}
       />
 
+      {extEntryForward && (
+        <ExtEntryFormDialog
+          open={Boolean(extEntryForward)}
+          onOpenChange={(open) => {
+            if (!open) setExtEntryForward(null)
+          }}
+          target={{
+            kind: 'forward',
+            id: extEntryForward.id,
+            targetNodeName: extEntryForward.node_name,
+            targetNodeAddress: nodeMap.get(extEntryForward.node_id)?.address ?? '',
+            targetNodeRelayAddress: nodeMap.get(extEntryForward.node_id)?.relay_address ?? '',
+            targetNodeReportedIPv4: nodeMap.get(extEntryForward.node_id)?.reported_ipv4 ?? '',
+            targetNodeReportedIPv6: nodeMap.get(extEntryForward.node_id)?.reported_ipv6 ?? '',
+            targetListenPort: extEntryForward.port,
+            targetPublicPort: extEntryForward.public_port,
+            targetNetwork: extEntryForward.network,
+            portSpan:
+              extEntryForward.port_end && extEntryForward.port_end > extEntryForward.port
+                ? extEntryForward.port_end - extEntryForward.port + 1
+                : 1,
+            landingNodeName:
+              extEntryForward.relay_inbound?.node_name ??
+              extEntryForward.chain?.inbound?.node_name ??
+              '',
+            landingInboundPort:
+              extEntryForward.relay_inbound?.port ?? extEntryForward.chain?.inbound?.port ?? 0,
+            landingInboundPortEnd:
+              extEntryForward.relay_inbound?.port_end ?? extEntryForward.chain?.inbound?.port_end,
+            chain: extEntryForward.chain?.hops ?? [],
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(v) => {
@@ -352,7 +389,11 @@ export function ForwardsPage() {
         title="删除转发"
         description={
           deleteTarget
-            ? `确定删除「${deleteTarget.name}」（${formatForwardListen(deleteTarget.listen, deleteTarget.port, deleteTarget.port_end)}）吗？关联流量统计与连接日志将一并级联删除。`
+            ? `确定删除「${deleteTarget.name}」（${formatForwardListen(deleteTarget.listen, deleteTarget.port, deleteTarget.port_end)}）吗？关联流量统计与连接日志将一并级联删除${
+                (deleteTarget.ext_entry_count ?? 0) > 0
+                  ? `，同时会一并删除 ${deleteTarget.ext_entry_count} 个关联外部入口`
+                  : ''
+              }。`
             : ''
         }
         confirmLabel="确认删除"

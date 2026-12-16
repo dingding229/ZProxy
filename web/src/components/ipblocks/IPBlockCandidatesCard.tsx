@@ -195,7 +195,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                     <TableRow>
                       <TableHead>IP / 网段</TableHead>
                       <TableHead>归属地</TableHead>
-                      <TableHead>节点</TableHead>
+                      <TableHead>服务器</TableHead>
                       <TableHead className="text-right">失败次数</TableHead>
                       <TableHead>判定</TableHead>
                       <TableHead>最近时间</TableHead>
@@ -324,7 +324,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                        <span>节点：{c.node_name || (c.node_id ? `#${c.node_id}` : '—')}</span>
+                        <span>服务器：{c.node_name || (c.node_id ? `#${c.node_id}` : '—')}</span>
                         <span className="tabular-mono">
                           失败 {c.fail_count} 次
                           {c.port_count > 0 ? ` · ${c.port_count} 端口` : ''}

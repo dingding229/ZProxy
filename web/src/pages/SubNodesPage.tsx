@@ -67,6 +67,17 @@ function readStoredViewMode(): SubNodesViewMode {
 }
 
 function formatSubNodeEndpoint(sn: SubNode): string {
+  if (sn.kind === 'external') {
+    const rawHost = sn.ext_entry_host || '-'
+    const host = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost
+    const port =
+      sn.ext_entry_port_end && sn.ext_entry_port_end > sn.ext_entry_port
+        ? `${sn.ext_entry_port}-${sn.ext_entry_port_end}`
+        : sn.ext_entry_port > 0
+          ? String(sn.ext_entry_port)
+          : '-'
+    return `${host}:${port}`
+  }
   if (sn.kind === 'relay') {
     const host = sn.relay_node_address || '-'
     const port =
@@ -177,13 +188,15 @@ export function SubNodesPage() {
   const stats = useMemo(() => {
     let direct = 0
     let relay = 0
+    let external = 0
     let hidden = 0
     for (const sn of allSubNodes) {
       if (sn.kind === 'direct') direct++
-      else relay++
+      else if (sn.kind === 'relay') relay++
+      else external++
       if (!sn.visible) hidden++
     }
-    return { total: allSubNodes.length, direct, relay, hidden }
+    return { total: allSubNodes.length, direct, relay, external, hidden }
   }, [allSubNodes])
 
   const handleToggleVisible = async (sn: SubNode, visible: boolean) => {
@@ -362,7 +375,7 @@ export function SubNodesPage() {
         data-subnode-row=""
         data-subnode-id={sn.id}
         data-subnode-visible={sn.visible ? 'true' : 'false'}
-        data-subnode-server={sn.node_name || `节点 #${sn.node_id}`}
+        data-subnode-server={sn.node_name || `服务器 #${sn.node_id}`}
         draggable={!hasFilter && !reorderMut.isPending && !isEditing}
         onDragStart={() => {
           if (hasFilter) return
@@ -428,17 +441,20 @@ export function SubNodesPage() {
           <div className="min-w-0 max-w-[150px] md:max-w-none">
             <Badge
               className="inline-flex max-w-full items-center gap-1 text-[11px]"
-              title={sn.node_name || `节点 #${sn.node_id}`}
+              title={sn.node_name || `服务器 #${sn.node_id}`}
             >
               <Server className="size-3 shrink-0" />
-              <span className="truncate">{sn.node_name || `节点 #${sn.node_id}`}</span>
+              <span className="truncate">{sn.node_name || `服务器 #${sn.node_id}`}</span>
             </Badge>
           </div>
         )}
 
         <div className="shrink-0">
-          <Badge variant={sn.kind === 'direct' ? 'teal' : 'default'} className="text-[11px]">
-            {sn.kind === 'direct' ? '直连' : '中转'}
+          <Badge
+            variant={sn.kind === 'direct' ? 'teal' : sn.kind === 'external' ? 'warning' : 'default'}
+            className="text-[11px]"
+          >
+            {sn.kind === 'direct' ? '直连' : sn.kind === 'external' ? '外部' : '中转'}
           </Badge>
         </div>
 
@@ -518,13 +534,25 @@ export function SubNodesPage() {
             )}
             {sn.kind === 'relay' && (
               <span className="text-[11.5px] text-muted-foreground">
-                经 {sn.relay_node_name || `节点 #${sn.relay_node_id}`}
+                经 {sn.relay_node_name || `服务器 #${sn.relay_node_id}`}
                 {sn.forward_name ? ` (${sn.forward_name})` : ''}
+              </span>
+            )}
+            {sn.kind === 'external' && (
+              <span className="text-[11.5px] text-muted-foreground">
+                外部 {sn.ext_entry_name || `#${sn.ext_entry_id ?? ''}`}
+                {sn.ext_entry_target_forward_id
+                  ? ` → ${sn.relay_node_name || `服务器 #${sn.relay_node_id}`} 中转 → ${sn.node_name || `服务器 #${sn.node_id}`}`
+                  : ` → ${sn.node_name || `服务器 #${sn.node_id}`}`}
               </span>
             )}
             {(!sn.inbound_enabled ||
               !sn.node_enabled ||
-              (sn.kind === 'relay' && (!sn.forward_enabled || !sn.relay_node_enabled))) && (
+              (sn.kind === 'relay' && (!sn.forward_enabled || !sn.relay_node_enabled)) ||
+              (sn.kind === 'external' &&
+                (!sn.ext_entry_enabled ||
+                  (Boolean(sn.ext_entry_target_forward_id) &&
+                    (!sn.forward_enabled || !sn.relay_node_enabled))))) && (
               <Badge variant="warning" className="text-[10px]">
                 已停用
               </Badge>
@@ -657,7 +685,7 @@ export function SubNodesPage() {
               <Input
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
-                placeholder="搜索节点、入站、中转节点、协议或地址…"
+                placeholder="搜索服务器、入站、中转服务器、协议或地址…"
                 className="pl-8"
               />
             </div>
@@ -665,11 +693,11 @@ export function SubNodesPage() {
               value={nodeFilter}
               onChange={(v) => setNodeFilter(v)}
               options={[
-                { value: '', label: '全部节点' },
+                { value: '', label: '全部服务器' },
                 ...(nodesQ.data ?? []).map((n) => ({ value: String(n.id), label: n.name })),
               ]}
               className="w-[160px]"
-              ariaLabel="按节点筛选"
+              ariaLabel="按服务器筛选"
             />
             <Select
               value={kindFilter}
@@ -678,6 +706,7 @@ export function SubNodesPage() {
                 { value: '', label: '全部类型' },
                 { value: 'direct', label: '直连' },
                 { value: 'relay', label: '中转' },
+                { value: 'external', label: '外部' },
               ]}
               className="w-[120px]"
               ariaLabel="按类型筛选"

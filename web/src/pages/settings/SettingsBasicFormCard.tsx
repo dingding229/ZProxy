@@ -43,7 +43,7 @@ const SECTION_META: Record<SettingsBasicSection, { title: string; desc: string }
   },
   retention: {
     title: '日志保留与统计窗口',
-    desc: '配置节点访问日志保留天数、在线 IP 统计窗口与配置变更历史保留策略',
+    desc: '配置服务器访问日志保留天数、在线 IP 统计窗口与配置变更历史保留策略',
   },
 }
 
@@ -396,11 +396,11 @@ export function SettingsBasicFormCard({
                     <p className="text-[11px] text-muted-foreground sm:col-span-2">
                       可用占位符：
                       <code className="tabular-mono">{'{flag}'}</code>（落地国旗）、
-                      <code className="tabular-mono">{'{entry}'}</code>（入口节点）、
-                      <code className="tabular-mono">{'{landing}'}</code>（落地节点）、
+                      <code className="tabular-mono">{'{entry}'}</code>（入口服务器）、
+                      <code className="tabular-mono">{'{landing}'}</code>（落地服务器）、
                       <code className="tabular-mono">{'{protocol}'}</code>（协议）、
                       <code className="tabular-mono">{'{name}'}</code>（入站名称）、
-                      <code className="tabular-mono">{'{node}'}</code>（落地节点，同 {'{landing}'}）、
+                      <code className="tabular-mono">{'{node}'}</code>（落地服务器，同 {'{landing}'}）、
                       <code className="tabular-mono">{'{relay}'}</code>（完整转发链路）、
                       <code className="tabular-mono">{'{inbound}'}</code>（入站标识）、
                       <code className="tabular-mono">{'{port}'}</code>（端口）。留空使用默认模板。
@@ -464,7 +464,7 @@ export function SettingsBasicFormCard({
                         </p>
                       ) : (
                         <p className="text-[11px] text-muted-foreground">
-                          窗口内非节点来源 IP 数达到该值即告警（默认 5）
+                          窗口内非服务器来源 IP 数达到该值即告警（默认 5）
                         </p>
                       )}
                     </div>
@@ -512,15 +512,15 @@ export function SettingsBasicFormCard({
                       </p>
                     ) : (
                       <p className="text-[11px] text-muted-foreground">
-                        下发至各节点 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
+                        下发至各服务器 Agent 本地 JSONL 访问日志的保留天数（默认 7 天）
                         {' · '}
                         <span
                           className="tabular-mono font-medium text-foreground"
                           data-testid="settings-access-log-total"
                         >
-                          全部节点当前占用：{fmtBytes(settingsQ.data?.access_log_total_bytes ?? 0)}
+                          全部服务器当前占用：{fmtBytes(settingsQ.data?.access_log_total_bytes ?? 0)}
                           {(settingsQ.data?.access_log_nodes_reporting ?? 0) > 0
-                            ? `（${settingsQ.data?.access_log_nodes_reporting} 台在线节点）`
+                            ? `（${settingsQ.data?.access_log_nodes_reporting} 台在线服务器）`
                             : ''}
                         </span>
                       </p>
@@ -543,7 +543,7 @@ export function SettingsBasicFormCard({
                       </p>
                     ) : (
                       <p className="text-[11px] text-muted-foreground">
-                        统计用户跨节点活跃来源 IP 的滑动窗口时长（默认 300 秒）
+                        统计用户跨服务器活跃来源 IP 的滑动窗口时长（默认 300 秒）
                       </p>
                     )}
                   </div>
@@ -619,7 +619,7 @@ export function SettingsBasicFormCard({
                       >
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                         <div className="min-w-0 leading-relaxed">
-                          存在 {settingsQ.data!.access_control_unknown_nodes.length} 个节点的严格模式生效状态未知（离线或尚未确认最新配置）：
+                          存在 {settingsQ.data!.access_control_unknown_nodes.length} 台服务器的严格模式生效状态未知（离线或尚未确认最新配置）：
                           {settingsQ.data!.access_control_unknown_nodes.join('、')}。
                         </div>
                       </div>

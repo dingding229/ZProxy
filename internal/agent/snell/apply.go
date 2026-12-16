@@ -74,8 +74,26 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		_ = os.Remove(m.subprocessLogPath(ps.key))
 	}
 
-	// 在启动已开启访问日志的 snell-server 前，先同步每用户 DNS 代理、inet zproxy_audit nft 规则与 conntrack 监听。
-	warnings = append(warnings, m.syncAuditBindings(ctx, desired, activeTags)...)
+	// 记录当前活跃标签与审计绑定供 nftSyncMu 串行同步与自动恢复循环使用
+	activeAudit := make([]auditUserBinding, 0)
+	for _, dp := range desired {
+		if dp.auditEnabled {
+			activeAudit = append(activeAudit, auditUserBinding{
+				Tag:    dp.key.tag,
+				UserID: dp.key.userID,
+				Slot:   dp.auditSlot,
+			})
+		}
+	}
+	m.mu.Lock()
+	m.lastActiveTags = append([]string(nil), activeTags...)
+	m.lastAuditBindings = append([]auditUserBinding(nil), activeAudit...)
+	m.mu.Unlock()
+
+	// 在启动已开启访问日志的 snell-server 前，串行化同步每用户 DNS 代理、inet zproxy_audit nft 规则与 conntrack 监听。
+	m.nftSyncMu.Lock()
+	m.syncAuditBindingsListLocked(ctx, activeAudit, activeTags, false)
+	m.nftSyncMu.Unlock()
 
 	// 启动新增或变更的进程（优先认领升级遗留且配置未变的运行中子进程）
 	fatalErrs = append(fatalErrs, m.startOrAdoptProcs(ctx, toStart, auditWorkDir)...)
@@ -88,8 +106,15 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 		fatalErrs = append(fatalErrs, stlsErrs...)
 	}
 
-	// 更新端口归属表并同步 nftables 端口计数器与限速规则
-	warnings = append(warnings, m.syncPortCountersAndRules(ctx, nm, activeTags)...)
+	// 在 m.nftSyncMu 内读取最新期望并同步 nftables 端口计数器与限速规则（与恢复协程严格互斥，DIAGFIX2-#2）
+	m.nftSyncMu.Lock()
+	m.syncPortCountersAndRulesLocked(ctx, nm, activeTags, false)
+	m.nftSyncMu.Unlock()
+	m.ensureNFTRecoverLoop()
+	m.warnMu.Lock()
+	warnings = append(warnings, m.auditNFTWarns...)
+	warnings = append(warnings, m.portNFTWarns...)
+	m.warnMu.Unlock()
 
 	return fatalErrs, warnings
 }
@@ -347,26 +372,25 @@ func (m *Manager) diffProcsLocked(desired map[procKey]desiredProc) (toStop []*us
 	return toStop, toStart
 }
 
-func (m *Manager) syncAuditBindings(ctx context.Context, desired map[procKey]desiredProc, activeTags []string) []wire.InboundError {
+// syncAuditBindingsListLocked 必须在持有 m.nftSyncMu 时调用。
+func (m *Manager) syncAuditBindingsListLocked(ctx context.Context, activeAudit []auditUserBinding, activeTags []string, notify bool) bool {
 	if m.audit == nil {
-		return nil
-	}
-	activeAudit := make([]auditUserBinding, 0)
-	for _, dp := range desired {
-		if dp.auditEnabled {
-			activeAudit = append(activeAudit, auditUserBinding{
-				Tag:    dp.key.tag,
-				UserID: dp.key.userID,
-				Slot:   dp.auditSlot,
-			})
-		}
+		return true
 	}
 	auditWarns := m.audit.Sync(ctx, activeAudit)
 	if len(auditWarns) == 0 {
-		return nil
+		m.mu.Lock()
+		m.auditNFTBroken = false
+		m.mu.Unlock()
+		m.setAuditNFTWarns(nil, notify)
+		return true
 	}
+	nftFailed := false
 	var out []wire.InboundError
 	for _, w := range auditWarns {
+		if strings.Contains(w, "snell audit nft sync failed") {
+			nftFailed = true
+		}
 		for _, tag := range activeTags {
 			out = append(out, wire.InboundError{
 				Tag:   tag,
@@ -374,7 +398,11 @@ func (m *Manager) syncAuditBindings(ctx context.Context, desired map[procKey]des
 			})
 		}
 	}
-	return out
+	m.mu.Lock()
+	m.auditNFTBroken = nftFailed && len(activeAudit) > 0
+	m.mu.Unlock()
+	m.setAuditNFTWarns(out, notify)
+	return !nftFailed
 }
 
 func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, auditWorkDir string) []wire.InboundError {
@@ -432,26 +460,30 @@ func (m *Manager) startOrAdoptProcs(ctx context.Context, toStart []desiredProc, 
 	return fatalErrs
 }
 
-func (m *Manager) syncPortCountersAndRules(ctx context.Context, nm *nft.Manager, activeTags []string) []wire.InboundError {
+// syncPortCountersAndRulesLocked 必须在持有 m.nftSyncMu 时调用，确保期望计算与 nft 写入在 Apply 与恢复协程之间互斥。
+func (m *Manager) syncPortCountersAndRulesLocked(ctx context.Context, nm *nft.Manager, activeTags []string, notify bool) bool {
 	// 更新端口归属表并同步 nftables 端口计数器与限速规则（启用 ShadowTLS 的用户流量由 Go 转发层精确计数，不走 nftables 避免重复计数与计入伪装流量）
 	m.mu.Lock()
 	newOwners := make(map[int]portOwner, len(m.procs))
 	portRules := make([]nft.PortRule, 0, len(m.procs))
-	newlyAdded := make([]int, 0)
+	allPorts := make([]int, 0, len(m.procs))
 	for _, p := range m.procs {
 		ps := p.getSpec()
 		if ps.shadowTLS != nil {
 			continue
 		}
-		newOwners[ps.port] = portOwner{tag: ps.key.tag, userID: ps.key.userID}
+		owner := portOwner{tag: ps.key.tag, userID: ps.key.userID}
+		newOwners[ps.port] = owner
 		portRules = append(portRules, nft.PortRule{
 			Port:        ps.port,
 			RateUpBps:   ps.rateUpBps,
 			RateDownBps: ps.rateDownBps,
 			MaxConns:    ps.maxConns,
 		})
-		if _, had := m.portOwners[ps.port]; !had {
-			newlyAdded = append(newlyAdded, ps.port)
+		allPorts = append(allPorts, ps.port)
+		// 端口更换归属用户时清除旧快照，确保新用户采集全新基线
+		if prevOwner, had := m.portOwners[ps.port]; had && prevOwner != owner {
+			delete(m.prevCounter, ps.port)
 		}
 	}
 	// 清理已下线端口的历史快照
@@ -466,39 +498,71 @@ func (m *Manager) syncPortCountersAndRules(ctx context.Context, nm *nft.Manager,
 	sort.Slice(portRules, func(i, j int) bool { return portRules[i].Port < portRules[j].Port })
 
 	if nm == nil {
-		return nil
+		return true
+	}
+	if len(portRules) == 0 {
+		// 没有需要 nft 计数的端口时，清除破损状态与告警并幂等清理端口规则
+		_ = nm.EnsurePortRules(ctx, nil)
+		m.mu.Lock()
+		m.nftBroken = false
+		m.lastPortNFTFailMsg = ""
+		m.mu.Unlock()
+		m.setPortNFTWarns(nil, notify)
+		return true
 	}
 	if err := nm.EnsurePortRules(ctx, portRules); err != nil {
-		m.log.Warn("snell nft port counters unavailable; traffic will not be accounted", "err", err)
+		errMsg := err.Error()
 		m.mu.Lock()
+		sameErr := m.lastPortNFTFailMsg == errMsg
+		m.lastPortNFTFailMsg = errMsg
 		m.nftBroken = true
 		m.mu.Unlock()
-		var warnings []wire.InboundError
+		if !sameErr {
+			m.log.Warn("snell nft port counters unavailable; traffic will not be accounted", "err", err)
+		} else {
+			m.log.Debug("snell nft port counters still unavailable; will retry with backoff", "err", err)
+		}
+		warnings := make([]wire.InboundError, 0, len(activeTags))
 		for _, tag := range activeTags {
 			warnings = append(warnings, wire.InboundError{
 				Tag:   tag,
 				Error: fmt.Sprintf("warning: snell traffic accounting unavailable: %v", err),
 			})
 		}
-		return warnings
+		m.setPortNFTWarns(warnings, notify)
+		return false
 	}
 
+	// 智能基线采集（DIAGFIX2-#4）：
+	// 1. 若端口尚无有效快照（首次接入或 nft 缺失后刚装好）或计数器已被重建（cur < prev），立即记为基线，绝不补记恢复前字节；
+	// 2. 若端口已有同归属快照且计数器连续递增（如仅发生临时超时），保留原快照，下次 CollectTraffic 按差值正常补齐，不丢不重。
+	var cur map[int]nft.PortCounter
+	var readErr error
+	if len(allPorts) > 0 {
+		cur, readErr = nm.ReadPortCounters(ctx)
+	}
 	m.mu.Lock()
+	wasBroken := m.lastPortNFTFailMsg != ""
+	m.lastPortNFTFailMsg = ""
 	m.nftBroken = false
-	m.mu.Unlock()
-	// 对新接入端口立即采集一次基线（若表在崩溃后残留旧计数器，不会重复计入历史字节）。
-	if len(newlyAdded) > 0 {
-		if cur, err := nm.ReadPortCounters(ctx); err == nil {
-			m.mu.Lock()
-			for _, p := range newlyAdded {
-				if c, ok := cur[p]; ok {
-					m.prevCounter[p] = c
-				}
+	if readErr == nil && cur != nil {
+		for _, p := range allPorts {
+			c, ok := cur[p]
+			if !ok {
+				continue
 			}
-			m.mu.Unlock()
+			prev, hasPrev := m.prevCounter[p]
+			if !hasPrev || c.UpBytes < prev.UpBytes || c.DownBytes < prev.DownBytes {
+				m.prevCounter[p] = c
+			}
 		}
 	}
-	return nil
+	m.mu.Unlock()
+	if wasBroken {
+		m.log.Info("snell nftables port counters recovered automatically")
+	}
+	m.setPortNFTWarns(nil, notify)
+	return true
 }
 
 func (m *Manager) cleanupAlternateUserProcs(dp desiredProc, auditWorkDir string) {

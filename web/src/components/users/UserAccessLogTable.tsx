@@ -39,7 +39,7 @@ export function AccessEntriesTable({
         <TableHeader>
           <TableRow>
             <TableHead className="w-[8%] whitespace-nowrap">时间</TableHead>
-            <TableHead className="w-[16%]">节点 / 入站</TableHead>
+            <TableHead className="w-[16%]">服务器 / 入站</TableHead>
             <TableHead className="w-[21%]">来源</TableHead>
             <TableHead className="w-[31%]">目标</TableHead>
             <TableHead className="w-[6%] whitespace-nowrap">协议</TableHead>
@@ -155,7 +155,7 @@ function AccessEntryRow({
   inboundProtoMap: Map<string, string>
   onBlockSourceIP?: (ip: string) => void
 }) {
-  const nodeLabel = e.node_name || nodeNameMap.get(e.node_id) || (e.node_id ? `节点 #${e.node_id}` : '—')
+  const nodeLabel = e.node_name || nodeNameMap.get(e.node_id) || (e.node_id ? `服务器 #${e.node_id}` : '—')
   const inbKey = `${e.node_id}:${e.inbound}`
   const inboundLabel =
     e.inbound_name ||

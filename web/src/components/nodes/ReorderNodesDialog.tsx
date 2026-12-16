@@ -111,12 +111,12 @@ export function ReorderNodesDialog({
     if (!hasChanged || reorderMut.isPending) return
     try {
       await reorderMut.mutateAsync(currentIds)
-      toast.success('节点顺序已保存')
+      toast.success('服务器顺序已保存')
       rebaseline()
       onOpenChange(false)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        toast.error(err.message || '节点列表已变化，请刷新后重新排序')
+        toast.error(err.message || '服务器列表已变化，请刷新后重新排序')
         const latest = await qc.fetchQuery<NodeItem[]>({ queryKey: nodeKeys.all }).catch(() => null)
         if (latest) {
           const latestIds = latest.map((n) => n.id)
@@ -126,7 +126,7 @@ export function ReorderNodesDialog({
         }
         return
       }
-      toast.error(err instanceof ApiError ? err.message : '保存节点顺序失败')
+      toast.error(err instanceof ApiError ? err.message : '保存服务器顺序失败')
     }
   }
 
@@ -134,8 +134,8 @@ export function ReorderNodesDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="调整节点顺序"
-      description="影响面板里各处节点的显示顺序，不影响用户订阅中的顺序"
+      title="调整服务器顺序"
+      description="影响面板里各处服务器的显示顺序，不影响用户订阅中的顺序"
       wide
       dirty={dirty && hasChanged}
       footer={({ requestClose }) => (
@@ -187,7 +187,7 @@ export function ReorderNodesDialog({
             </Button>
           </div>
           <span className="tabular-mono text-[11.5px] text-muted-foreground">
-            共 {displayNodes.length} 个节点
+            共 {displayNodes.length} 台服务器
           </span>
         </div>
 
@@ -196,7 +196,7 @@ export function ReorderNodesDialog({
           className="flex flex-col divide-y divide-border overflow-hidden rounded-[8px] border border-border"
         >
           {displayNodes.map((n, idx) => {
-            const flag = countryCodeToFlag(n.country_code)
+            const flag = countryCodeToFlag(n.effective_country_code)
             const isDragging = dragId === n.id
             const isOver = dragOverId === n.id && dragId !== null && dragId !== n.id
             const insertAfter = isOver && dragIdx >= 0 && dragIdx < idx

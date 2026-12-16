@@ -1,6 +1,6 @@
 export interface UserSubNodeLike {
   id: number
-  kind: 'direct' | 'relay'
+  kind: 'direct' | 'relay' | 'external'
   inbound_id: number
   sort?: number
   display_name?: string
@@ -15,6 +15,10 @@ export interface UserSubNodeLike {
   relay_node_name?: string
   relay_node_address?: string
   forward_port?: number
+  ext_entry_name?: string
+  ext_entry_host?: string
+  ext_entry_port?: number
+  ext_entry_target_forward_id?: number | null
   user_port?: number
   mapped_port?: number
 }
@@ -35,13 +39,23 @@ export function formatUserSubNodeDisplayName(sn: UserSubNodeLike): string {
   return `#${sn.inbound_id}`
 }
 
-/** 左侧第二行路径：直连显示节点名；中转显示「转发节点 → 落地节点」 */
+/** 左侧第二行路径：直连显示服务器名；中转显示「中转服务器 → 落地服务器」；外部显示完整入口路径 */
 export function formatUserSubNodeRoute(sn: UserSubNodeLike): string {
-  const landing = sn.node_name?.trim() || (sn.node_id && sn.node_id > 0 ? `节点 #${sn.node_id}` : '—')
+  const landing = sn.node_name?.trim() || (sn.node_id && sn.node_id > 0 ? `服务器 #${sn.node_id}` : '—')
+  if (sn.kind === 'external') {
+    const extLabel = sn.ext_entry_name?.trim() || '外部入口'
+    if (sn.ext_entry_target_forward_id) {
+      const relay =
+        sn.relay_node_name?.trim() ||
+        (sn.relay_node_id && sn.relay_node_id > 0 ? `服务器 #${sn.relay_node_id}` : '中转')
+      return `${extLabel} → ${relay} → ${landing}`
+    }
+    return `${extLabel} → ${landing}`
+  }
   if (sn.kind === 'relay') {
     const relay =
       sn.relay_node_name?.trim() ||
-      (sn.relay_node_id && sn.relay_node_id > 0 ? `节点 #${sn.relay_node_id}` : '—')
+      (sn.relay_node_id && sn.relay_node_id > 0 ? `服务器 #${sn.relay_node_id}` : '—')
     return `${relay} → ${landing}`
   }
   return landing
@@ -63,6 +77,15 @@ export function formatUserSubNodeEndpoint(sn: UserSubNodeLike): FormattedUserSub
   const mappedPort = sn.mapped_port ?? 0
   const portModeLabel: '专属端口' | '共用端口' =
     userPort > 0 || mappedPort > 0 ? '专属端口' : '共用端口'
+
+  if (sn.kind === 'external') {
+    const host = formatAddressHost(sn.ext_entry_host)
+    const port = mappedPort > 0 ? mappedPort : (sn.ext_entry_port ?? 0)
+    if (!host || port <= 0) {
+      return { endpoint: '—', copyable: false, portModeLabel }
+    }
+    return { endpoint: `${host}:${port}`, copyable: true, portModeLabel }
+  }
 
   if (sn.kind === 'relay') {
     const host = formatAddressHost(sn.relay_node_address)

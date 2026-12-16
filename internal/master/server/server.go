@@ -122,6 +122,8 @@ type Server struct {
 	connListTotalTimeout time.Duration
 	sseAuthCheckInterval time.Duration
 	reqLogNow            func() time.Time // 仅测试用：覆盖 withRequestLog 计时时钟
+	topologyOnce         sync.Once
+	topology             *topologyManager
 }
 
 type Option func(*Server)
@@ -387,6 +389,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.portGuard == nil {
 		s.portGuard = newPortGuardManager(st, h, log, s.ipBlockNow)
 	}
+	if s.topology == nil {
+		s.topology = newTopologyManager()
+	}
 	if s.extSub == nil {
 		dataDir := ""
 		if cfg != nil {
@@ -505,6 +510,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			if s.userBatch != nil {
 				s.userBatch.Reset()
 			}
+			if s.topology != nil {
+				s.topology.resetForRestore()
+			}
 			if s.hub != nil {
 				s.hub.ResetLastActiveTouch()
 				s.hub.KickAll()
@@ -598,6 +606,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/forwards/{id}/relays", s.handleCreateChainedRelays)
 	mux.HandleFunc("GET /api/forwards/{id}/relays/port-suggest", s.handleSuggestChainedRelayPorts)
 
+	// 外部入口（EXTENTRY）
+	s.registerExtEntryRoutes(mux)
+
 	// 订阅节点
 	s.registerSubNodeRoutes(mux)
 
@@ -627,6 +638,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/settings/cloudflare-ips/update", s.handleUpdateCloudflareIPs)
 	s.registerBackupRoutes(mux)
 	s.registerProbeRoutes(mux)
+	s.registerTopologyRoutes(mux)
 	s.registerIPGeoRoutes(mux)
 	s.registerUpgradeRoutes(mux)
 	s.registerUpdateRoutes(mux)

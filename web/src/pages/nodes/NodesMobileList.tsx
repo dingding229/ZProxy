@@ -23,7 +23,7 @@ export function NodesMobileList({
   return (
     <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
       {filtered.length === 0 ? (
-        <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的节点</div>
+        <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的服务器</div>
       ) : null}
       {filtered.map((n) => {
         const upgrading = isUpgradeInProgress(n.upgrade_state)
@@ -39,7 +39,7 @@ export function NodesMobileList({
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span onClick={(e) => e.stopPropagation()} className="inline-flex shrink-0 items-center">
                   <Checkbox
-                    ariaLabel={`选择节点 ${n.name}`}
+                    ariaLabel={`选择服务器 ${n.name}`}
                     checked={selectedSet.has(n.id)}
                     onChange={() => toggleSelect(n.id)}
                   />

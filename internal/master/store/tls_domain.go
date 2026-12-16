@@ -12,7 +12,7 @@ import (
 )
 
 // ErrInvalidTLSDomain 表示入站 TLS 节点域名格式非法。
-var ErrInvalidTLSDomain = errors.New("节点域名格式无效，请填写合法域名（如 hk.example.com）")
+var ErrInvalidTLSDomain = errors.New("服务器域名格式无效，请填写合法域名（如 hk.example.com）")
 
 // NormalizeTLSDomain 规范化域名：去首尾空白、转小写、去掉末尾单个根点。
 func NormalizeTLSDomain(raw string) string {

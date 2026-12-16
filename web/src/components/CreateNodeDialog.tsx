@@ -28,7 +28,7 @@ import {
 } from './nodes/nodeQuotaForm'
 
 const schema = z.object({
-  name: z.string().trim().min(1, '请输入节点名称').max(64, '名称过长'),
+  name: z.string().trim().min(1, '请输入服务器名称').max(64, '名称过长'),
   address: z
     .string()
     .trim()
@@ -71,7 +71,7 @@ export function CreateNodeDialog({
           createAbortRef.current = null
           activeAbort.abort()
           void qc.invalidateQueries({ queryKey: nodeKeys.all })
-          toast.info('已取消创建，节点可能已创建，请先在列表中确认')
+          toast.info('已取消创建，服务器可能已创建，请先在列表中确认')
         }
         waitControllerRef.current?.reset()
         setCreated(null)
@@ -107,7 +107,7 @@ export function CreateNodeDialog({
       },
       onAutoClose: (node) => {
         handleCloseRef.current(false)
-        toast.success(`节点「${node.name}」已上线`)
+        toast.success(`服务器「${node.name}」已上线`)
       },
     })
     waitControllerRef.current = controller
@@ -154,7 +154,7 @@ export function CreateNodeDialog({
       if (abortCtrl.signal.aborted) return
       setOnlineNodeId(res.node.online ? res.node.id : null)
       setCreated(res)
-      toast.success(`节点「${res.node.name}」已创建`)
+      toast.success(`服务器「${res.node.name}」已创建`)
     } catch (err) {
       const kind = classifyCreateNodeError(err)
       if (kind === 'aborted') {
@@ -162,15 +162,15 @@ export function CreateNodeDialog({
       }
       if (kind === 'timeout') {
         void qc.invalidateQueries({ queryKey: nodeKeys.all })
-        toast.error('请求超时，节点可能已创建，请先在列表中确认')
+        toast.error('请求超时，服务器可能已创建，请先在列表中确认')
         return
       }
       if (kind === 'network') {
         void qc.invalidateQueries({ queryKey: nodeKeys.all })
-        toast.error('网络异常，节点可能已创建，请先在列表中确认')
+        toast.error('网络异常，服务器可能已创建，请先在列表中确认')
         return
       }
-      toast.error(err instanceof ApiError ? err.message : '创建节点失败')
+      toast.error(err instanceof ApiError ? err.message : '创建服务器失败')
     } finally {
       if (createAbortRef.current === abortCtrl) {
         createAbortRef.current = null
@@ -185,7 +185,7 @@ export function CreateNodeDialog({
       dirty={!created && !createNode.isPending && (isDirty || extraDirty)}
       closeable
       wide
-      title={created ? `节点「${created.node.name}」凭据已生成` : '新建节点'}
+      title={created ? `服务器「${created.node.name}」凭据已生成` : '新建服务器'}
       footer={({ requestClose }) =>
         created ? (
           <Button variant="default" onClick={() => handleClose(false)}>
@@ -221,12 +221,12 @@ export function CreateNodeDialog({
       ) : (
         <form id="create-node-form" onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-name">节点名称</Label>
+            <Label htmlFor="node-name">服务器名称</Label>
             <Input id="node-name" placeholder="例如：东京-1" {...register('name')} />
             {errors.name && <p className="text-[12px] text-destructive">{errors.name.message}</p>}
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-address">节点地址（可选，域名或 IP）</Label>
+            <Label htmlFor="node-address">服务器地址（可选，域名或 IP）</Label>
             <Input
               id="node-address"
               className="tabular-mono"
@@ -247,7 +247,7 @@ export function CreateNodeDialog({
               onChange={setCountryCode}
             />
             <p className="m-0 text-[11.5px] text-muted-foreground">
-              用于节点国旗展示及入站自动名称；默认按节点公网 IP 归属地自动识别。
+              用于服务器国旗展示及入站自动名称；默认按服务器公网 IP 归属地自动识别。
             </p>
           </div>
           <NodeQuotaFields value={quotaForm} onChange={setQuotaForm} />

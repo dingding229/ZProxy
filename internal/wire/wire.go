@@ -75,7 +75,8 @@ const (
 	CapForwardSendThrough = "forward.send_through.v1" // 节点支持转发规则绑定出口源 IP（FWDIP）
 
 	CapRelayPathProbe = "probe.relay_path.v1" // 节点支持中转专用地址自动识别探测（RELAYADDR）
-	CapPortCheck          = "probe.port_check.v1"     // 节点支持 probe.run kind=port_check 实时端口试绑定检查（INBSORT-D）
+	CapPortCheck      = "probe.port_check.v1" // 节点支持 probe.run kind=port_check 实时端口试绑定检查（INBSORT-D）
+	CapTCPDialProbe   = "probe.tcp_dial.v1"   // 节点支持 probe.run kind=tcp_dial 实时 TCP 建连检测（TOPOLOGY）
 )
 
 // Envelope 是线上的消息外壳。ID 用于请求/响应配对（响应沿用请求的 ID）。
@@ -672,6 +673,7 @@ const (
 	ProbeKindRelayListen = "relay_listen"
 	ProbeKindRelayDial   = "relay_dial"
 	ProbeKindPortCheck   = "port_check"
+	ProbeKindTCPDial     = "tcp_dial"
 )
 
 const (
@@ -712,14 +714,40 @@ type PortCheckResp struct {
 	Checked   int            `json:"checked"`
 }
 
+// TCPDialReq 是 probe.run kind=tcp_dial 的请求载荷（TOPOLOGY）。
+type TCPDialReq struct {
+	Targets     []string `json:"targets"`                // host:port，最多 8 个
+	Count       int      `json:"count,omitempty"`        // 1～5，默认 3
+	TimeoutMs   int      `json:"timeout_ms,omitempty"`   // 单次超时（毫秒），默认 3000，上限 5000
+	SendThrough string   `json:"send_through,omitempty"` // 可选源 IP（与转发规则出口 IP 行为一致）
+}
+
+// TCPDialTargetResult 是单个目标的 TCP 建连统计结果。
+type TCPDialTargetResult struct {
+	Addr      string   `json:"addr"`
+	Success   int      `json:"success"`
+	Failed    int      `json:"failed"`
+	MinMs     *float64 `json:"min_ms,omitempty"`
+	AvgMs     *float64 `json:"avg_ms,omitempty"`
+	MaxMs     *float64 `json:"max_ms,omitempty"`
+	Error     string   `json:"error,omitempty"` // 固定取值：timeout | refused | dns | unreachable | connect
+	CheckedAt int64    `json:"checked_at"`    // unix 秒
+}
+
+// TCPDialResp 是 probe.run kind=tcp_dial 的响应载荷。
+type TCPDialResp struct {
+	Results []TCPDialTargetResult `json:"results"`
+}
+
 // ProbeRun 是一次性探测请求。Agent 并发执行（每个请求最多 8 个并发），总时长不超过 TimeoutSec。
 type ProbeRun struct {
-	Kind        string          `json:"kind"`                   // reality_dest | relay_listen | relay_dial | port_check
+	Kind        string          `json:"kind"`                   // reality_dest | relay_listen | relay_dial | port_check | tcp_dial
 	Targets     []string        `json:"targets,omitempty"`      // 域名，或 host:port（端口默认 443）；最多 32 个
 	TimeoutSec  int             `json:"timeout_sec,omitempty"`  // 0 表示 20 秒；单个目标握手超时 5 秒
 	RelayListen *RelayListenReq `json:"relay_listen,omitempty"` // kind=relay_listen 时有效
 	RelayDial   *RelayDialReq   `json:"relay_dial,omitempty"`   // kind=relay_dial 时有效
 	PortCheck   *PortCheckReq   `json:"port_check,omitempty"`   // kind=port_check 时有效
+	TCPDial     *TCPDialReq     `json:"tcp_dial,omitempty"`     // kind=tcp_dial 时有效
 }
 
 type ProbeRunResp struct {
@@ -728,6 +756,7 @@ type ProbeRunResp struct {
 	RelayListen *RelayListenResp `json:"relay_listen,omitempty"`
 	RelayDial   *RelayDialResp   `json:"relay_dial,omitempty"`
 	PortCheck   *PortCheckResp   `json:"port_check,omitempty"`
+	TCPDial     *TCPDialResp     `json:"tcp_dial,omitempty"`
 }
 
 // RelayListenReq 指示落地节点在随机端口启动临时 TCP 挑战应答监听（RELAYADDR）。

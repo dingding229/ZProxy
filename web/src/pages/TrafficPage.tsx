@@ -111,7 +111,7 @@ export function TrafficPage() {
 
   const nodeOptions = useMemo(
     () => [
-      { value: '0', label: '全部节点' },
+      { value: '0', label: '全部服务器' },
       ...nodes.map((n) => ({ value: String(n.id), label: n.name })),
     ],
     [nodes],
@@ -143,7 +143,7 @@ export function TrafficPage() {
               onChange={setFilterNode}
               options={nodeOptions}
               className="min-w-[140px]"
-              ariaLabel="按节点筛选"
+              ariaLabel="按服务器筛选"
             />
             <Select
               value={filterUser}

@@ -171,7 +171,7 @@ export function formatInboundAutoNamePreview(params: {
   security?: string
 }): string {
   const protoName = getInboundProtocolDisplayName(params.protocol, params.security)
-  const node = (params.nodeName ?? '').trim() || '节点'
+  const node = (params.nodeName ?? '').trim() || '服务器'
   const flag = countryCodeToFlag(params.countryCode)
   return flag ? `${flag} ${node} | ${protoName}` : `${node} | ${protoName}`
 }

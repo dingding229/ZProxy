@@ -117,7 +117,7 @@ export function ConnectionsPage() {
 
   const partialNodeNames = useMemo(() => {
     const ids = connsQ.data?.partial_nodes ?? []
-    return ids.map((id) => nodeNameMap.get(id) ?? `节点 #${id}`)
+    return ids.map((id) => nodeNameMap.get(id) ?? `服务器 #${id}`)
   }, [connsQ.data?.partial_nodes, nodeNameMap])
 
   const allConns = useMemo<DisplayConn[]>(() => {
@@ -134,7 +134,7 @@ export function ConnectionsPage() {
         : meta?.name ?? c.inbound_tag
       return {
         ...c,
-        nodeName: nodeNameMap.get(c.node_id) ?? `节点 #${c.node_id}`,
+        nodeName: nodeNameMap.get(c.node_id) ?? `服务器 #${c.node_id}`,
         inboundName,
         protocol,
         key: `${c.node_id}:${c.id}`,
@@ -202,7 +202,7 @@ export function ConnectionsPage() {
     const destPart = conn.destination ? `（${conn.destination}）` : ''
     setConfirmKill({
       title: '断开实时连接',
-      desc: `确定强制断开节点「${conn.nodeName}」上的连接 ${conn.id}${destPart}吗？`,
+      desc: `确定强制断开服务器「${conn.nodeName}」上的连接 ${conn.id}${destPart}吗？`,
       targets: [conn],
     })
   }
@@ -283,7 +283,7 @@ export function ConnectionsPage() {
         <div>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">实时连接</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
-            并发汇总 {nodesQ.data !== undefined ? onlineNodes.length : '—'} 台在线节点的活跃代理会话，支持单条与批量强制断开
+            并发汇总 {nodesQ.data !== undefined ? onlineNodes.length : '—'} 台在线服务器的活跃代理会话，支持单条与批量强制断开
           </p>
         </div>
         <Button
@@ -334,7 +334,7 @@ export function ConnectionsPage() {
             <div className="flex items-center gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[13px] text-warning">
               <AlertTriangle className="size-4 shrink-0" />
               <span>
-                {partialNodeNames.length} 个节点响应较慢，暂未包含：{partialNodeNames.join('、')}（下一轮刷新将自动补上）
+                {partialNodeNames.length} 台服务器响应较慢，暂未包含：{partialNodeNames.join('、')}（下一轮刷新将自动补上）
               </span>
             </div>
           )}
@@ -356,10 +356,10 @@ export function ConnectionsPage() {
                   value={filterNode}
                   onChange={setFilterNode}
                   options={[
-                    { value: 'all', label: '全部节点' },
+                    { value: 'all', label: '全部服务器' },
                     ...nodes.map((n) => ({ value: String(n.id), label: n.online ? n.name : `${n.name}（离线）` })),
                   ]}
-                  ariaLabel="按节点筛选"
+                  ariaLabel="按服务器筛选"
                 />
               <Select
                 value={filterUser}
@@ -405,8 +405,8 @@ export function ConnectionsPage() {
                 title="当前无活跃代理连接"
                 description={
                   onlineNodes.length === 0
-                    ? '当前没有在线节点，待节点连入后即可查看实时连接。'
-                    : '所有在线节点运行正常，目前没有匹配筛选条件的代理会话。'
+                    ? '当前没有在线服务器，待服务器连入后即可查看实时连接。'
+                    : '所有在线服务器运行正常，目前没有匹配筛选条件的代理会话。'
                 }
               />
             </CardContent>
@@ -423,7 +423,7 @@ export function ConnectionsPage() {
                           onChange={toggleAllVisible}
                         />
                       </TableHead>
-                      <TableHead className="w-[14%]">用户 / 节点</TableHead>
+                      <TableHead className="w-[14%]">用户 / 服务器</TableHead>
                       <TableHead className="w-[19%]">入站 / 协议</TableHead>
                       <TableHead className="w-[18%]">来源地址</TableHead>
                       <TableHead className="w-[18%]">

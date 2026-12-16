@@ -202,7 +202,7 @@ export function IPBlockLookupCard() {
                       className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="destructive">节点屏蔽</Badge>
+                        <Badge variant="destructive">服务器屏蔽</Badge>
                         <span className="font-mono font-medium">
                           {formatDisplayPrefix(b.prefix)}
                         </span>
@@ -220,7 +220,7 @@ export function IPBlockLookupCard() {
                         onClick={async () => {
                           try {
                             await delNodeBlockM.mutateAsync(b.id)
-                            toast.success(`已解除节点屏蔽 ${formatDisplayPrefix(b.prefix)}`)
+                            toast.success(`已解除服务器屏蔽 ${formatDisplayPrefix(b.prefix)}`)
                             refreshLookup()
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : '解除失败')

@@ -133,7 +133,7 @@ export function PlanFormDialog({
       if (!ng) {
         ng = {
           nodeId: sn.node_id,
-          nodeName: sn.node_name || `节点 #${sn.node_id}`,
+          nodeName: sn.node_name || `服务器 #${sn.node_id}`,
           items: [],
           selectableIds: [],
         }
@@ -507,7 +507,7 @@ export function PlanFormDialog({
                         onClick={() => toggleBatch(ng.selectableIds)}
                         className="cursor-pointer text-[11px] text-primary-ink hover:underline disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline"
                       >
-                        {nodeAllChecked ? '取消全选本节点' : '全选本节点'}
+                        {nodeAllChecked ? '取消全选本服务器' : '全选本服务器'}
                       </button>
                     </div>
                     {!collapsed && (
@@ -524,7 +524,9 @@ export function PlanFormDialog({
                           const endpoint =
                             sn.kind === 'direct'
                               ? `${sn.node_address || '-'}:${sn.inbound_port || '范围'}`
-                              : `${sn.relay_node_name || `#${sn.relay_node_id}`}:${sn.forward_port}`
+                              : sn.kind === 'external'
+                                ? `${sn.ext_entry_host || '-'}:${sn.ext_entry_port || '-'}`
+                                : `${sn.relay_node_name || `#${sn.relay_node_id}`}:${sn.forward_port}`
                           const hiddenTip =
                             '该节点已在订阅节点页隐藏，不会下发给任何用户'
 
@@ -568,10 +570,20 @@ export function PlanFormDialog({
                               </label>
                               <span className="flex shrink-0 items-center gap-1">
                                 <Badge
-                                  variant={sn.kind === 'direct' ? 'teal' : 'default'}
+                                  variant={
+                                    sn.kind === 'direct'
+                                      ? 'teal'
+                                      : sn.kind === 'external'
+                                        ? 'warning'
+                                        : 'default'
+                                  }
                                   className="text-[10px]"
                                 >
-                                  {sn.kind === 'direct' ? '直连' : '中转'}
+                                  {sn.kind === 'direct'
+                                    ? '直连'
+                                    : sn.kind === 'external'
+                                      ? '外部'
+                                      : '中转'}
                                 </Badge>
                                 {hidden && (
                                   <Badge

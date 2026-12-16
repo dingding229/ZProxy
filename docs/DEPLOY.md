@@ -1,6 +1,6 @@
 # ZProxy 部署与运维手册
 
-本文档面向 ZProxy 部署与运维人员，提供从零部署主控、配置外层反向代理与证书、接入节点、日常运维、故障排查及完整配置项参考。
+本文档面向 ZProxy 部署与运维人员，提供从零部署主控、配置外层反向代理与证书、接入服务器、日常运维、故障排查及完整配置项参考。
 
 ---
 
@@ -83,7 +83,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 | 路径 | 说明 |
 |---|---|
-| `/var/lib/zproxy/zproxy.db` | SQLite 主数据库（节点、入站、用户、流量、设置、审计日志等） |
+| `/var/lib/zproxy/zproxy.db` | SQLite 主数据库（服务器、入站、用户、流量、设置、审计日志等） |
 | `/var/lib/zproxy/secret.key` | **32 字节主密钥（权限 `0600`）**，用于加密管理员 TOTP 密钥、ACME/DNS 凭据、证书私钥、出站敏感凭据 |
 | `/var/lib/zproxy/backups/` | 面板自动/手动生成的数据库备份文件（`.db.gz` / `.db`） |
 | `/var/lib/zproxy/logs/` | 主控持久化运行日志（`master.log`，20 MB × 10 份自动轮转压缩）与任务卡死堆栈快照（`stall-*.txt`），不包含在数据库备份中 |
@@ -108,7 +108,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 ### 2.1 配置主控公网地址（`master_url`）
 
-节点安装脚本与订阅链接依赖主控公网地址，可通过以下任一方式配置（面板设置优先）：
+服务器安装脚本与订阅链接依赖主控公网地址，可通过以下任一方式配置（面板设置优先）：
 
 - **面板设置（推荐）**：登录面板 → **系统设置** → 填写 **主控地址（`master_url`）**（如 `https://panel.example.com` 或子路径 `https://panel.example.com/zp`）；如需独立订阅域名，同步填写 **订阅地址（`sub_url`）**（如 `https://sub.example.com`）。
 - **配置文件 / 环境变量**：在 `config.yaml` 中设置 `public_url` / `sub_url`，或在 `docker-compose.yml` 中设置 `ZPROXY_PUBLIC_URL`。
@@ -138,12 +138,12 @@ curl -fsS http://127.0.0.1:8080/healthz
 - **上传大小**：设置 `client_max_body_size 600m` 与 `proxy_request_buffering off`（备份恢复支持最大 512 MiB）。
 - **`trusted_proxies` 与 Cloudflare 回源开关**：主控默认开启「自动识别本机/容器网桥」（`trusted_proxies_auto`），自动信任本机回环与容器所在 Docker 网段；**Cloudflare 回源 IP 段（`trusted_proxies_cloudflare`）默认关闭**，仅当站点确实部署在 Cloudflare 后面时在「系统设置」开启。主控支持定期自动更新 Cloudflare 官方回源网段（默认每天一次，可在设置页切换为每周或关闭，亦支持点击「立即更新」与展开查看当前全部网段；即使尚未开启信任开关，后台仍会按周期更新列表以便开关打开时直接生效，更新失败或安全校验异常时保留上一次有效列表并记录告警）。其它位置的外层反代（例如独立网关机器）请把 IP/CIDR 写入 `ZPROXY_TRUSTED_PROXIES` 或在设置页「额外可信地址」中填写；设置页修改即时生效，无需重启。
 - **访问日志脱敏**：复用 `scripts/proxy/nginx.conf` 中的 `map $uri $zproxy_redacted_uri` 与 `map $http_referer $zproxy_redacted_referer`，仅记录规范化路径（将 `/sub/<token>` 与 `/s/<token>` 脱敏为 `***`）与 Referer 来源主机，不写原始查询串与完整 Referer 路径。
-- **节点 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
-- **彻底卸载**：面板节点详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。
+- **服务器 TLS / Reality「偷自己」证书管理**：支持 Cloudflare DNS-01 ACME 自动签发/续期与手动上传证书；除 TLS 入站外，Reality 入站也可选择「偷自己」模式直接复用证书库中的证书（Agent 在本机回环地址启动内置 TLS 1.3 + H2 诱饵站点，不对外暴露额外端口，证书续签后自动重新下发）。
+- **彻底卸载**：面板服务器详情页展示的一键卸载命令默认携带 `uninstall --purge`，会一并清理配置、数据与日志目录。
 
-### 2.3 节点 TLS 证书管理（E4）
+### 2.3 服务器 TLS 证书管理（E4）
 
-代理入站（如 VLESS+TLS、Trojan、Hysteria2、AnyTLS）所需的 TLS 证书由主控集中管理并自动下发到节点：
+代理入站（如 VLESS+TLS、Trojan、Hysteria2、AnyTLS）所需的 TLS 证书由主控集中管理并自动下发到服务器：
 
 - **Cloudflare DNS-01 自动申请与续期（推荐）**：
   1. 在 Cloudflare 控制台创建仅具备目标域名 `Zone:DNS:Edit` 权限的 API Token；
@@ -155,13 +155,13 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 ---
 
-## 3. 添加与管理被控端节点（Agent）
+## 3. 添加与管理被控端服务器（Agent）
 
-### 3.1 面板创建节点并执行安装脚本
+### 3.1 面板创建服务器并执行安装脚本
 
-1. 进入面板 **节点管理 → 新建节点**，填写节点名称、公网地址（IP 或域名）并保存。
-2. 创建成功后复制卡片中的一键安装命令（令牌仅在创建与轮换时完整展示，节点详情页中以 `<NODE_TOKEN>` 占位）。
-3. 在目标 Linux 节点（支持 Debian/Ubuntu 等 **systemd** 系统、Alpine 等 **OpenRC** 系统，以及 **OpenWrt 22.03+（procd）**；支持 `amd64` / `arm64`）上以 `root` 或 `sudo` 执行：
+1. 进入面板 **服务器 → 新建服务器**，填写服务器名称、公网地址（IP 或域名）并保存。
+2. 创建成功后复制卡片中的一键安装命令（令牌仅在创建与轮换时完整展示，服务器详情页中以 `<NODE_TOKEN>` 占位）。
+3. 在目标 Linux 服务器（支持 Debian/Ubuntu 等 **systemd** 系统、Alpine 等 **OpenRC** 系统，以及 **OpenWrt 22.03+（procd）**；支持 `amd64` / `arm64`）上以 `root` 或 `sudo` 执行：
 
 ```sh
 # 标准安装（自动识别架构与 systemd / OpenRC / OpenWrt procd，校验二进制 SHA-256 与 Ed25519 签名）
@@ -177,7 +177,15 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token
 curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --token <NODE_TOKEN> --version v1.0.0 --force --insecure
 ```
 
-> **幂等重装**：在已安装节点上重复执行安装命令会安全更新二进制并重启服务，默认保留已有 `/etc/zproxy-agent/config.yaml`（传入 `--force` 才会覆盖配置）。
+> **幂等重装**：在已安装服务器上重复执行安装命令会安全更新二进制并重启服务，默认保留已有 `/etc/zproxy-agent/config.yaml`（传入 `--force` 才会覆盖配置）。
+
+### 3.1.1 `nftables` 依赖说明
+
+- **为什么需要 `nftables`**：Snell 独立进程的逐用户流量统计、逐用户限速/并发上限、来源 IP 屏蔽、Hysteria2 端口跳跃与端口防护均依赖内核 `nftables`（仅操作 ZProxy 自有的 `inet zproxy*` 表，绝不修改或清空系统原有防火墙规则）。
+- **自动安装行为**：在普通 Linux（systemd / OpenRC）上执行一键安装脚本时，若未检测到 `nft` 命令，脚本会按系统包管理器（`apt-get` / `dnf` / `yum` / `apk` / `zypper` / `pacman`）自动安装 `nftables` 命令行工具，**不会**启用或启动发行版 `nftables` 服务；若安装失败仅给出警告与手动安装命令，不中断 Agent 安装。
+- **缺失提示与恢复**：若服务器未安装 `nftables` 且启用了 Snell 入站，面板概览「待处理事项」与服务器详情页会醒目提示「缺少 nftables，Snell 流量未计入用户」并附安装命令。
+  - **Agent `1.0.5+`**：管理员事后手动安装 `nftables` 后，Agent 会按退避（起始 30 秒，上限 5 分钟）自动检测并恢复 Snell 端口计数、限速、审计与嗅探（以及 Hysteria2 端口跳跃），无需重启 Agent 或重新下发配置（恢复前的字节不会补记或重复计）。若同时启用了来源 IP 屏蔽、名单拦截或端口防护，安装完成后请重启 Agent 或在面板重新下发配置使其生效。
+  - **Agent 低于 `1.0.5`（或版本未知）**：安装 `nftables` 后需重启 Agent（systemd：`systemctl restart zproxy-agent`；OpenRC：`rc-service zproxy-agent restart`；OpenWrt：`/etc/init.d/zproxy-agent restart`）或重新下发配置后恢复计量。
 
 ### 3.2 服务管理（systemd、OpenRC 与 OpenWrt procd）
 
@@ -214,32 +222,38 @@ curl -fsSLk https://panel.example.com/dl/install-agent.sh | sudo sh -s -- --toke
 - **Snell 支持与运行原理**：官方 `snell-server` v5/v6 依赖 glibc，Agent 已随 `snell_bundled` 构建嵌入一套最小 Debian 12 glibc 运行时（压缩约 2 MiB，仅在 OpenWrt 节点上按需释放约 5.2 MiB 至 `/usr/local/lib/zproxy-agent/glibc/`），并通过 `ld-linux-*.so.* --library-path` 隔离启动 `snell-server`（不修改系统 `/lib`，不依赖 `opkg` 安装 glibc），所有协议（含 Snell v5/v6、VLESS、Trojan、VMess、SS2022、Hysteria2、AnyTLS、SOCKS5）与端口转发均开箱可用；运行库来源、版本与 LGPL 源码获取方式见 [docs/THIRD_PARTY.md](THIRD_PARTY.md)。
 - **Snell 流量协议识别（BitTorrent 等，需 Agent 1.0.2+）内核要求**：
   - **TCP 协议识别（`snell.sniff.v1`）**：需要 `nftables`（`nft`）及常规 `CAP_NET_ADMIN`（支持 `redirect` 与 `SO_ORIGINAL_DST` / `IP6T_SO_ORIGINAL_DST`），主流 Linux 发行版开箱可用。
-  - **UDP 协议识别（`snell.sniff_udp.v1`，uTP / DHT）**：额外需要内核支持 `nft_tproxy`（或 `xt_TPROXY`）、`IP_TRANSPARENT` / `IP_RECVORIGDSTADDR` 与策略路由（`ip rule` / `ip route`，使用路由表 `158` 与 `fwmark 0x5a500002`）。若容器或宿主机内核未启用 TPROXY / 策略路由，Agent 启动探测后会自动仅启用 TCP 协议识别并记录一条 `Info` 日志，节点详情页将标注「仅 TCP（UDP TPROXY 不可用）」。
+  - **UDP 协议识别（`snell.sniff_udp.v1`，uTP / DHT）**：额外需要内核支持 `nft_tproxy`（或 `xt_TPROXY`）、`IP_TRANSPARENT` / `IP_RECVORIGDSTADDR` 与策略路由（`ip rule` / `ip route`，使用路由表 `158` 与 `fwmark 0x5a500002`）。若容器或宿主机内核未启用 TPROXY / 策略路由，Agent 启动探测后会自动仅启用 TCP 协议识别并记录一条 `Info` 日志，服务器详情页将标注「仅 TCP（UDP TPROXY 不可用）」。
 - **存储与内存建议**：建议路由器剩余可用 Overlay / 存储空间 **≥ 64 MiB**（Agent 二进制、在线升级 `.prev` 备份、Snell 二进制与 5.2 MiB 最小 glibc 运行时共需约 50–55 MiB，另留日志与流量队列空间），可用内存 **≥ 128 MiB**（Agent 启动自动按内存设置 `GOMEMLIMIT` 软上限）。
 
 ### 3.3 防火墙端口放行说明
 
 安装脚本**不会**自动修改防火墙规则，请按以下原则手动放行：
 
-- **管理通道**：Agent 主动向主控发起出站 HTTPS/WSS 连接，**节点无需开放任何管理入站端口**。
-- **代理入站端口**：放行面板中为该节点配置的各代理入站端口：
+- **管理通道**：Agent 主动向主控发起出站 HTTPS/WSS 连接，**服务器无需开放任何管理入站端口**。
+- **代理入站端口**：放行面板中为该服务器配置的各代理入站端口：
   - VLESS / Trojan / VMess / AnyTLS / SOCKS5：放行对应 **TCP** 端口（若启用 UDP 中继或 SOCKS5 UDP，同时放行 **UDP**）；
   - Shadowsocks-2022 / Snell：放行对应 **TCP + UDP** 端口；
   - Hysteria2：放行对应 **UDP** 端口（含端口跳跃范围，如有配置）；
   - 端口转发（Forwards）：放行转发监听的 TCP/UDP 端口。
 
-### 3.4 IPLC / NAT 端口映射节点
+### 3.4 IPLC / NAT 端口映射服务器
 
 对于 IPLC 专线、NAT VPS 或入口与出口 IP/端口分离的服务器，可按以下方式配置：
 
 1. **入口端口映射（`public_port`）**：
-   - 将节点的 **公网地址（`address`）** 设为国内入口 IP/域名。
+   - 将服务器的 **公网地址（`address`）** 设为国内入口 IP/域名。
    - 在入站或转发的高级选项中填写 **对外端口（`public_port`）** 为入口映射端口（如 `21080`），监听端口（`port`）保持为服务器实际监听端口（如 `11080`）；留空或填 `0` 表示与监听端口一致。
    - Agent 始终按真实监听端口（`port`）启动服务，端口冲突检查也按监听端口执行；订阅、客户端配置与分享链接自动使用 `address + public_port`。
-   - **上游节点中转目标规则**：其他节点通过 `relay_inbound_id` 或 `relay_forward_id` 中转到该节点时，若目标节点填写了 **中转专用地址（`relay_address`）**（直连服务器或内网专线），自动连接 `relay_address + 监听端口`；未填写 `relay_address` 时，自动连接 `address + 对外端口`。
+   - **上游服务器中转目标规则**：其他服务器通过 `relay_inbound_id` 或 `relay_forward_id` 中转到该服务器时，若目标服务器填写了 **中转专用地址（`relay_address`）**（直连服务器或内网专线），自动连接 `relay_address + 监听端口`；未填写 `relay_address` 时，自动连接 `address + 对外端口`。
 2. **出口 IP（`egress_ips`）**：
-   - 当节点访问外网或落地机时对方看到的源 IP 与 `address`、`relay_address` 不同（或存在多出口/内网对等 IP），可在节点编辑弹窗的 **出口 IP（`egress_ips`）** 中填写（支持多个 IPv4/IPv6，逗号或换行分隔，保存时自动规范化去重）。
-   - Agent 每 30 分钟访问 `https://cloudflare.com/cdn-cgi/trace` 自动检测公网出口 IP，并在节点详情页显示为 **检测到的出口 IP（`reported_ipv4` / `reported_ipv6`）**；手工填写的 `egress_ips` 与检测结果取并集，一并加入全节点 IP 封禁自动白名单、受保护前缀列表以及订阅泄露检测的本方节点排除列表。
+   - 当服务器访问外网或落地机时对方看到的源 IP 与 `address`、`relay_address` 不同（或存在多出口/内网对等 IP），可在服务器编辑弹窗的 **出口 IP（`egress_ips`）** 中填写（支持多个 IPv4/IPv6，逗号或换行分隔，保存时自动规范化去重）。
+   - Agent 每 30 分钟访问 `https://cloudflare.com/cdn-cgi/trace` 自动检测公网出口 IP，并在服务器详情页显示为 **检测到的出口 IP（`reported_ipv4` / `reported_ipv6`）**；手工填写的 `egress_ips` 与检测结果取并集，一并加入全服务器 IP 封禁自动白名单、受保护前缀列表以及订阅泄露检测的本方服务器排除列表。
+3. **没有安装 Agent 的外部入口（如 `nftables` 转发）**：
+   - 当外部服务器无法或不需要安装 Agent，仅通过 `nftables` 等将外部端口转发到本系统某台服务器的入站（或已有中转转发的监听端口）时，可在面板对应 **入站详情** 或 **转发详情** 页的 **「外部入口」** 卡片中添加外部入口（支持同一目标添加多个外部入口，保留原有直连与中转不变）。
+   - 填写外部入口名称、外部地址（域名、IPv4 或 IPv6）与外部端口（Snell / SS2022 ChaCha20 等端口段类入站填写外部起始端口，系统按用户端口偏移自动换算并校验整段不超过 `65535`）。
+   - 弹窗与卡片内可直接展开并复制 **`nftables` 转发命令**（自动优先使用目标服务器的中转专用地址，其次使用公网地址；端口段逐端口生成映射，避免打乱用户端口顺序）。执行前请核对目标地址与端口，并确认外部服务器已开启内核 IP 转发（`net.ipv4.ip_forward=1` 或 `net.ipv6.conf.all.forwarding=1`）。
+   - 若外部服务器开启了源地址伪装（MASQUERADE/SNAT）：外部地址为 IP 时会自动加入目标服务器的在线 IP 排除列表与防误封白名单；若出口 IP 与外部地址不同（或外部地址为域名、有多出口 IP），可在「转发源 IP」折叠栏中补充填写。
+   - 新增外部入口后会自动生成一条 **「外部」** 类型的订阅节点，在 **套餐管理** 中勾选分配即可下发给用户（即使套餐只分配外部入口、未分配直连或中转节点，用户仍能正常连接落地入站且订阅中不会出现直连节点）。
 
 ### 3.5 卸载 Agent
 
@@ -260,9 +274,9 @@ curl -fsSL https://panel.example.com/dl/install-agent.sh | sudo sh -s -- uninsta
 - **主控运行日志**：
   - 默认同时输出到标准输出（`docker logs -f zproxy`）与 `<data_dir>/logs/master.log`（JSON 格式，20 MB × 10 份 / 30 天压缩轮转，容器重启不丢失）。
   - 主控与内外层 Nginx 均自动对 `/sub/<token>`、密码、令牌、私钥与敏感 query 参数脱敏，不会落盘明文凭据。
-  - 在面板 **日志** 页可集中查看 **运行问题**（主控/节点/网页 Warn/Error 归并库）、**主控日志**（支持按级别/关键字/请求编号筛选与实时刷新）、**后台任务**（看门狗状态与耗时）与 **操作记录**；右上角可一键下载脱敏 **诊断包（`diagnostics.zip`）**，系统设置中可开启 30 分钟临时调试日志。
-- **节点实时日志（SSE）**：
-  - 在面板 **节点详情 → 实时日志** 页签可实时查看节点的 **运行日志（`agent`）** 与 **代理访问日志（`access`）**（对应接口 `GET /api/nodes/{id}/logs?source=agent|access&lines=200`）。
+  - 在面板 **日志** 页可集中查看 **运行问题**（主控/服务器/网页 Warn/Error 归并库）、**主控日志**（支持按级别/关键字/请求编号筛选与实时刷新）、**后台任务**（看门狗状态与耗时）与 **操作记录**；右上角可一键下载脱敏 **诊断包（`diagnostics.zip`）**，系统设置中可开启 30 分钟临时调试日志。
+- **服务器实时日志（SSE）**：
+  - 在面板 **服务器详情 → 实时日志** 页签可实时查看服务器的 **运行日志（`agent`）** 与 **代理访问日志（`access`）**（对应接口 `GET /api/nodes/{id}/logs?source=agent|access&lines=200`）。
   - 访问日志需在对应入站配置中显式开启 `access_log: true`（默认关闭）。
   - 节点本地日志文件默认位于：
     - 运行日志：`/var/log/zproxy-agent/agent.log`
@@ -351,7 +365,7 @@ ZProxy 主控与 Agent 启动时自动检测容器 cgroup v2/v1 或宿主机内�
 
 ## 5. 故障排查
 
-### 5.1 节点不上线（Offline）
+### 5.1 服务器不上线（Offline）
 
 1. **检查 Agent 服务状态与日志**：
    - systemd：`systemctl status zproxy-agent && journalctl -u zproxy-agent -n 50 --no-pager`
@@ -458,4 +472,4 @@ sing-box / Hiddify 手写 VMess 配置时 `security` 不要用 `auto` 或 `none`
 - **默认关闭**：外部代理来源功能（`portal.ext_sources_enabled`）默认关闭，仅在管理员主动开启后生效。
 - **SSRF 防护**：主控拉取用户填写的外部订阅链接时，强制禁止环境变量代理（`Proxy: nil`），仅允许 `http`/`https`，重定向最多 3 跳且逐跳复核；在拨号阶段单次解析 DNS 并按字面 IP 连接（防 DNS Rebinding），强制拒绝回环、RFC1918 私网、链路本地、CGNAT `100.64.0.0/10`、组播、未指定地址、云元数据地址（`169.254.169.254` / `100.100.100.200` / `fd00:ec2::254`）、本机网卡地址及主控自身域名；响应体与 gzip/deflate 解压后均受 `portal_ext_sources_max_bytes` 上限约束（默认 2 MiB，防 zip bomb）。
 - **切勿在生产环境设置 `ZPROXY_EXTSUB_TEST_ALLOW_CIDR`**：该环境变量仅用于隔离测试容器网络的端到端测试放行指定测试 CIDR，生产部署严禁配置，以免削弱内网 SSRF 防护。
-- **不适用 ZProxy 统计与审计**：用户外部来源的代理节点流量不经过 ZProxy 节点，因此 ZProxy 的流量计费、访问规则与访问审计均不适用于这些外部节点。
+- **不适用 ZProxy 统计与审计**：用户外部来源的代理节点流量不经过 ZProxy 服务器，因此 ZProxy 的流量计费、访问规则与访问审计均不适用于这些外部节点。

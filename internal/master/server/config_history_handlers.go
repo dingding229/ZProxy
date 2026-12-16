@@ -27,6 +27,11 @@ func (s *Server) registerDefaultHistoryTypes() {
 		Restore: s.restoreForwardFromHistory,
 	})
 	s.RegisterHistoryType(HistoryTypeSpec{
+		Type:    "ext_entry",
+		Label:   "外部入口",
+		Restore: s.restoreExtEntryFromHistory,
+	})
+	s.RegisterHistoryType(HistoryTypeSpec{
 		Type:    "outbound",
 		Label:   "出站",
 		Restore: s.restoreOutboundFromHistory,
@@ -43,7 +48,7 @@ func (s *Server) registerDefaultHistoryTypes() {
 	})
 	s.RegisterHistoryType(HistoryTypeSpec{
 		Type:    "node",
-		Label:   "节点",
+		Label:   "服务器",
 		Restore: s.restoreNodeFromHistory,
 	})
 	s.RegisterHistoryType(HistoryTypeSpec{

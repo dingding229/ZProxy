@@ -105,7 +105,7 @@ export function SettingsPage() {
             { value: 'subscription', label: '订阅' },
             { value: 'security', label: '安全' },
             { value: 'alerts', label: '通知告警' },
-            { value: 'nodes', label: '节点与数据' },
+            { value: 'nodes', label: '服务器与数据' },
             { value: 'backup', label: '备份与关于' },
           ]}
         />

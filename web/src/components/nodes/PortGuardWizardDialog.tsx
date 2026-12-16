@@ -206,7 +206,7 @@ export function PortGuardWizardDialog({
       setSshAck(false)
       rebaseline()
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : '扫描节点端口失败')
+      setScanError(err instanceof Error ? err.message : '扫描服务器端口失败')
     }
   }
 
@@ -461,7 +461,7 @@ export function PortGuardWizardDialog({
         step === 'scan'
           ? isEditing
             ? '已按现有放行配置勾选；未放行或新发现端口默认保持关闭，已有 CIDR/范围限制的端口保留原限制。'
-            : '先扫描节点当前对外监听端口；拿不准的端口请保持勾选以免影响现有服务。'
+            : '先扫描服务器当前对外监听端口；拿不准的端口请保持勾选以免影响现有服务。'
           : step === 'review'
             ? '下发后有 120 秒确认窗口，超时未确认将自动恢复原状。'
             : '关闭此弹窗不会取消倒计时，详情页顶部仍会保留倒计时条。'
@@ -524,7 +524,7 @@ export function PortGuardWizardDialog({
           {scanM.isPending ? (
             <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              正在扫描节点监听端口与防火墙环境…
+              正在扫描服务器监听端口与防火墙环境…
             </div>
           ) : scanError ? (
             <div className="flex flex-col gap-2 rounded-[10px] border border-destructive/30 bg-destructive-soft p-3.5 text-[12.5px] text-destructive">
@@ -540,7 +540,7 @@ export function PortGuardWizardDialog({
             <div className="flex items-start gap-2.5 rounded-[10px] border border-destructive/30 bg-destructive-soft p-3.5 text-[12.5px] text-destructive">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div className="flex flex-col gap-1">
-                <div className="font-semibold">当前节点无法启用端口防护</div>
+                <div className="font-semibold">当前服务器无法启用端口防护</div>
                 <div>{formatPortGuardReason(scanData.reason) || scanData.error || '环境不满足要求'}</div>
               </div>
             </div>
@@ -850,7 +850,7 @@ export function PortGuardWizardDialog({
               <AlertTriangle className="mt-0.5 size-5 shrink-0" />
               <div className="flex flex-col gap-1">
                 <div className="font-semibold">
-                  {stillEffective ? '变更应用失败，已保持上一份规则仍在防护中' : '端口防护应用失败，节点已自动放行'}
+                  {stillEffective ? '变更应用失败，已保持上一份规则仍在防护中' : '端口防护应用失败，服务器已自动放行'}
                 </div>
                 {reasonText && <div className="text-[12px]">{reasonText}</div>}
               </div>
@@ -860,7 +860,7 @@ export function PortGuardWizardDialog({
               <AlertTriangle className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
               <div className="flex flex-col gap-1">
                 <div className="font-semibold">端口防护已通过本机急救命令关闭</div>
-                <div className="text-[12px] text-muted-foreground">节点已删表放行，本次待确认变更已终止。</div>
+                <div className="text-[12px] text-muted-foreground">服务器已删表放行，本次待确认变更已终止。</div>
               </div>
             </div>
           ) : liveState === 'off' ? (
@@ -876,8 +876,8 @@ export function PortGuardWizardDialog({
                 </div>
                 <div className="text-[12px]">
                   {stillEffective
-                    ? '节点已回退到变更前的已确认规则并继续防护；请检查 SSH 端口配置后重试。'
-                    : '节点已自动关闭端口防护恢复原状，请检查 SSH 端口配置后重试。'}
+                    ? '服务器已回退到变更前的已确认规则并继续防护；请检查 SSH 端口配置后重试。'
+                    : '服务器已自动关闭端口防护恢复原状，请检查 SSH 端口配置后重试。'}
                 </div>
               </div>
             </div>

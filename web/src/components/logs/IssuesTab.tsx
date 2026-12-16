@@ -43,7 +43,7 @@ function fmtMinuteTime(ts: number): string {
 
 function formatSourceLabel(item: ErrorLogItem): string {
   if (item.source === 'agent') {
-    return item.node_name ? item.node_name : item.node_id > 0 ? `节点 #${item.node_id}` : '节点'
+    return item.node_name ? item.node_name : item.node_id > 0 ? `服务器 #${item.node_id}` : '服务器'
   }
   if (item.source === 'web') return '网页'
   return '主控'
@@ -87,7 +87,7 @@ export function IssuesTab() {
 
   const nodeFilterOptions = useMemo(
     () => [
-      { value: 'all', label: '全部节点' },
+      { value: 'all', label: '全部服务器' },
       ...nodes.map((n) => ({
         value: String(n.id),
         label: n.name,
@@ -188,19 +188,19 @@ export function IssuesTab() {
             options={[
               { value: 'all', label: '全部来源' },
               { value: 'master', label: '主控' },
-              { value: 'agent', label: '节点' },
+              { value: 'agent', label: '服务器' },
               { value: 'web', label: '网页' },
             ]}
           />
           {source === 'agent' && (
             <Select
-              ariaLabel="按节点筛选"
+              ariaLabel="按服务器筛选"
               value={nodeIdFilter}
               onChange={setNodeIdFilter}
               className="w-[172px] shrink-0"
               menuClassName="min-w-[220px]"
               searchable
-              searchPlaceholder="搜索节点…"
+              searchPlaceholder="搜索服务器…"
               options={nodeFilterOptions}
             />
           )}
@@ -444,7 +444,7 @@ export function IssuesTab() {
                     className={buttonVariants({ variant: 'outline', size: 'sm' })}
                   >
                     <ExternalLink className="size-3.5" />
-                    查看节点日志
+                    查看服务器日志
                   </Link>
                 )}
               </div>
@@ -559,7 +559,7 @@ export function IssuesTab() {
         description={
           hasNarrowFilter
             ? `确定将当前筛选结果中的 ${resolveTargetCount} 条未解决问题标记为已解决吗？（仅作用于当前级别/关键字筛选范围）`
-            : `确定将${source === 'all' ? '全部来源' : `「${source === 'master' ? '主控' : source === 'agent' ? '节点' : '网页'}」来源`}的 ${resolveTargetCount} 条未解决问题全部标记为已解决吗？`
+            : `确定将${source === 'all' ? '全部来源' : `「${source === 'master' ? '主控' : source === 'agent' ? '服务器' : '网页'}」来源`}的 ${resolveTargetCount} 条未解决问题全部标记为已解决吗？`
         }
         confirmLabel={`标记 ${resolveTargetCount} 条已解决`}
         loading={resolveAll.isPending}

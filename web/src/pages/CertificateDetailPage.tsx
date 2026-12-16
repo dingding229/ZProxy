@@ -339,7 +339,7 @@ export function CertificateDetailPage({ certificateId }: { certificateId: number
         <CardHeader>
           <CardTitle>引用此证书的入站（{cert.inbounds.length}）</CardTitle>
           <CardDescription>
-            以下入站已绑定本证书；证书续期或替换后将自动触发对应节点配置热重载。
+            以下入站已绑定本证书；证书续期或替换后将自动触发对应服务器配置热重载。
           </CardDescription>
         </CardHeader>
         {cert.inbounds.length === 0 ? (
@@ -347,7 +347,7 @@ export function CertificateDetailPage({ certificateId }: { certificateId: number
             <EmptyState
               icon={<Inbox />}
               title="暂无入站引用此证书"
-              description="在节点入站配置中选择 TLS 证书库即可关联本证书。"
+              description="在服务器入站配置中选择 TLS 证书库即可关联本证书。"
             />
           </CardContent>
         ) : (
@@ -355,7 +355,7 @@ export function CertificateDetailPage({ certificateId }: { certificateId: number
             <TableHeader>
               <TableRow>
                 <TableHead>入站 Tag</TableHead>
-                <TableHead>所属节点</TableHead>
+                <TableHead>所属服务器</TableHead>
                 <TableHead>协议</TableHead>
                 <TableHead>端口</TableHead>
                 <TableHead className="text-right">详情</TableHead>

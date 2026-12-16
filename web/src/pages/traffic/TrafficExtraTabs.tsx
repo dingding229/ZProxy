@@ -195,7 +195,7 @@ export function TrafficPeaksTab({
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[1%] whitespace-nowrap">用户</TableHead>
-                <TableHead className="whitespace-nowrap">入站 / 节点</TableHead>
+                <TableHead className="whitespace-nowrap">入站 / 服务器</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">峰值上行</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">峰值下行</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">峰值时刻</TableHead>
@@ -243,13 +243,13 @@ export function TrafficPeaksTab({
 
       <Card>
         <CardHeader>
-          <CardTitle>节点网卡小时峰值速率</CardTitle>
+          <CardTitle>服务器网卡小时峰值速率</CardTitle>
         </CardHeader>
         <div data-allow-h-scroll className="w-full overflow-x-auto">
           <Table className="min-w-[640px]">
             <TableHeader>
               <TableRow>
-                <TableHead className="whitespace-nowrap">节点</TableHead>
+                <TableHead className="whitespace-nowrap">服务器</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">网卡峰值 RX</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">网卡峰值 TX</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">峰值时刻</TableHead>
@@ -259,7 +259,7 @@ export function TrafficPeaksTab({
               {(peaksQ.data?.nodes ?? []).length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
-                    所选区间暂无节点网卡峰值记录
+                    所选区间暂无服务器网卡峰值记录
                   </TableCell>
                 </TableRow>
               ) : (
@@ -353,7 +353,7 @@ export function TrafficForwardsTab({ params }: { params: TrafficQueryParams }) {
             <TableHeader>
               <TableRow>
                 <TableHead className="whitespace-nowrap">转发名称</TableHead>
-                <TableHead className="whitespace-nowrap">节点 / 监听</TableHead>
+                <TableHead className="whitespace-nowrap">服务器 / 监听</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">上行</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">下行</TableHead>
                 <TableHead className="w-[1%] whitespace-nowrap">总计</TableHead>
@@ -469,14 +469,14 @@ export function TrafficUnattributedTab({ params }: { params: TrafficQueryParams 
 
       <Card>
         <CardHeader>
-          <CardTitle>各节点未归属流量汇总</CardTitle>
+          <CardTitle>各服务器未归属流量汇总</CardTitle>
         </CardHeader>
         {(unattrQ.data?.nodes ?? []).length === 0 ? (
           <CardContent className="p-0">
             <EmptyState
               icon={<Activity />}
               title="所选区间暂无数据"
-              description="节点连入并上报网卡与代理流量后将自动计算未归属流量。"
+              description="服务器连入并上报网卡与代理流量后将自动计算未归属流量。"
             />
           </CardContent>
         ) : (
@@ -484,7 +484,7 @@ export function TrafficUnattributedTab({ params }: { params: TrafficQueryParams 
             <Table className="min-w-[680px]">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="whitespace-nowrap">节点</TableHead>
+                  <TableHead className="whitespace-nowrap">服务器</TableHead>
                   <TableHead className="w-[1%] whitespace-nowrap">网卡总量</TableHead>
                   <TableHead className="w-[1%] whitespace-nowrap">已归属流量</TableHead>
                   <TableHead className="w-[1%] whitespace-nowrap">未归属（其他）</TableHead>

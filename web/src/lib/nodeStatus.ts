@@ -93,7 +93,7 @@ export function getNodeAccessControlDisplay(
     return {
       label: '未知',
       muted: true,
-      hint: `期望：${desiredLabel}（节点离线或未下发最新配置）`,
+      hint: `期望：${desiredLabel}（服务器离线或未下发最新配置）`,
     }
   }
   if (applied === 'remote_dns_compat') {

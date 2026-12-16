@@ -152,7 +152,7 @@ export function UserSubPreviewTab({
                   <TableRow>
                     <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                       {previewNodes.length === 0
-                        ? '该用户暂无可展开的启用节点（请检查节点/入站启用状态与用户授权）'
+                        ? '该用户暂无可展开的启用节点（请检查服务器/入站启用状态与用户授权）'
                         : '当前筛选条件下没有匹配节点'}
                     </TableCell>
                   </TableRow>
@@ -167,6 +167,10 @@ export function UserSubPreviewTab({
                         {n.entry === 'relay' ? (
                           <Badge variant="info" className="text-[11px]">
                             中转{n.relay_node ? ` · ${n.relay_node}` : ''}
+                          </Badge>
+                        ) : n.entry === 'external' ? (
+                          <Badge variant="warning" className="text-[11px]">
+                            外部{n.relay_node ? ` · ${n.relay_node}` : ''}
                           </Badge>
                         ) : (
                           <Badge className="text-[11px]">直连</Badge>
@@ -230,6 +234,10 @@ export function UserSubPreviewTab({
                     {n.entry === 'relay' ? (
                       <Badge variant="info" className="text-[10px]">
                         中转{n.relay_node ? ` · ${n.relay_node}` : ''}
+                      </Badge>
+                    ) : n.entry === 'external' ? (
+                      <Badge variant="warning" className="text-[10px]">
+                        外部{n.relay_node ? ` · ${n.relay_node}` : ''}
                       </Badge>
                     ) : (
                       <Badge className="text-[10px]">直连</Badge>

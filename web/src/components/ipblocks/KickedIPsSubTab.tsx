@@ -34,7 +34,7 @@ export function KickedIPsSubTab() {
   const handleUnkick = async (userId: number, ip: string) => {
     try {
       await delKickM.mutateAsync({ userId, ip })
-      toast.success(`已取消踢出 ${ip}，所有节点将立即放行`)
+      toast.success(`已取消踢出 ${ip}，所有服务器将立即放行`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '取消踢出失败')
     }
@@ -49,7 +49,7 @@ export function KickedIPsSubTab() {
             踢出的 IP
           </CardTitle>
           <CardDescription>
-            针对「某用户的某个 IP 暂时断开」（不影响该 IP 上其他用户），取消后立即对所有节点生效。
+            针对「某用户的某个 IP 暂时断开」（不影响该 IP 上其他用户），取消后立即对所有服务器生效。
           </CardDescription>
         </div>
         <Button

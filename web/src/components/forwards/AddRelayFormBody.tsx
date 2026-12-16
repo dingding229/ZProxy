@@ -140,7 +140,7 @@ export function StandaloneRelayFields({
     <>
       {/* 1. 转发节点 */}
       <div className="sm:col-span-2 flex flex-col gap-1.5">
-        <Label>转发节点</Label>
+        <Label>转发服务器</Label>
         <Select
           value={relayNodeId ? String(relayNodeId) : ''}
           onChange={(v) => onRelayNodeIdChange(Number(v))}
@@ -148,8 +148,8 @@ export function StandaloneRelayFields({
             value: String(n.id),
             label: n.online ? `${n.name}（${n.address}）` : `${n.name}（离线 · ${n.address}）`,
           }))}
-          placeholder="选择承载转发监听的节点"
-          ariaLabel="选择转发节点"
+          placeholder="选择承载转发监听的服务器"
+          ariaLabel="选择转发服务器"
           className="w-full"
         />
       </div>
@@ -171,7 +171,7 @@ export function StandaloneRelayFields({
         {targetType === 'inbound' ? (
           availableInbounds.length === 0 ? (
             <div className="rounded-[8px] border border-border bg-muted px-3 py-3 text-[12px] text-muted-foreground">
-              暂无可转发的目标入站（目标入站不能位于转发节点自身）
+              暂无可转发的目标入站（目标入站不能位于转发服务器自身）
             </div>
           ) : (
             <Select
@@ -211,7 +211,7 @@ export function StandaloneRelayFields({
             />
             {upstreamForwardOptions.some((o) => o.disabled) && (
               <p className="text-[11px] text-muted-foreground">
-                相邻两跳不能在同一节点上（同节点选项已禁用），且总跳数上限为 5 跳。
+                相邻两跳不能在同一服务器上（同服务器选项已禁用），且总跳数上限为 5 跳。
               </p>
             )}
             {targetForwardId > 0 && (
@@ -366,12 +366,12 @@ export function FixedInboundRelayFields({
       <div className="flex flex-col gap-2">
         <Label>
           {inboundPortRange
-            ? '选择转发节点（可多选，逐个设置起始端口及入口/出口 IP）'
-            : '选择转发节点（可多选，逐个设置监听端口及入口/出口 IP）'}
+            ? '选择转发服务器（可多选，逐个设置起始端口及入口/出口 IP）'
+            : '选择转发服务器（可多选，逐个设置监听端口及入口/出口 IP）'}
         </Label>
         {candidates.length === 0 ? (
           <div className="rounded-[8px] border border-border bg-muted px-3 py-6 text-center text-[13px] text-muted-foreground">
-            暂无其他可用节点作为转发机（转发节点不能是落地节点自身）
+            暂无其他可用服务器作为转发机（转发服务器不能是落地服务器自身）
           </div>
         ) : (
           <div className="flex flex-col gap-2">
@@ -421,7 +421,7 @@ export function FixedInboundRelayFields({
                         </div>
                         {!cn.online && (
                           <div className="mt-0.5 text-[11px] text-warning">
-                            节点离线，创建后待上线生效
+                            服务器离线，创建后待上线生效
                           </div>
                         )}
                         {sug?.conflictAvoided && (

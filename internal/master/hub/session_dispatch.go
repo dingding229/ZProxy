@@ -293,7 +293,7 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 				ID:   strconv.FormatInt(s.nodeID, 10),
 				Name: s.nodeName,
 			},
-			Message: fmt.Sprintf("节点 %s 配置下发失败（rev=%d）: %s", s.nodeName, cr.Revision, summary),
+			Message: fmt.Sprintf("服务器 %s 配置下发失败（rev=%d）: %s", s.nodeName, cr.Revision, summary),
 			Fields: map[string]string{
 				"revision": strconv.FormatInt(cr.Revision, 10),
 				"errors":   strconv.Itoa(len(cr.Errors)),
@@ -308,7 +308,7 @@ func (s *session) handleConfigResult(env wire.Envelope) {
 					ID:   strconv.FormatInt(s.nodeID, 10),
 					Name: s.nodeName,
 				},
-				Message: fmt.Sprintf("节点 %s 内核或子进程异常退出: %s", s.nodeName, summary),
+				Message: fmt.Sprintf("服务器 %s 内核或子进程异常退出: %s", s.nodeName, summary),
 				Fields: map[string]string{
 					"revision": strconv.FormatInt(cr.Revision, 10),
 				},

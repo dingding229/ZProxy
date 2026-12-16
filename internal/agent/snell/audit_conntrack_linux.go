@@ -33,10 +33,15 @@ type conntrackMonitor struct {
 	done   chan struct{}
 	fd     int
 
-	mu       sync.Mutex
-	warnings []string
-	enobufs  atomic.Uint64
+	mu          sync.Mutex
+	warnings    []string
+	acctEnabled bool
+	tsEnabled   bool
+	sysctlsDone bool
+	enobufs     atomic.Uint64
 }
+
+var tryEnableSysctlFn = tryEnableSysctl
 
 func tryEnableSysctl(path string) (bool, error) {
 	if raw, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(raw)) == "1" {
@@ -65,17 +70,10 @@ func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger) (*c
 		log = slog.Default()
 	}
 
-	var warnings []string
-	if ok, err := tryEnableSysctl("/proc/sys/net/netfilter/nf_conntrack_acct"); !ok {
-		msg := fmt.Sprintf("snell audit: nf_conntrack_acct unavailable (%v); connection bytes will be 0", err)
-		log.Warn(msg)
-		warnings = append(warnings, msg)
-	}
-	if ok, err := tryEnableSysctl("/proc/sys/net/netfilter/nf_conntrack_timestamp"); !ok {
-		msg := fmt.Sprintf("snell audit: nf_conntrack_timestamp unavailable (%v); falling back to agent clock", err)
-		log.Warn(msg)
-		warnings = append(warnings, msg)
-	}
+	// 启动阶段先静默尝试开启 sysctl：若 nf_conntrack 模块尚未加载（/proc 项不存在），
+	// 等 nft ct 规则装载完成后再由 EnsureSysctls 重试，仍失败才记录 WARN（B.4）。
+	acctOK, _ := tryEnableSysctlFn("/proc/sys/net/netfilter/nf_conntrack_acct")
+	tsOK, _ := tryEnableSysctlFn("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 
 	udpTO := readSysctlDurationSec("/proc/sys/net/netfilter/nf_conntrack_udp_timeout", 30*time.Second)
 	udpStreamTO := readSysctlDurationSec("/proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream", 120*time.Second)
@@ -102,15 +100,52 @@ func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger) (*c
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &conntrackMonitor{
-		log:      log,
-		tracker:  NewFlowTracker(defaultMaxActiveFlows, udpTO, udpStreamTO, onComplete),
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		fd:       fd,
-		warnings: warnings,
+		log:         log,
+		tracker:     NewFlowTracker(defaultMaxActiveFlows, udpTO, udpStreamTO, onComplete),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		fd:          fd,
+		acctEnabled: acctOK,
+		tsEnabled:   tsOK,
 	}
 	go m.loop(ctx)
 	return m, nil
+}
+
+// EnsureSysctls 在 nft ct 规则装载后重试开启 nf_conntrack_acct / nf_conntrack_timestamp，
+// 仅在重试后仍然失败时输出 WARN 并写入告警列表（避免模块未加载时的误报）。
+func (m *conntrackMonitor) EnsureSysctls() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var warns []string
+	if !m.acctEnabled {
+		if ok, err := tryEnableSysctlFn("/proc/sys/net/netfilter/nf_conntrack_acct"); ok {
+			m.acctEnabled = true
+		} else {
+			msg := fmt.Sprintf("snell audit: nf_conntrack_acct unavailable (%v); connection bytes will be 0", err)
+			if !m.sysctlsDone {
+				m.log.Warn(msg)
+			}
+			warns = append(warns, msg)
+		}
+	}
+	if !m.tsEnabled {
+		if ok, err := tryEnableSysctlFn("/proc/sys/net/netfilter/nf_conntrack_timestamp"); ok {
+			m.tsEnabled = true
+		} else {
+			msg := fmt.Sprintf("snell audit: nf_conntrack_timestamp unavailable (%v); falling back to agent clock", err)
+			if !m.sysctlsDone {
+				m.log.Warn(msg)
+			}
+			warns = append(warns, msg)
+		}
+	}
+	m.warnings = warns
+	m.sysctlsDone = true
 }
 
 func (m *conntrackMonitor) Warnings() []string {

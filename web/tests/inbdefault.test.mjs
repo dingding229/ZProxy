@@ -23,7 +23,7 @@ test('INBDEFAULT: 新建入站默认开启访问日志与 Snell IPv6 监听', ()
   assert.match(typesSrc, /ipv6:\s*DEFAULT_CREATE_SNELL_IPV6/)
 
   const dialogSrc = fs.readFileSync(path.join(inboundsDir, 'InboundFormDialog.tsx'), 'utf8')
-  assert.match(dialogSrc, /description="默认开启；在节点本地记录连接目标域名与 IP/)
+  assert.match(dialogSrc, /description="默认开启；在服务器本地记录连接目标域名与 IP/)
   assert.doesNotMatch(dialogSrc, /description="默认关闭；/)
 })
 

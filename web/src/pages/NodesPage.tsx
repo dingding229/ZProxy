@@ -185,7 +185,7 @@ export function NodesPage() {
         nodeIDs: validSelectedIds,
         version: effectiveVersion,
       })
-      toast.success(`已向 ${res.node_ids.length} 个节点下发批量升级任务（目标 ${res.target_version}）`)
+      toast.success(`已向 ${res.node_ids.length} 台服务器下发批量升级任务（目标 ${res.target_version}）`)
       setSelectedIds([])
       setConfirmBatchUpgradeOpen(false)
     } catch (err) {
@@ -197,14 +197,14 @@ export function NodesPage() {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">节点管理</h1>
+          <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">服务器管理</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
             被控端通过 WSS 主动连入主控，无需开放管理端口
           </p>
         </div>
         <Button variant="default" onClick={() => setCreateOpen(true)}>
           <Plus />
-          新建节点
+          新建服务器
         </Button>
       </div>
 
@@ -220,7 +220,7 @@ export function NodesPage() {
         </Card>
       ) : isError ? (
         <ErrorState
-          title="加载节点列表失败"
+          title="加载服务器列表失败"
           message={error instanceof Error ? error.message : '请稍后重试'}
           onRetry={() => void refetch()}
         />
@@ -229,12 +229,12 @@ export function NodesPage() {
           <CardContent className="p-0">
             <EmptyState
               icon={<Server />}
-              title="还没有接入任何节点"
-              description="创建节点后将生成一次性令牌与一键安装命令，在 VPS 上执行即可通过 WSS 连入。"
+              title="还没有接入任何服务器"
+              description="创建服务器后将生成一次性令牌与一键安装命令，在 VPS 上执行即可通过 WSS 连入。"
               action={
                 <Button variant="default" onClick={() => setCreateOpen(true)}>
                   <Plus />
-                  新建第一个节点
+                  新建第一台服务器
                 </Button>
               }
             />
@@ -250,7 +250,7 @@ export function NodesPage() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   {...searchIme}
-                  placeholder="搜索节点名或地址…"
+                  placeholder="搜索服务器名或地址…"
                   className="w-full pl-8 sm:w-[220px]"
                 />
               </div>
@@ -304,7 +304,7 @@ export function NodesPage() {
               {upgradableNodes.length > 0 && (
                 <Button variant="outline" size="xs" onClick={selectAllUpgradable}>
                   <ArrowUpCircle className="size-3.5 text-info" />
-                  选中可升级节点 ({upgradableNodes.length})
+                  选中可升级服务器 ({upgradableNodes.length})
                 </Button>
               )}
               <span className="tabular-mono text-[12px] text-muted-foreground">心跳周期 15s</span>
@@ -315,9 +315,9 @@ export function NodesPage() {
             <div className="flex flex-col gap-2 border-b border-primary-border bg-primary-soft px-4 py-3 md:px-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-primary-ink">
-                  <span>已选择 {validSelectedIds.length} 个节点</span>
+                  <span>已选择 {validSelectedIds.length} 台服务器</span>
                   {selectedOfflineCount > 0 && (
-                    <Badge variant="warning">含 {selectedOfflineCount} 个离线节点</Badge>
+                    <Badge variant="warning">含 {selectedOfflineCount} 台离线服务器</Badge>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -369,12 +369,12 @@ export function NodesPage() {
                 <TableRow>
                   <TableHead className="w-[36px] pr-0">
                     <Checkbox
-                      ariaLabel="全选当前列表节点"
+                      ariaLabel="全选当前列表服务器"
                       checked={allFilteredSelected}
                       onChange={toggleSelectAllFiltered}
                     />
                   </TableHead>
-                  <TableHead className="w-[16%]">节点名称</TableHead>
+                  <TableHead className="w-[16%]">服务器名称</TableHead>
                   <TableHead className="w-[11%] whitespace-nowrap">状态</TableHead>
                   <TableHead className="w-[18%]">系统 / Agent</TableHead>
                   <TableHead className="w-[16%]">本周期额度</TableHead>
@@ -388,7 +388,7 @@ export function NodesPage() {
                 {filtered.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
-                      没有匹配的节点
+                      没有匹配的服务器
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -406,7 +406,7 @@ export function NodesPage() {
                       >
                         <TableCell className="pr-0" onClick={(e) => e.stopPropagation()}>
                           <Checkbox
-                            ariaLabel={`选择节点 ${n.name}`}
+                            ariaLabel={`选择服务器 ${n.name}`}
                             checked={selectedSet.has(n.id)}
                             onChange={() => toggleSelect(n.id)}
                           />
@@ -582,10 +582,10 @@ export function NodesPage() {
       <ConfirmDialog
         open={confirmBatchUpgradeOpen}
         onOpenChange={setConfirmBatchUpgradeOpen}
-        title="确认批量升级节点"
-        description={`将向已选中的 ${validSelectedIds.length} 个节点下发目标版本 ${effectiveVersion || '—'} 的升级任务${
-          selectedOfflineCount > 0 ? `（其中 ${selectedOfflineCount} 个离线节点将被跳过）` : ''
-        }，节点升级期间将重启 Agent 服务。确认继续吗？`}
+        title="确认批量升级服务器"
+        description={`将向已选中的 ${validSelectedIds.length} 台服务器下发目标版本 ${effectiveVersion || '—'} 的升级任务${
+          selectedOfflineCount > 0 ? `（其中 ${selectedOfflineCount} 台离线服务器将被跳过）` : ''
+        }，服务器升级期间将重启 Agent 服务。确认继续吗？`}
         confirmLabel="确认下发升级"
         loading={batchUpgrade.isPending}
         onConfirm={() => void handleBatchUpgrade()}

@@ -588,7 +588,7 @@ export function CreateCertDialog({
                     自动续期
                   </div>
                   <div className="text-[12px] text-muted-foreground">
-                    到期前 30 天自动通过 DNS-01 续期并热下发到关联节点
+                    到期前 30 天自动通过 DNS-01 续期并热下发到关联服务器
                   </div>
                 </div>
                 <input

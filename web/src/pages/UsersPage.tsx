@@ -700,7 +700,7 @@ export function UsersPage() {
           if (!v) setDeletingUser(null)
         }}
         title="删除用户"
-        description={`确定删除用户「${deletingUser?.name ?? ''}」吗？删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联节点。`}
+        description={`确定删除用户「${deletingUser?.name ?? ''}」吗？删除后该用户的所有协议凭据与入站关联将被永久移除，并立即推送配置更新至关联服务器。`}
         confirmLabel="确认删除"
         destructive
         loading={deleteMut.isPending}

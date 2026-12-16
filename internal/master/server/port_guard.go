@@ -185,10 +185,10 @@ func (s *Server) handleGetNodePortGuard(w http.ResponseWriter, r *http.Request) 
 	node, err := s.store.GetNode(r.Context(), nodeID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+			writeError(w, http.StatusNotFound, "not_found", "服务器不存在")
 			return
 		}
-		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点失败", "handleGetNodePortGuard", err)
+		s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询服务器失败", "handleGetNodePortGuard", err)
 		return
 	}
 	resp, err := s.buildPortGuardResponse(r.Context(), node)
@@ -203,13 +203,13 @@ func (s *Server) ensureNodePortGuardReady(ctx context.Context, nodeID int64) (st
 	node, err := s.store.GetNode(ctx, nodeID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return store.Node{}, http.StatusNotFound, "not_found", "节点不存在"
+			return store.Node{}, http.StatusNotFound, "not_found", "服务器不存在"
 		}
-		return store.Node{}, http.StatusInternalServerError, "internal_error", "查询节点失败"
+		return store.Node{}, http.StatusInternalServerError, "internal_error", "查询服务器失败"
 	}
 	st, ok := s.hub.Status(nodeID)
 	if !ok || !st.Online {
-		return store.Node{}, http.StatusConflict, "node_offline", "节点当前离线，无法操作端口防护"
+		return store.Node{}, http.StatusConflict, "node_offline", "服务器当前离线，无法操作端口防护"
 	}
 	return node, 0, "", ""
 }
@@ -231,11 +231,11 @@ func (s *Server) handleScanNodePortGuard(w http.ResponseWriter, r *http.Request)
 	env, err := s.hub.Request(qctx, nodeID, wire.TypePortGuardScan, wire.PortGuardScan{})
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
-			writeError(w, http.StatusConflict, "node_offline", "节点已离线")
+			writeError(w, http.StatusConflict, "node_offline", "服务器已离线")
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			writeError(w, http.StatusGatewayTimeout, "timeout", "等待节点扫描端口超时")
+			writeError(w, http.StatusGatewayTimeout, "timeout", "等待服务器扫描端口超时")
 			return
 		}
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "scan_failed", "扫描请求失败", "handleScanNodePortGuard", err, "node_id", nodeID)
@@ -247,11 +247,11 @@ func (s *Server) handleScanNodePortGuard(w http.ResponseWriter, r *http.Request)
 		msg := e.Message
 		if agentErr == nil {
 			if msg == "" {
-				msg = "节点返回扫描错误"
+				msg = "服务器返回扫描错误"
 			}
 			agentErr = fmt.Errorf("agent error (%s): %s", e.Code, msg)
 		} else if msg == "" {
-			msg = "节点返回扫描错误"
+			msg = "服务器返回扫描错误"
 		}
 		s.serverErrorWithCode(w, r, http.StatusBadGateway, "agent_error", msg, "handleScanNodePortGuard", agentErr, "node_id", nodeID)
 		return
@@ -412,10 +412,10 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		n, nerr := s.store.GetNode(ctx, nodeID)
 		if nerr != nil {
 			if errors.Is(nerr, store.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+				writeError(w, http.StatusNotFound, "not_found", "服务器不存在")
 				return
 			}
-			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询节点失败", "handlePutNodePortGuard", nerr)
+			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "查询服务器失败", "handlePutNodePortGuard", nerr)
 			return
 		}
 		node = n
@@ -478,7 +478,7 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 		if nodeOnline {
 			rec.LastReason = ""
 		} else {
-			rec.LastReason = "节点离线，待重连后自动关闭"
+			rec.LastReason = "服务器离线，待重连后自动关闭"
 		}
 	} else {
 		apply.Confirmed = false
@@ -552,11 +552,11 @@ func (s *Server) handlePutNodePortGuard(w http.ResponseWriter, r *http.Request) 
 			}
 			s.portGuard.mu.Unlock()
 			mu.Unlock()
-			writeError(w, http.StatusConflict, "node_offline", "下发到节点失败，节点可能已离线")
+			writeError(w, http.StatusConflict, "node_offline", "下发到服务器失败，服务器可能已离线")
 			return
 		}
 		// 关闭指令发送失败（刚断线）：保留已登记的关闭状态，待重连后自动补发关闭
-		rec.LastReason = "节点离线，待重连后自动关闭"
+		rec.LastReason = "服务器离线，待重连后自动关闭"
 		if serr := s.store.SaveNodePortGuard(ctx, rec); serr != nil {
 			s.log.Warn("save offline portguard disabled state failed", "node_id", nodeID, "err", serr)
 		}
@@ -665,7 +665,7 @@ func (s *Server) handleConfirmNodePortGuard(w http.ResponseWriter, r *http.Reque
 	defer s.portGuard.unregisterConfirmWaiter(nodeID, waiter)
 
 	if sendErr != nil {
-		writeError(w, http.StatusConflict, "node_offline", "下发确认指令失败，节点可能已离线")
+		writeError(w, http.StatusConflict, "node_offline", "下发确认指令失败，服务器可能已离线")
 		return
 	}
 
@@ -681,13 +681,13 @@ func (s *Server) handleConfirmNodePortGuard(w http.ResponseWriter, r *http.Reque
 		if outcome.state != store.PortGuardStateActive {
 			reason := outcome.reason
 			if reason == "" {
-				reason = "节点未能确认生效（状态：" + outcome.state + "）"
+				reason = "服务器未能确认生效（状态：" + outcome.state + "）"
 			}
 			writeError(w, http.StatusConflict, outcome.state, reason)
 			return
 		}
 	case <-timer.C:
-		writeError(w, http.StatusGatewayTimeout, "timeout", "等待节点回报确认生效超时（10 秒）")
+		writeError(w, http.StatusGatewayTimeout, "timeout", "等待服务器回报确认生效超时（10 秒）")
 		return
 	case <-ctx.Done():
 		writeError(w, http.StatusGatewayTimeout, "timeout", "请求已取消")
@@ -823,7 +823,7 @@ func (s *Server) handleRollbackNodePortGuard(w http.ResponseWriter, r *http.Requ
 		}
 		s.portGuard.mu.Unlock()
 		mu.Unlock()
-		writeError(w, http.StatusConflict, "node_offline", "下发恢复指令失败，节点可能已离线")
+		writeError(w, http.StatusConflict, "node_offline", "下发恢复指令失败，服务器可能已离线")
 		return
 	}
 	mu.Unlock()

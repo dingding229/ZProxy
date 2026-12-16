@@ -22,7 +22,7 @@ const (
 
 	SettingIPListRevision = "ip_list_revision"
 
-	IPListScopeEmptyErrMsg = "生效节点已全部删除，名单已停用"
+	IPListScopeEmptyErrMsg = "生效服务器已全部删除，名单已停用"
 )
 
 // IPListASN 表示 ASN 名单中的单个运营商条目。

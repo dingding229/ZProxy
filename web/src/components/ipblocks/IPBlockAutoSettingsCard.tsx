@@ -130,7 +130,7 @@ export function IPBlockAutoSettingsCard() {
             {dirty && <Badge variant="warning">有未保存修改</Badge>}
           </CardTitle>
           <CardDescription>
-            节点自动统计认证失败与多端口认证失败行为，支持先试运行观察再开启自动封禁
+            服务器自动统计认证失败与多端口认证失败行为，支持先试运行观察再开启自动封禁
           </CardDescription>
         </div>
       </CardHeader>
@@ -300,8 +300,8 @@ export function IPBlockAutoSettingsCard() {
                   setDirty(true)
                 }}
                 items={[
-                  { value: 'node', label: '仅触发节点（推荐）' },
-                  { value: 'all', label: '同步屏蔽全部节点' },
+                  { value: 'node', label: '仅触发服务器（推荐）' },
+                  { value: 'all', label: '同步屏蔽全部服务器' },
                 ]}
               />
             </div>
@@ -340,7 +340,7 @@ export function IPBlockAutoSettingsCard() {
                 </p>
                 <p className="m-0 opacity-90">
                   <strong>永远不会被自动屏蔽：</strong>
-                  回环地址（127.0.0.0/8、::1）、主控与所有系统节点自身 IP、上方白名单中的 IP/网段、私网与保留地址段，以及近 {knownDaysVal ?? 30} 天内有已认证记录的老用户 IP（命中老用户保护时仅记入「待确认」列表，避免套餐到期重连等场景误伤）。
+                  回环地址（127.0.0.0/8、::1）、主控与所有系统服务器自身 IP、上方白名单中的 IP/网段、私网与保留地址段，以及近 {knownDaysVal ?? 30} 天内有已认证记录的老用户 IP（命中老用户保护时仅记入「待确认」列表，避免套餐到期重连等场景误伤）。
                 </p>
               </div>
             </div>

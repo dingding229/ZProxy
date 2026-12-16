@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const subNodeKindSchema = z.enum(['direct', 'relay'])
+export const subNodeKindSchema = z.enum(['direct', 'relay', 'external'])
 export type SubNodeKind = z.infer<typeof subNodeKindSchema>
 
 const rawSubNodeSchema = z.object({
@@ -8,6 +8,7 @@ const rawSubNodeSchema = z.object({
   kind: subNodeKindSchema,
   inbound_id: z.number().int(),
   forward_id: z.number().int().nullish(),
+  ext_entry_id: z.number().int().nullish(),
   name: z.string().optional().default(''),
   default_name: z.string().optional().default(''),
   display_name: z.string().optional().default(''),
@@ -38,6 +39,12 @@ const rawSubNodeSchema = z.object({
   forward_port: z.number().int().optional().default(0),
   forward_port_end: z.number().int().optional().default(0),
   forward_enabled: z.boolean().optional().default(false),
+  ext_entry_name: z.string().optional().default(''),
+  ext_entry_host: z.string().optional().default(''),
+  ext_entry_port: z.number().int().optional().default(0),
+  ext_entry_port_end: z.number().int().optional().default(0),
+  ext_entry_enabled: z.boolean().optional().default(false),
+  ext_entry_target_forward_id: z.number().int().nullish(),
   user_port: z.number().int().optional().default(0),
   mapped_port: z.number().int().optional().default(0),
   plan_ids: z
@@ -51,6 +58,7 @@ export const subNodeSchema = rawSubNodeSchema.transform((v) => ({
   kind: v.kind,
   inbound_id: v.inbound_id,
   forward_id: v.forward_id,
+  ext_entry_id: v.ext_entry_id,
   name: v.name,
   default_name: v.default_name,
   display_name: v.display_name,
@@ -76,6 +84,12 @@ export const subNodeSchema = rawSubNodeSchema.transform((v) => ({
   forward_port: v.forward_port,
   forward_port_end: v.forward_port_end,
   forward_enabled: v.forward_enabled,
+  ext_entry_name: v.ext_entry_name,
+  ext_entry_host: v.ext_entry_host,
+  ext_entry_port: v.ext_entry_port,
+  ext_entry_port_end: v.ext_entry_port_end,
+  ext_entry_enabled: v.ext_entry_enabled,
+  ext_entry_target_forward_id: v.ext_entry_target_forward_id,
   user_port: v.user_port,
   mapped_port: v.mapped_port,
   plan_ids: v.plan_ids,

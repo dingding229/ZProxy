@@ -248,7 +248,7 @@ export function RelayTargetHostField({
       addOpt(upstreamNode.relay_address, `${upstreamNode.relay_address.trim()}（中转地址）`)
     }
     if (upstreamNode?.address?.trim()) {
-      addOpt(upstreamNode.address, `${upstreamNode.address.trim()}（节点地址）`)
+      addOpt(upstreamNode.address, `${upstreamNode.address.trim()}（服务器地址）`)
     }
     const cur = value.trim()
     if (cur && !seen.has(cur)) {
@@ -269,7 +269,7 @@ export function RelayTargetHostField({
         ariaLabel="连接下一跳的 IP"
         className="w-full"
       />
-      <p className="m-0 text-[11px] text-muted-foreground">选择本节点连接下一跳节点的哪个 IP</p>
+      <p className="m-0 text-[11px] text-muted-foreground">选择本服务器连接下一跳服务器的哪个 IP</p>
     </div>
   )
 }

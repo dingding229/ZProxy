@@ -729,7 +729,7 @@ export function IPListFormDialog({
         </div>
 
         <div className="flex flex-col gap-2">
-          <Label>生效节点</Label>
+          <Label>生效服务器</Label>
           <SegmentedControl
             value={scope}
             onChange={(v) => {
@@ -737,8 +737,8 @@ export function IPListFormDialog({
               invalidatePreview()
             }}
             items={[
-              { value: 'all', label: '全部节点' },
-              { value: 'selected', label: '指定节点' },
+              { value: 'all', label: '全部服务器' },
+              { value: 'selected', label: '指定服务器' },
             ]}
           />
           {scope === 'selected' && (
@@ -758,7 +758,7 @@ export function IPListFormDialog({
                 </label>
               ))}
               {selectedNodeIds.length === 0 && (
-                <p className="m-0 w-full text-[11px] text-destructive">请至少选择一个节点</p>
+                <p className="m-0 w-full text-[11px] text-destructive">请至少选择一台服务器</p>
               )}
             </div>
           )}

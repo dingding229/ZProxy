@@ -237,7 +237,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 			defer cancel()
 			env, rerr := s.hub.Request(qctx, nodeID, wire.TypeAccessLogQuery, agentReq)
 			if rerr != nil {
-				if !errors.Is(rerr, hub.ErrNodeOffline) {
+				if !errors.Is(rerr, hub.ErrNodeOffline) && !isClientCanceled(ctx, rerr) {
 					s.log.Warn("accesslog.query rpc failed", "node_id", nodeID, "user_id", userID, "err", rerr)
 				}
 				results[idx] = nodeResult{nodeID: nodeID, failed: true}

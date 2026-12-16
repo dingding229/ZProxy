@@ -18,6 +18,7 @@ const KNOWN_SPA_SEGMENTS = new Set([
   'traffic',
   'connections',
   'probes',
+  'topology',
   'certificates',
   'routing',
   'access-rules',

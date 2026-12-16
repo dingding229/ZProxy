@@ -381,7 +381,7 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "无效的节点 ID")
+		writeError(w, http.StatusBadRequest, "bad_request", "无效的服务器 ID")
 		return
 	}
 
@@ -416,7 +416,7 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 
 	node, err := s.store.GetNode(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "节点不存在")
+		writeError(w, http.StatusNotFound, "not_found", "服务器不存在")
 		return
 	}
 	if err != nil {
@@ -425,11 +425,11 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 	}
 
 	if !s.hub.Online(id) {
-		writeError(w, http.StatusConflict, "node_offline", "落地节点当前离线，无法执行中转地址自动识别")
+		writeError(w, http.StatusConflict, "node_offline", "落地服务器当前离线，无法执行中转地址自动识别")
 		return
 	}
 	if !store.NodeHasCapability(node.CapabilitiesJSON, wire.CapRelayPathProbe) {
-		writeError(w, http.StatusConflict, "agent_upgrade_required", "落地节点需升级到 Agent 1.0.4 后才能使用中转地址自动识别")
+		writeError(w, http.StatusConflict, "agent_upgrade_required", "落地服务器需升级到 Agent 1.0.4 后才能使用中转地址自动识别")
 		return
 	}
 
@@ -493,7 +493,7 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 	}
 
 	if len(selectedNodes) == 0 {
-		writeError(w, http.StatusConflict, "no_available_sources", "没有可用的其他在线节点发起连通性测试")
+		writeError(w, http.StatusConflict, "no_available_sources", "没有可用的其他在线服务器发起连通性测试")
 		return
 	}
 
@@ -507,7 +507,7 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 		switch {
 		case !s.hub.Online(sn.ID):
 			info.Status = "offline"
-			info.Error = "节点离线"
+			info.Error = "服务器离线"
 		case !store.NodeHasCapability(sn.CapabilitiesJSON, wire.CapRelayPathProbe):
 			info.Status = "unsupported"
 			info.Error = "需升级到 Agent 1.0.4"
@@ -522,21 +522,21 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 
 	if len(capableSources) == 0 {
 		if hasUnsupported {
-			writeError(w, http.StatusConflict, "no_capable_sources", "来源节点均需升级到 Agent 1.0.4 后才能执行中转地址自动识别")
+			writeError(w, http.StatusConflict, "no_capable_sources", "来源服务器均需升级到 Agent 1.0.4 后才能执行中转地址自动识别")
 			return
 		}
-		writeError(w, http.StatusConflict, "no_available_sources", "没有在线的来源节点可用于测试，请检查转发节点在线状态")
+		writeError(w, http.StatusConflict, "no_available_sources", "没有在线的来源服务器可用于测试，请检查转发服务器在线状态")
 		return
 	}
 
 	candidates, defaultPublicAddr := collectRelayDetectCandidates(node, extraAddrs)
 	if len(candidates) == 0 {
-		writeError(w, http.StatusConflict, "no_candidates", "当前节点没有可测试的候选地址，请先手填地址再试")
+		writeError(w, http.StatusConflict, "no_candidates", "当前服务器没有可测试的候选地址，请先手填地址再试")
 		return
 	}
 
 	if !s.tryAcquireRelayDetect(id) {
-		writeError(w, http.StatusConflict, "detect_in_progress", "该节点正在执行中转地址检测，请稍后再试")
+		writeError(w, http.StatusConflict, "detect_in_progress", "该服务器正在执行中转地址检测，请稍后再试")
 		return
 	}
 	defer s.releaseRelayDetect(id)
@@ -566,36 +566,36 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 	listenCancel()
 	if err != nil {
 		if errors.Is(err, hub.ErrNodeOffline) {
-			writeError(w, http.StatusConflict, "node_offline", "落地节点已离线，无法完成检测")
+			writeError(w, http.StatusConflict, "node_offline", "落地服务器已离线，无法完成检测")
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			writeError(w, http.StatusGatewayTimeout, "timeout", "等待落地节点启动临时探测监听超时")
+			writeError(w, http.StatusGatewayTimeout, "timeout", "等待落地服务器启动临时探测监听超时")
 			return
 		}
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "listen_failed", "落地节点启动临时探测监听失败", "handleDetectRelayAddress:listen", err, "node_id", id)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "listen_failed", "落地服务器启动临时探测监听失败", "handleDetectRelayAddress:listen", err, "node_id", id)
 		return
 	}
 	if listenEnv.Type == wire.TypeError {
 		e, _ := wire.DecodeData[wire.Error](listenEnv)
 		msg := e.Message
 		if msg == "" {
-			msg = "落地节点拒绝启动探测监听"
+			msg = "落地服务器拒绝启动探测监听"
 		}
 		writeError(w, http.StatusBadGateway, "agent_error", msg)
 		return
 	}
 	listenResp, err := wire.DecodeData[wire.ProbeRunResp](listenEnv)
 	if err != nil || listenResp.RelayListen == nil {
-		s.serverErrorWithCode(w, r, http.StatusBadGateway, "bad_agent_response", "落地节点返回了无效的监听响应", "handleDetectRelayAddress:decodeListen", err, "node_id", id)
+		s.serverErrorWithCode(w, r, http.StatusBadGateway, "bad_agent_response", "落地服务器返回了无效的监听响应", "handleDetectRelayAddress:decodeListen", err, "node_id", id)
 		return
 	}
 	if listenResp.RelayListen.Error == "busy" {
-		writeError(w, http.StatusConflict, "detect_in_progress", "落地节点正在执行另一项路径探测，请稍后再试")
+		writeError(w, http.StatusConflict, "detect_in_progress", "落地服务器正在执行另一项路径探测，请稍后再试")
 		return
 	}
 	if listenResp.RelayListen.Error != "" || listenResp.RelayListen.Port <= 0 {
-		writeError(w, http.StatusBadGateway, "listen_failed", "落地节点未能打开临时探测端口")
+		writeError(w, http.StatusBadGateway, "listen_failed", "落地服务器未能打开临时探测端口")
 		return
 	}
 	listenPort := listenResp.RelayListen.Port
@@ -630,7 +630,7 @@ func (s *Server) handleDetectRelayAddress(w http.ResponseWriter, r *http.Request
 				errCode := "unreachable"
 				if errors.Is(reqErr, hub.ErrNodeOffline) {
 					st = "offline"
-					errCode = "节点离线"
+					errCode = "服务器离线"
 				} else if errors.Is(reqErr, context.DeadlineExceeded) {
 					st = "timeout"
 					errCode = "timeout"
@@ -755,7 +755,7 @@ func buildRelayDetectSummary(
 			switch src.Status {
 			case "offline":
 				sr.Status = "offline"
-				sr.Error = "节点离线"
+				sr.Error = "服务器离线"
 			case "unsupported":
 				sr.Status = "unsupported"
 				sr.Error = "需升级到 Agent 1.0.4"
@@ -883,7 +883,7 @@ func buildRelayDetectSummary(
 				rec = &relayDetectRecommendation{
 					Address:    out[bestOtherIdx].Address,
 					LeaveEmpty: false,
-					Reason:     fmt.Sprintf("全部节点验证通过，最大延迟 %d ms（比公网地址 %d ms 低 %d ms）", otherLat, pubLat, pubLat-otherLat),
+					Reason:     fmt.Sprintf("全部服务器验证通过，最大延迟 %d ms（比公网地址 %d ms 低 %d ms）", otherLat, pubLat, pubLat-otherLat),
 				}
 			}
 		}
@@ -900,7 +900,7 @@ func buildRelayDetectSummary(
 		rec = &relayDetectRecommendation{
 			Address:    out[bestOtherIdx].Address,
 			LeaveEmpty: false,
-			Reason:     fmt.Sprintf("全部节点验证通过，最大延迟 %d ms", out[bestOtherIdx].MaxLatencyMs),
+			Reason:     fmt.Sprintf("全部服务器验证通过，最大延迟 %d ms", out[bestOtherIdx].MaxLatencyMs),
 		}
 	}
 

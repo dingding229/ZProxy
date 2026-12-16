@@ -175,14 +175,14 @@ export function NodeInstallCommandContent({
         <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3.5 py-2.5 text-[12.5px] text-info">
           <Info className="mt-0.5 size-4 shrink-0" />
           <div>
-            安装命令已自动填入该节点的真实令牌，随时可在节点详情页再次查看或复制；如需更换凭据，请点击「重置令牌」。
+            安装命令已自动填入该服务器的真实令牌，随时可在服务器详情页再次查看或复制；如需更换凭据，请点击「重置令牌」。
           </div>
         </div>
       ) : (
         <div className="flex items-start gap-2 rounded-[8px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12.5px] text-warning">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <div>
-            当前节点为早期创建的节点，尚未缓存可还原令牌：<strong>Agent 下次连接后自动显示</strong>，或点击页面上方「重置令牌」立即重新生成。
+            当前服务器为早期创建的服务器，尚未缓存可还原令牌：<strong>Agent 下次连接后自动显示</strong>，或点击页面上方「重置令牌」立即重新生成。
           </div>
         </div>
       )}
@@ -199,12 +199,12 @@ export function NodeInstallCommandContent({
             {nodeOnline ? (
               <>
                 <CheckCircle2 className="size-4 shrink-0" />
-                <span>节点已连入上线，WebSocket 心跳正常</span>
+                <span>服务器已连入上线，WebSocket 心跳正常</span>
               </>
             ) : (
               <>
                 <Loader2 className="size-4 shrink-0 animate-spin" />
-                <span>等待节点执行安装命令并连入主控…</span>
+                <span>等待服务器执行安装命令并连入主控…</span>
               </>
             )}
           </span>
@@ -217,7 +217,7 @@ export function NodeInstallCommandContent({
       {token && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-foreground-secondary">节点令牌</span>
+            <span className="text-[12px] font-semibold text-foreground-secondary">服务器令牌</span>
             <Button
               variant="ghost"
               size="xs"
@@ -229,7 +229,7 @@ export function NodeInstallCommandContent({
           </div>
           <div className="tabular-mono flex items-center justify-between gap-2.5 rounded-[8px] border border-border bg-muted px-3 py-2 text-[12px] break-all">
             <span>{revealToken ? token : maskSecret(token)}</span>
-            <CopyButton value={token} label="节点令牌" className="shrink-0" />
+            <CopyButton value={token} label="服务器令牌" className="shrink-0" />
           </div>
         </div>
       )}

@@ -45,11 +45,11 @@ function formatSourceResult(r: RelayDetectSourceResult): { text: string; tone: s
     case 'reachable':
       return { text: `可连通（未确认身份）${r.latency_ms ?? 0} ms`, tone: 'text-warning' }
     case 'mismatch':
-      return { text: '身份不符（非本节点）', tone: 'text-destructive' }
+      return { text: '身份不符（非本服务器）', tone: 'text-destructive' }
     case 'unsupported':
       return { text: r.error || '需升级到 Agent 1.0.4', tone: 'text-muted-foreground' }
     case 'offline':
-      return { text: '节点离线', tone: 'text-muted-foreground' }
+      return { text: '服务器离线', tone: 'text-muted-foreground' }
     default:
       return { text: `不可用（${formatSourceError(r.error)}）`, tone: 'text-destructive' }
   }
@@ -66,7 +66,7 @@ function formatCandidateStatus(c: RelayDetectCandidate): { text: string; tone: s
       const failed = c.unreachable_nodes?.length
         ? `（${c.unreachable_nodes.join('、')} 不通）`
         : ''
-      return { text: `部分节点不通${failed}`, tone: 'text-warning' }
+      return { text: `部分服务器不通${failed}`, tone: 'text-warning' }
     }
     case 'reachable':
       return { text: `可连通但未确认是本机（${c.max_latency_ms ?? 0} ms）`, tone: 'text-warning' }
@@ -123,10 +123,10 @@ export function RelayAddressDetect({
   const trimmedInput = currentValue.trim()
 
   const disableReason = useMemo(() => {
-    if (!node.online) return '当前节点离线，无法自动识别'
-    if (!hasCapability) return '当前节点需升级到 Agent 1.0.4 才能使用自动识别'
-    if (!trimmedInput && !hasOtherNodes) return '暂无其他节点可用于发起连通性测试'
-    if (!hasOtherNodes) return '暂无其他节点可用于发起连通性测试'
+    if (!node.online) return '当前服务器离线，无法自动识别'
+    if (!hasCapability) return '当前服务器需升级到 Agent 1.0.4 才能使用自动识别'
+    if (!trimmedInput && !hasOtherNodes) return '暂无其他服务器可用于发起连通性测试'
+    if (!hasOtherNodes) return '暂无其他服务器可用于发起连通性测试'
     return ''
   }, [node.online, hasCapability, trimmedInput, hasOtherNodes])
 
@@ -190,7 +190,7 @@ export function RelayAddressDetect({
             size="sm"
             onClick={handleDetect}
             disabled={Boolean(disableReason)}
-            title={disableReason || '从转发节点实测本节点的候选地址连通性与延迟'}
+            title={disableReason || '从转发服务器实测本服务器的候选地址连通性与延迟'}
             className="shrink-0"
             data-testid="relay-detect-btn"
           >
@@ -218,7 +218,7 @@ export function RelayAddressDetect({
           data-testid="relay-detect-loading"
         >
           <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
-          <span>正在从转发节点实测各候选地址连通性与延迟…</span>
+          <span>正在从转发服务器实测各候选地址连通性与延迟…</span>
         </div>
       )}
 
@@ -261,7 +261,7 @@ export function RelayAddressDetect({
             <div className="flex items-start gap-1.5 text-[11.5px] text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <span className="break-words">
-                部分来源节点需升级到 Agent 1.0.4，未参与本次实测：
+                部分来源服务器需升级到 Agent 1.0.4，未参与本次实测：
                 {result.sources
                   .filter((s) => s.status === 'unsupported')
                   .map((s) => s.node_name)
@@ -290,7 +290,7 @@ export function RelayAddressDetect({
                           type="button"
                           onClick={() => toggleExpand(c.address)}
                           className="inline-flex items-center gap-1 text-left cursor-pointer min-w-0 max-w-full"
-                          title="展开各转发节点实测结果"
+                          title="展开各转发服务器实测结果"
                         >
                           {isExpanded ? (
                             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -315,13 +315,13 @@ export function RelayAddressDetect({
                       </div>
                       {c.scope === 'private' && (
                         <div className="pl-4 text-[11px] text-muted-foreground">
-                          仅与本节点在同一内网或专线的节点能使用
+                          仅与本服务器在同一内网或专线的服务器能使用
                         </div>
                       )}
                       {c.status === 'reachable' && (
                         <div className="pl-4 flex items-start gap-1 text-[11px] text-warning">
                           <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-                          <span>未确认目标为本节点（仅 TCP 端口可通），使用前请核实</span>
+                          <span>未确认目标为本服务器（仅 TCP 端口可通），使用前请核实</span>
                         </div>
                       )}
                     </div>

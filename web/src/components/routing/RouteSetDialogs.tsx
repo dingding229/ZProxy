@@ -73,7 +73,7 @@ export function RouteSetDialogs({
         dirty={Boolean(newName.trim())}
         closeable={!creating}
         title="新建路由方案"
-        description="创建后可在方案内编排分流规则，并绑定到一个或多个节点"
+        description="创建后可在方案内编排分流规则，并绑定到一台或多台服务器"
         footer={({ requestClose }) => (
           <>
             <Button variant="outline" onClick={requestClose} disabled={creating}>
@@ -137,7 +137,7 @@ export function RouteSetDialogs({
               return {
                 value: String(o.id),
                 label: egress ? `${o.name} (${o.tag} · ${egress})` : `${o.name} (${o.tag})`,
-                badge: o.node_id ? '单节点' : '全局',
+                badge: o.node_id ? '单服务器' : '全局',
               }
             })}
             placeholder="选择出站"
@@ -182,8 +182,8 @@ export function RouteSetDialogs({
         onOpenChange={(o) => {
           if (!o) onInUseClose()
         }}
-        title="无法删除路由方案：正被节点使用"
-        description="请先在对应节点详情页解除路由方案绑定，然后再删除该方案。"
+        title="无法删除路由方案：正被服务器使用"
+        description="请先在对应服务器详情页解除路由方案绑定，然后再删除该方案。"
         footer={
           <Button variant="default" onClick={onInUseClose}>
             知道了
@@ -193,7 +193,7 @@ export function RouteSetDialogs({
         <div className="flex flex-wrap gap-2">
           {(inUseNodeIDs ?? []).map((nid) => (
             <Badge key={nid} variant="warning">
-              {nodeNameMap.get(nid) ?? `节点 #${nid}`}
+              {nodeNameMap.get(nid) ?? `服务器 #${nid}`}
             </Badge>
           ))}
         </div>

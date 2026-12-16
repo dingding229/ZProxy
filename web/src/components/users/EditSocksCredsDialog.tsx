@@ -82,7 +82,7 @@ export function EditSocksCredsDialog({
 
     try {
       await updateMut.mutateAsync(payload)
-      toast.success('Socks5 账号已更新并下发到相关节点')
+      toast.success('Socks5 账号已更新并下发到相关服务器')
       onOpenChange(false)
     } catch (err) {
       if (err instanceof ApiError) {

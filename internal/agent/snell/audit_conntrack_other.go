@@ -14,4 +14,5 @@ func startConntrackMonitor(_ func(CompletedFlow), _ *slog.Logger) (*conntrackMon
 }
 
 func (m *conntrackMonitor) Warnings() []string { return nil }
+func (m *conntrackMonitor) EnsureSysctls()     {}
 func (m *conntrackMonitor) Close()             {}

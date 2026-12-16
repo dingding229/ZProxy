@@ -72,7 +72,7 @@ export function DashboardAttentionAndUsers({
               <div className="grid grid-cols-3 gap-1.5 text-[11.5px] text-muted-foreground">
                 <div className="flex items-center gap-1 rounded-[6px] border border-border bg-muted/40 px-2 py-1.5">
                   <CheckCircle2 className="size-3.5 shrink-0 text-success" />
-                  <span className="truncate">节点在线同步</span>
+                  <span className="truncate">服务器在线同步</span>
                 </div>
                 <div className="flex items-center gap-1 rounded-[6px] border border-border bg-muted/40 px-2 py-1.5">
                   <CheckCircle2 className="size-3.5 shrink-0 text-success" />

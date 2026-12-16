@@ -67,7 +67,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
         ports: data.config.ports,
         ssh_ports: data.config.ssh_ports,
       })
-      toast.success('已关闭节点端口防护')
+      toast.success('已关闭服务器端口防护')
       setDisableOpen(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '关闭端口防护失败')
@@ -150,7 +150,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
               {!online && (
                 <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-2.5 text-[12px] text-warning">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                  <span>节点当前离线，无法扫描端口或修改端口防护配置。</span>
+                  <span>服务器当前离线，无法扫描端口或修改端口防护配置。</span>
                 </div>
               )}
 
@@ -168,7 +168,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
               {state === 'off_local' && (
                 <div className="flex items-start gap-2.5 rounded-[10px] border border-border bg-muted/40 px-3.5 py-2.5 text-[12px] text-muted-foreground">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                  <span>端口防护已通过节点本机急救命令关闭，如需重新生效请点击「开启端口防护」。</span>
+                  <span>端口防护已通过服务器本机急救命令关闭，如需重新生效请点击「开启端口防护」。</span>
                 </div>
               )}
 
@@ -178,7 +178,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
                   <span>
                     {isEffective
                       ? `上次变更应用失败，已恢复到上一份规则，仍在防护中${reasonText ? `：${reasonText}` : ''}。`
-                      : `端口防护运行异常，节点已自动放行以避免断连${reasonText ? `：${reasonText}` : ''}。`}
+                      : `端口防护运行异常，服务器已自动放行以避免断连${reasonText ? `：${reasonText}` : ''}。`}
                   </span>
                 </div>
               )}
@@ -190,7 +190,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
                 </div>
                 {allowed.length === 0 ? (
                   <div className="rounded-[8px] border border-dashed border-border bg-muted/20 px-3 py-4 text-center text-[12px] text-muted-foreground">
-                    {isEffective ? '暂无放行端口记录' : '开启端口防护后将在此展示节点实际放行的端口清单'}
+                    {isEffective ? '暂无放行端口记录' : '开启端口防护后将在此展示服务器实际放行的端口清单'}
                   </div>
                 ) : (
                   <>
@@ -366,7 +366,7 @@ export function PortGuardCard({ node }: { node: NodeItem }) {
         open={disableOpen}
         onOpenChange={setDisableOpen}
         title="关闭端口防护"
-        description={`确定关闭节点「${node.name}」的端口防护吗？关闭后将立即删除本机端口防护规则，恢复放行所有端口。`}
+        description={`确定关闭服务器「${node.name}」的端口防护吗？关闭后将立即删除本机端口防护规则，恢复放行所有端口。`}
         confirmLabel="确认关闭"
         loading={updateM.isPending}
         onConfirm={() => void handleDisable()}

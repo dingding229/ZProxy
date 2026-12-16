@@ -610,7 +610,7 @@ func (s *Server) executeBatchForUser(
 					Name:    u.Name,
 					Status:  "failed",
 					Code:    "internal_error",
-					Message: "查询受影响节点失败，未更新状态",
+					Message: "查询受影响服务器失败，未更新状态",
 					Before:  before,
 				},
 			}

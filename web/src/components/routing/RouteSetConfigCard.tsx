@@ -65,10 +65,10 @@ export function RouteSetConfigCard({
           <CardTitle className="flex flex-wrap items-center gap-2">
             <span>{activeSet.name}</span>
             {dirty ? <Badge variant="warning">有未保存修改</Badge> : null}
-            <Badge variant="default">{boundNodesCount} 个绑定节点</Badge>
+            <Badge variant="default">{boundNodesCount} 台绑定服务器</Badge>
           </CardTitle>
           <CardDescription>
-            规则按从上到下顺序匹配；编辑暂存在本地，点击「保存并热下发」统一同步至所有绑定节点
+            规则按从上到下顺序匹配；编辑暂存在本地，点击「保存并热下发」统一同步至所有绑定服务器
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">

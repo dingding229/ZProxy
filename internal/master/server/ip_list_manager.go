@@ -601,7 +601,7 @@ func (m *ipListManager) checkNodePrefixCaps(ctx context.Context, excludeID int64
 			}
 		}
 		if sum > iplist.MaxPrefixesPerNode {
-			return fmt.Errorf("节点 %s 启用名单合计条数将达到 %d，超过上限 %d", n.Name, sum, iplist.MaxPrefixesPerNode)
+			return fmt.Errorf("服务器 %s 启用名单合计条数将达到 %d，超过上限 %d", n.Name, sum, iplist.MaxPrefixesPerNode)
 		}
 	}
 	return nil

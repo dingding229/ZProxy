@@ -53,7 +53,7 @@ type trackedOnlineIP struct {
 // onlineIPManager 在主控侧跨节点合并每用户的活跃来源 IP，评估 V9B 限制、发告警并下发策略。
 type onlineIPManager struct {
 	mu             sync.Mutex
-	broadcastMu    sync.Mutex // M09：串行化策略广播，保证旧版策略永不晚于新版发出
+	broadcastMu    sync.Mutex                            // M09：串行化策略广播，保证旧版策略永不晚于新版发出
 	byUser         map[int64]map[string]*trackedOnlineIP // userID -> ip -> state
 	kicked         map[int64]map[string]int64            // userID -> ip -> expiresUnix
 	lastKnownWrite map[knownClientIPKey]int64            // (ip, userID) -> 上次落库时间（限流 1 小时）
@@ -258,13 +258,19 @@ func onlineIPPoliciesEqual(a, b wire.OnlineIPPolicy) bool {
 	return true
 }
 
-func isPrivateOrLinkLocalAddr(a netip.Addr) bool {
+// IsPrivateOrLinkLocalAddr 判断 IP 是否为私网、链路本地、回环、未指定或 CGNAT 地址。
+func IsPrivateOrLinkLocalAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	return a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
 		a.IsLoopback() || a.IsUnspecified() || cgnatPrefix.Contains(a)
 }
 
-func parseIPHost(raw string) (netip.Addr, bool) {
+func isPrivateOrLinkLocalAddr(a netip.Addr) bool {
+	return IsPrivateOrLinkLocalAddr(a)
+}
+
+// ParseIPHost 从 host 或 host:port 字符串中解析纯 IP 地址（去除 IPv6 括号并 Unmap）。
+func ParseIPHost(raw string) (netip.Addr, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return netip.Addr{}, false
@@ -280,7 +286,12 @@ func parseIPHost(raw string) (netip.Addr, bool) {
 	return a.Unmap(), true
 }
 
-func forwardUsesPrivateTarget(f store.Forward, targetNode *store.Node) bool {
+func parseIPHost(raw string) (netip.Addr, bool) {
+	return ParseIPHost(raw)
+}
+
+// ForwardUsesPrivateTarget 判断转发规则是否经私网/链路本地地址连接目标节点。
+func ForwardUsesPrivateTarget(f store.Forward, targetNode *store.Node) bool {
 	if a, ok := parseIPHost(f.RelayTargetHost); ok && isPrivateOrLinkLocalAddr(a) {
 		return true
 	}
@@ -302,6 +313,106 @@ func forwardUsesPrivateTarget(f store.Forward, targetNode *store.Node) bool {
 		}
 	}
 	return false
+}
+
+func forwardUsesPrivateTarget(f store.Forward, targetNode *store.Node) bool {
+	return ForwardUsesPrivateTarget(f, targetNode)
+}
+
+// SessionAddrSnapshot 描述在线 Agent 会话的地址快照（供中转来源 IP 判定与拓扑归属共用）。
+type SessionAddrSnapshot struct {
+	RemoteIP       string
+	ReportedV4     string
+	ReportedV6     string
+	LocalAddrsJSON string
+}
+
+// SnapshotSessionAddrs 快照所有在线会话的 IP 与本机网卡地址信息。
+func (h *Hub) SnapshotSessionAddrs() map[int64]SessionAddrSnapshot {
+	if h == nil {
+		return nil
+	}
+	type sessPair struct {
+		id   int64
+		sess *session
+	}
+	h.mu.RLock()
+	pairs := make([]sessPair, 0, len(h.sessions))
+	for id, sess := range h.sessions {
+		pairs = append(pairs, sessPair{id: id, sess: sess})
+	}
+	h.mu.RUnlock()
+
+	out := make(map[int64]SessionAddrSnapshot, len(pairs))
+	for _, p := range pairs {
+		p.sess.mu.Lock()
+		out[p.id] = SessionAddrSnapshot{
+			RemoteIP:       p.sess.remoteIP,
+			ReportedV4:     p.sess.lastReportedV4,
+			ReportedV6:     p.sess.lastReportedV6,
+			LocalAddrsJSON: p.sess.lastLocalAddrsJSON,
+		}
+		p.sess.mu.Unlock()
+	}
+	return out
+}
+
+// CollectNodeSourceIPs 按主控统一规则收集某节点的可能出口来源 IP：
+// 显式配置的 SendThrough、ReportedIPv4/6、Address、RelayAddress、EgressIPs 与在线会话 RemoteIP 均纳入；
+// 本机网卡地址（LocalAddrsJSON，格式 []wire.LocalAddr）中的私网/CGNAT/链路本地地址仅在 allowPrivateLocal 为 true 时纳入。
+func CollectNodeSourceIPs(
+	node store.Node,
+	sess *SessionAddrSnapshot,
+	sendThroughs []string,
+	allowPrivateLocal bool,
+) []netip.Addr {
+	seen := make(map[netip.Addr]struct{})
+	out := make([]netip.Addr, 0, 8)
+	addAddr := func(raw string, allowPrivate bool) {
+		a, ok := parseIPHost(raw)
+		if !ok || a.IsLoopback() || a.IsUnspecified() {
+			return
+		}
+		if !allowPrivate && isPrivateOrLinkLocalAddr(a) {
+			return
+		}
+		if _, dup := seen[a]; dup {
+			return
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	addLocalAddrs := func(rawJSON string, allowPrivate bool) {
+		if rawJSON == "" || rawJSON == "[]" {
+			return
+		}
+		var list []wire.LocalAddr
+		if json.Unmarshal([]byte(rawJSON), &list) == nil {
+			for _, la := range list {
+				addAddr(la.IP, allowPrivate)
+			}
+		}
+	}
+
+	for _, st := range sendThroughs {
+		addAddr(st, true)
+	}
+	addAddr(node.ReportedIPv4, true)
+	addAddr(node.ReportedIPv6, true)
+	addAddr(node.Address, true)
+	addAddr(node.RelayAddress, true)
+	for _, ip := range store.ParseEgressIPs(node.EgressIPs) {
+		addAddr(ip, true)
+	}
+	addLocalAddrs(node.LocalAddrsJSON, allowPrivateLocal)
+
+	if sess != nil {
+		addAddr(sess.RemoteIP, true)
+		addAddr(sess.ReportedV4, true)
+		addAddr(sess.ReportedV6, true)
+		addLocalAddrs(sess.LocalAddrsJSON, allowPrivateLocal)
+	}
+	return out
 }
 
 // InvalidateRelaySourceIPCache 清除转发来源 IP 映射缓存（供单测或转发/节点变更后主动刷新）。
@@ -346,7 +457,11 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 		return out
 	}
 	forwards, err := h.store.ListForwardsByFilter(ctx, 0)
-	if err != nil || len(forwards) == 0 {
+	if err != nil {
+		return out
+	}
+	extEntries, _ := h.store.ListEnabledExtEntrySourceIPs(ctx)
+	if len(forwards) == 0 && len(extEntries) == 0 {
 		return out
 	}
 	nodes, err := h.store.ListNodes(ctx)
@@ -358,56 +473,7 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 		nodeByID[nodes[i].ID] = &nodes[i]
 	}
 
-	// 快照在线会话信息（先拿列表再逐个读锁，避免与 h.mu 锁顺序反转）
-	type sessSnapshot struct {
-		remoteIP  string
-		v4        string
-		v6        string
-		localJSON string
-	}
-	sessMap := make(map[int64]sessSnapshot)
-	h.mu.RLock()
-	type sessPair struct {
-		id   int64
-		sess *session
-	}
-	pairs := make([]sessPair, 0, len(h.sessions))
-	for id, sess := range h.sessions {
-		pairs = append(pairs, sessPair{id: id, sess: sess})
-	}
-	h.mu.RUnlock()
-	for _, p := range pairs {
-		p.sess.mu.Lock()
-		sessMap[p.id] = sessSnapshot{
-			remoteIP:  p.sess.remoteIP,
-			v4:        p.sess.lastReportedV4,
-			v6:        p.sess.lastReportedV6,
-			localJSON: p.sess.lastLocalAddrsJSON,
-		}
-		p.sess.mu.Unlock()
-	}
-
-	addAddr := func(dst map[string]struct{}, raw string, allowPrivate bool) {
-		a, ok := parseIPHost(raw)
-		if !ok || a.IsLoopback() || a.IsUnspecified() {
-			return
-		}
-		if !allowPrivate && isPrivateOrLinkLocalAddr(a) {
-			return
-		}
-		dst[a.String()] = struct{}{}
-	}
-	addLocalAddrs := func(dst map[string]struct{}, rawJSON string, allowPrivate bool) {
-		if rawJSON == "" || rawJSON == "[]" {
-			return
-		}
-		var list []wire.LocalAddr
-		if json.Unmarshal([]byte(rawJSON), &list) == nil {
-			for _, la := range list {
-				addAddr(dst, la.IP, allowPrivate)
-			}
-		}
-	}
+	sessMap := h.SnapshotSessionAddrs()
 
 	for _, f := range forwards {
 		// 只取启用中的直连落地转发：多跳链中只有最后一跳的 RelayInboundID 非空且指向落地节点。
@@ -431,22 +497,33 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 			out[targetNodeID] = dst
 		}
 
-		// 显式指定的出口源 IP 与转发节点常规出口/上报 IP
-		addAddr(dst, f.SendThrough, true)
-		addAddr(dst, relayNode.ReportedIPv4, true)
-		addAddr(dst, relayNode.ReportedIPv6, true)
-		addAddr(dst, relayNode.Address, true)
-		addAddr(dst, relayNode.RelayAddress, true)
-		for _, ip := range store.ParseEgressIPs(relayNode.EgressIPs) {
-			addAddr(dst, ip, true)
-		}
-		addLocalAddrs(dst, relayNode.LocalAddrsJSON, allowPrivateLocal)
-
+		var sessPtr *SessionAddrSnapshot
 		if ss, ok := sessMap[f.NodeID]; ok {
-			addAddr(dst, ss.remoteIP, true)
-			addAddr(dst, ss.v4, true)
-			addAddr(dst, ss.v6, true)
-			addLocalAddrs(dst, ss.localJSON, allowPrivateLocal)
+			sessPtr = &ss
+		}
+		for _, a := range CollectNodeSourceIPs(*relayNode, sessPtr, []string{f.SendThrough}, allowPrivateLocal) {
+			dst[a.String()] = struct{}{}
+		}
+	}
+
+	// 外部入口（无 Agent 服务器做 SNAT/MASQUERADE）：仅对入口实际指向的那台服务器排除来源 IP
+	addExtIP := func(dst map[string]struct{}, raw string) {
+		if a, ok := parseIPHost(raw); ok && !a.IsLoopback() && !a.IsUnspecified() {
+			dst[a.String()] = struct{}{}
+		}
+	}
+	for _, ee := range extEntries {
+		if ee.TargetNodeID <= 0 {
+			continue
+		}
+		dst := out[ee.TargetNodeID]
+		if dst == nil {
+			dst = make(map[string]struct{})
+			out[ee.TargetNodeID] = dst
+		}
+		addExtIP(dst, ee.Host)
+		for _, ip := range ee.SourceIPs {
+			addExtIP(dst, ip)
 		}
 	}
 	return out
@@ -1146,7 +1223,7 @@ func (h *Hub) HandleAccessRuleHits(ctx context.Context, nodeID int64, nodeName s
 			Type:     alerts.EventAccessRuleHit,
 			Severity: alerts.SeverityWarning,
 			Subject:  subj,
-			Message:  fmt.Sprintf("节点 %s 用户 %s 命中规则 #%d（%s，动作：%s），目标 %s", nodeName, subj.Name, hit.RuleID, hit.RuleName, hit.Action, hit.Destination),
+			Message:  fmt.Sprintf("服务器 %s 用户 %s 命中规则 #%d（%s，动作：%s），目标 %s", nodeName, subj.Name, hit.RuleID, hit.RuleName, hit.Action, hit.Destination),
 			Fields: map[string]string{
 				"node_id":     strconv.FormatInt(nodeID, 10),
 				"node_name":   nodeName,

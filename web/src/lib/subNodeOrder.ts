@@ -70,7 +70,7 @@ export function groupSubNodesByServer<T extends GroupableSubNode>(
     if (!g) {
       g = {
         nodeId: sn.node_id,
-        nodeName: sn.node_name || `节点 #${sn.node_id}`,
+        nodeName: sn.node_name || `服务器 #${sn.node_id}`,
         visible: [],
         hidden: [],
         items: [],

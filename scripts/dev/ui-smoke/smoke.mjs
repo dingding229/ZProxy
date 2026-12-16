@@ -11,6 +11,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { runInteractionTopology, runInteractionTopologyReal } from './topology-smoke.mjs'
 
 const require = createRequire(import.meta.url)
 const { chromium } = require('playwright-core')
@@ -651,7 +652,7 @@ async function runInteractionNF1ForwardsAndName(context) {
     await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
 
     // 确认转发节点选中非 landing 节点（如 ui-relay-node），使目标入站包含 ui-hy2
-    const relayNodeBtn = page.getByRole('button', { name: '选择转发节点' }).first()
+    const relayNodeBtn = page.getByRole('button', { name: '选择转发服务器' }).first()
     await relayNodeBtn.click()
     await page.getByRole('option', { name: /ui-relay-node/ }).or(page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node/ })).first().click()
     await page.waitForTimeout(200)
@@ -925,7 +926,7 @@ async function runInteractionNF2MultiHop(context) {
     await page.locator('form#add-relay-form').waitFor({ state: 'visible', timeout: 10000 })
 
     // 切到转发节点 ui-relay-node，切目标类型为「已有转发」
-    await page.getByRole('button', { name: '选择转发节点' }).first().click()
+    await page.getByRole('button', { name: '选择转发服务器' }).first().click()
     await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-relay-node/ }).first().click()
     await page.locator('form#add-relay-form').getByRole('button', { name: '已有转发' }).click()
     await page.waitForTimeout(200)
@@ -937,12 +938,12 @@ async function runInteractionNF2MultiHop(context) {
       issues.push('expected same-node upstream forward option to be disabled')
     }
     const sameNodeText = await sameNodeOpt.innerText()
-    if (!sameNodeText.includes('同节点不可选')) {
-      issues.push(`expected "同节点不可选" badge on same-node option, got "${sameNodeText}"`)
+    if (!sameNodeText.includes('同服务器不可选')) {
+      issues.push(`expected "同服务器不可选" badge on same-node option, got "${sameNodeText}"`)
     }
     // 再次点击下拉触发器关闭选项列表（避免 Escape 关闭整个弹窗），再改选转发节点为 ui-node-1
     await page.getByRole('button', { name: '选择上游转发' }).first().click()
-    await page.getByRole('button', { name: '选择转发节点' }).first().click()
+    await page.getByRole('button', { name: '选择转发服务器' }).first().click()
     await page.locator('[role="listbox"] button, [role="option"]', { hasText: /ui-node-1/ }).first().click()
     await page.waitForTimeout(200)
 
@@ -1119,7 +1120,7 @@ async function runInteractionNF3UserAccessLog(context) {
     await page.getByText('google.com').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 校验节点离线提示、截断提示、未开启访问日志提示与导出 CSV 链接
-    await page.getByText(/部分节点离线或未响应/).first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText(/部分服务器离线或未响应/).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText(/单次扫描已达到上限/).first().waitFor({ state: 'visible', timeout: 5000 })
     await page.getByText(/尚未开启「访问日志」/).first().waitFor({ state: 'visible', timeout: 5000 })
     const exportHref = await page.locator('a', { hasText: '导出 CSV' }).first().getAttribute('href')
@@ -1208,7 +1209,7 @@ async function runInteractionV9AAlerts(context) {
 
     // 2. 切换至「事件矩阵」并确认关键事件存在
     await section.getByRole('tab', { name: /事件矩阵/ }).click()
-    await section.getByText('节点离线').waitFor({ state: 'visible', timeout: 5000 })
+    await section.getByText('服务器离线').waitFor({ state: 'visible', timeout: 5000 })
     await section.getByText('用户在线 IP 超限').waitFor({ state: 'visible', timeout: 5000 })
 
     // 3. 切换至「发送历史」
@@ -1502,7 +1503,7 @@ async function runInteractionNR1NodeRegion(context) {
     await waitForPageReady(page)
 
     // 打开编辑节点弹窗并选择「🇯🇵 日本」
-    await page.getByRole('button', { name: '编辑节点' }).click()
+    await page.getByRole('button', { name: '编辑服务器' }).click()
     const regionBtn = page.locator('#edit-node-region')
     await regionBtn.waitFor({ state: 'visible', timeout: 8000 })
     await regionBtn.click()
@@ -1521,7 +1522,7 @@ async function runInteractionNR1NodeRegion(context) {
     }
 
     // 恢复为自动（按 IP 归属地），避免污染后续用例
-    await page.getByRole('button', { name: '编辑节点' }).click()
+    await page.getByRole('button', { name: '编辑服务器' }).click()
     await regionBtn.waitFor({ state: 'visible', timeout: 8000 })
     await regionBtn.click()
     await page.locator('[role="option"]', { hasText: '自动（按 IP 归属地' }).first().click()
@@ -1723,7 +1724,7 @@ async function runInteractionSUBL1SubLeak(authCtx) {
     // 切换到「拉取来源」页签，验证 IP、国家码与经节点标记
     await page.getByRole('button', { name: /拉取来源/ }).first().click()
     await page.getByText('203.0.113.10').first().waitFor({ state: 'visible', timeout: 8000 })
-    await page.getByText('经节点').first().waitFor({ state: 'visible', timeout: 5000 })
+    await page.getByText('经服务器').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 2. 设置页包含订阅泄露阈值配置
     await page.goto(`${BASE_URL}/settings?tab=subscription`, { waitUntil: 'load', timeout: 25000 })
@@ -2320,6 +2321,7 @@ async function main() {
       await runInteractionGetHangRetryRecover(authCtx),
       await runInteractionCatChart(authCtx),
       await runInteractionAddFwd(authCtx),
+      await runInteractionNodeLink(authCtx),
       await runInteractionUIPolish20261215(authCtx),
       await runInteractionOverviewRedesign(authCtx),
       await runInteractionDiscardConfirmFix(authCtx),
@@ -2327,6 +2329,11 @@ async function main() {
       await runInteractionInbDefault(authCtx),
       await runInteractionTcpingBatchAndSelectWidth(authCtx),
       await runInteractionInbSort(authCtx),
+      await runInteractionInbLayout(authCtx),
+      await runInteractionExtEntry(authCtx),
+      await runInteractionDiagfix2SnellNftAlerts(authCtx),
+      await runInteractionTopology(authCtx, { baseUrl: BASE_URL, screenshotDir: SCREENSHOT_DIR, waitForPageReady }),
+      await runInteractionTopologyReal(authCtx, { baseUrl: BASE_URL, waitForPageReady }),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionExtSub(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
@@ -2416,7 +2423,7 @@ async function runInteractionIB1IPBlock(context) {
     await ipBlockTab.waitFor({ state: 'visible', timeout: 8000 })
     await ipBlockTab.click()
 
-    await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('按来源 IP / CIDR 在服务器入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 1. 打开「添加屏蔽」弹窗并校验实时校验、共享出口提醒、截图（1440 / 390）及真实部分失败回显
     await page.getByRole('button', { name: '添加屏蔽' }).first().click()
@@ -2474,7 +2481,7 @@ async function runInteractionIB1IPBlock(context) {
     await page.getByText('自动屏蔽设置已保存').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 切回「节点屏蔽」子标签
-    await page.getByRole('tab', { name: /节点屏蔽/ }).first().click()
+    await page.getByRole('tab', { name: /服务器屏蔽/ }).first().click()
     await page.getByText(testIP, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 5. 移动端 390px 截图与无横向溢出检查
@@ -2565,7 +2572,7 @@ async function runInteractionIB2IPBlockOptimize(context) {
     await page.getByRole('tab', { name: 'IP 屏蔽' }).click()
 
     // 1. 验证页面副标题切换为 IP 屏蔽说明
-    await page.getByText('按来源 IP / CIDR 在节点入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByText('按来源 IP / CIDR 在服务器入口处拦截恶意连接').first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 2. 验证真实后端返回的条目：单 IP 去 /32、/128，保留地址显示「保留地址」，「拦截」列与数据包数 tooltip
     await page.getByText('203.0.113.42', { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 })
@@ -2898,7 +2905,7 @@ async function runInteractionIPL1UnifiedAndLists(context) {
       await adminPage.locator('input[type="text"], input:not([type])').first().fill(ADMIN_USER)
       await adminPage.locator('input[type="password"]').first().fill(ADMIN_PASS)
       await adminPage.locator('button[type="submit"]').first().click()
-      await adminPage.getByRole('link', { name: '节点' }).first().waitFor({ state: 'visible', timeout: 10000 })
+      await adminPage.getByRole('link', { name: '服务器' }).first().waitFor({ state: 'visible', timeout: 10000 })
 
       const toNodes = await adminPage.evaluate(async () => {
         const r = await fetch('/my-admin1/api/settings', {
@@ -2917,7 +2924,7 @@ async function runInteractionIPL1UnifiedAndLists(context) {
       await adminPage.locator('input[type="text"], input:not([type])').first().fill(ADMIN_USER)
       await adminPage.locator('input[type="password"]').first().fill(ADMIN_PASS)
       await adminPage.locator('button[type="submit"]').first().click()
-      await adminPage.getByRole('link', { name: '节点' }).first().waitFor({ state: 'visible', timeout: 10000 })
+      await adminPage.getByRole('link', { name: '服务器' }).first().waitFor({ state: 'visible', timeout: 10000 })
 
       await adminPage.reload({ waitUntil: 'load', timeout: 25000 })
       await waitForPageReady(adminPage)
@@ -3950,8 +3957,8 @@ async function runInteractionDashboardEmptyCreateNode(context) {
     await page.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
-    await page.getByText('还没有接入任何节点').waitFor({ state: 'visible', timeout: 10000 })
-    await page.getByRole('button', { name: '新建第一个节点' }).click()
+    await page.getByText('还没有接入任何服务器').waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByRole('button', { name: '新建第一台服务器' }).click()
 
     const dlg = page.locator('[role="dialog"]').last()
     await dlg.waitFor({ state: 'visible', timeout: 8000 })
@@ -3959,15 +3966,15 @@ async function runInteractionDashboardEmptyCreateNode(context) {
     await dlg.getByRole('button', { name: '创建并生成令牌' }).click()
 
     // 创建成功后节点数从 0 变为 1，弹窗必须保留并展示凭据与安装命令
-    await dlg.getByText('节点「fix101-first-node」凭据已生成').waitFor({ state: 'visible', timeout: 10000 })
+    await dlg.getByText('服务器「fix101-first-node」凭据已生成').waitFor({ state: 'visible', timeout: 10000 })
     await dlg.getByText(/install-agent\.sh/).first().waitFor({ state: 'visible', timeout: 8000 })
     await dlg.getByText(/--token/).first().waitFor({ state: 'visible', timeout: 8000 })
 
     // 关闭弹窗后停留在首页，且首页已切换到正常概览（展示 1 台节点）
     await dlg.getByRole('button', { name: '完成，关闭' }).click()
     await dlg.waitFor({ state: 'hidden', timeout: 5000 })
-    await page.getByText(/1 台节点/).first().waitFor({ state: 'visible', timeout: 8000 })
-    if ((await page.getByText('还没有接入任何节点').count()) > 0) {
+    await page.getByText(/1 台服务器/).first().waitFor({ state: 'visible', timeout: 8000 })
+    if ((await page.getByText('还没有接入任何服务器').count()) > 0) {
       issues.push('关闭弹窗后首页仍停留在空状态')
     }
   } catch (err) {
@@ -4081,7 +4088,7 @@ async function runInteractionSubNodesAndPlans(context) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'subsort-global-1440.png') })
 
     // 筛选时禁用拖拽并显示提示
-    const searchInput = page.getByPlaceholder(/搜索节点/)
+    const searchInput = page.getByPlaceholder(/搜索服务器/)
     await searchInput.fill('Demo JP')
     await page.getByText('清除筛选后可拖拽排序').waitFor({ state: 'visible', timeout: 5000 })
     const dragAttr = await page.locator('[data-subnode-row]').first().getAttribute('draggable')
@@ -4214,7 +4221,7 @@ async function runInteractionSubNodesAndPlans(context) {
 
     // 对 Demo HK 点「全选本节点」：可见节点应被勾选，隐藏节点应跳过仍未勾选
     const hkGroup = dlg.locator('[data-plan-subnode-group="Demo HK"]')
-    await hkGroup.getByRole('button', { name: '全选本节点' }).click()
+    await hkGroup.getByRole('button', { name: '全选本服务器' }).click()
     await page.waitForTimeout(200)
     const hkVisChecked = await dlg
       .locator(`[data-plan-subnode-item][data-plan-subnode-id="${prep.hkVisSNId}"] input[type="checkbox"]`)
@@ -4288,7 +4295,7 @@ async function runInteractionDiscardConfirmFix(context) {
     await page.getByRole('button', { name: '新建出站' }).first().click()
     const dlg = page.locator('[role="dialog"]').last()
     await dlg.waitFor({ state: 'visible', timeout: 8000 })
-    await dlg.getByRole('button', { name: /节点链式转发/ }).click()
+    await dlg.getByRole('button', { name: /服务器链式转发/ }).click()
     await dlg.locator('button[aria-label="关闭"]').click()
     await dlg.waitFor({ state: 'hidden', timeout: 5000 })
     if ((await page.locator('[role="alertdialog"]').count()) > 0) {
@@ -4299,7 +4306,7 @@ async function runInteractionDiscardConfirmFix(context) {
     await page.getByRole('button', { name: '新建出站' }).first().click()
     const dlg2 = page.locator('[role="dialog"]').last()
     await dlg2.waitFor({ state: 'visible', timeout: 8000 })
-    await dlg2.getByRole('button', { name: /节点链式转发/ }).click()
+    await dlg2.getByRole('button', { name: /服务器链式转发/ }).click()
     await dlg2.locator('#ob-name').fill('discard-test')
     await dlg2.locator('button[aria-label="关闭"]').click()
 
@@ -5108,7 +5115,7 @@ async function runInteractionAgentLogsTab(context) {
       localStorage.setItem('zproxy-theme', 'light')
     })
 
-    const nodeSelect = page.getByRole('button', { name: '选择节点' })
+    const nodeSelect = page.getByRole('button', { name: '选择服务器' })
     await nodeSelect.waitFor({ state: 'visible', timeout: 10000 })
     await page.getByText('实时连接中').waitFor({ state: 'visible', timeout: 15000 })
 
@@ -5346,7 +5353,7 @@ async function runInteractionSelectPopInDialog(context) {
     await dialog.getByRole('button', { name: /自定义直连/ }).first().click()
 
     const scopeTrigger = dialog
-      .locator('label', { hasText: '适用节点范围' })
+      .locator('label', { hasText: '适用服务器范围' })
       .locator('xpath=following-sibling::div[1]//button[@aria-haspopup="listbox"]')
       .first()
     await scopeTrigger.waitFor({ state: 'visible', timeout: 8000 })
@@ -5497,7 +5504,7 @@ async function runInteractionSelectPopInDialog(context) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
-    const addNodeBtn = page.getByRole('button', { name: /添加节点/ }).first()
+    const addNodeBtn = page.getByRole('button', { name: /新建服务器/ }).first()
     if ((await addNodeBtn.count()) > 0) {
       await addNodeBtn.click()
       const nodeDlg = page.locator('[role="dialog"]').first()
@@ -5508,8 +5515,8 @@ async function runInteractionSelectPopInDialog(context) {
       const regionMenu = page.locator('body > [role="listbox"], body > div:has(> [role="listbox"])').last()
       await regionMenu.waitFor({ state: 'visible', timeout: 5000 })
       await page.waitForTimeout(100)
-      const searchCheck = await page.evaluate(() => {
-        const inp = document.querySelector('body > div input[type="text"]')
+      const searchCheck = await regionMenu.evaluate((el) => {
+        const inp = el.querySelector('input[type="text"]')
         if (!inp) return { ok: false, reason: 'missing search input in portal' }
         const focused = document.activeElement === inp
         const r = inp.getBoundingClientRect()
@@ -6570,6 +6577,55 @@ async function runInteractionAddFwd(authCtx) {
     }
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'addfwd-standalone-390-light.png'), fullPage: false })
 
+    // 端口被占用时：长说明放在输入框下方，不挤压标题、不引起下方内容跳动
+    const longOccupied = '30101–30201 已被转发「Demo JP -> demo-landing-snell-30000:30101-30201」占用（TCP）'
+    await page.route('**/api/nodes/*/check-port*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ available: false, checked: 'db', message: longOccupied, conflicts: [] }),
+      }),
+    )
+    for (const vw of [390, 1440]) {
+      await page.setViewportSize({ width: vw, height: vw === 390 ? 844 : 900 })
+      await dlg.locator('#rp-port').fill('')
+      await dlg.locator('[data-port-check]').first().waitFor({ state: 'hidden', timeout: 5000 })
+      const measure = () =>
+        dlg.evaluate((el) => {
+          const port = el.querySelector('#rp-port').getBoundingClientRect()
+          return {
+            label: el.querySelector('label[for="rp-port"]').getBoundingClientRect().height,
+            gap: el.querySelector('#rp-send-through').getBoundingClientRect().top - port.top,
+          }
+        })
+      const before = await measure()
+      await dlg.locator('#rp-port').fill('30101')
+      const msg = dlg.locator('[data-port-check-message]').first()
+      await msg.waitFor({ state: 'visible', timeout: 5000 })
+      const after = await measure()
+      if (Math.abs(after.label - before.label) > 1) {
+        issues.push(`${vw}px 端口占用提示挤压标题：高度 ${before.label} -> ${after.label}`)
+      }
+      if (Math.abs(after.gap - before.gap) > 2) {
+        issues.push(`${vw}px 端口占用提示引起下方内容跳动：${before.gap} -> ${after.gap}`)
+      }
+      if (vw === 1440) {
+        const dy = await dlg.evaluate(
+          (el) =>
+            el.querySelector('#rp-port').getBoundingClientRect().top -
+            el.querySelector('#rp-listen').getBoundingClientRect().top,
+        )
+        if (Math.abs(dy) > 1) issues.push(`端口与入口 IP 输入框未对齐，相差 ${dy}px`)
+      }
+      if (!((await msg.textContent()) || '').includes('已被转发「Demo JP')) {
+        issues.push(`${vw}px 端口占用说明缺失`)
+      }
+      await dlg.locator('#rp-port').scrollIntoViewIfNeeded()
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `portmsg-occupied-${vw}.png`) })
+    }
+    await page.unroute('**/api/nodes/*/check-port*')
+    await dlg.locator('#rp-port').fill('')
+
     // 恢复 1440px 并填写所有字段创建
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(150)
@@ -6742,7 +6798,7 @@ async function runInteractionInbDefault(authCtx) {
       issues.push('expected accessLog switch default checked=true on create dialog')
     }
     const dlgText = await dlg.innerText()
-    if (!dlgText.includes('默认开启；在节点本地记录') || dlgText.includes('默认关闭；')) {
+    if (!dlgText.includes('默认开启；在服务器本地记录') || dlgText.includes('默认关闭；')) {
       issues.push('expected accessLog description to say 默认开启 and not 默认关闭')
     }
 
@@ -6947,7 +7003,7 @@ async function runInteractionNodeWait(authCtx) {
     await waitForPageReady(page)
 
     const nodeName = 'nodewait-smoke-node'
-    const addBtn = page.getByRole('button', { name: '新建节点' }).first()
+    const addBtn = page.getByRole('button', { name: '新建服务器' }).first()
     await addBtn.waitFor({ state: 'visible', timeout: 8000 })
     await addBtn.click()
 
@@ -6972,7 +7028,7 @@ async function runInteractionNodeWait(authCtx) {
     }
 
     // 1. 凭据弹窗打开且未上线时显示等待状态，并保持打开
-    await dlg.getByText('等待节点执行安装命令并连入主控…').first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlg.getByText('等待服务器执行安装命令并连入主控…').first().waitFor({ state: 'visible', timeout: 8000 })
     await dlg.getByText('等待连接').first().waitFor({ state: 'visible', timeout: 5000 })
 
     // 拦截该节点查询：先保持 offline，验证轮询发生且弹窗不关闭
@@ -7006,7 +7062,7 @@ async function runInteractionNodeWait(authCtx) {
     // 2. 模拟节点上线：下一次轮询返回 online=true
     simulateOnline = true
     await dlg.getByText('已上线').first().waitFor({ state: 'visible', timeout: 6000 })
-    await dlg.getByText('节点已连入上线，WebSocket 心跳正常').first().waitFor({ state: 'visible', timeout: 3000 })
+    await dlg.getByText('服务器已连入上线，WebSocket 心跳正常').first().waitFor({ state: 'visible', timeout: 3000 })
 
     // 确认截图时令牌保持打码
     const dlgText = await dlg.innerText()
@@ -7018,7 +7074,7 @@ async function runInteractionNodeWait(authCtx) {
 
     // 3. 约 2 秒后弹窗自动关闭，并弹出上线 toast
     await dlg.waitFor({ state: 'hidden', timeout: 5000 })
-    await page.getByText(`节点「${nodeName}」已上线`).first().waitFor({ state: 'visible', timeout: 4000 })
+    await page.getByText(`服务器「${nodeName}」已上线`).first().waitFor({ state: 'visible', timeout: 4000 })
 
     if (requestedNodeZero) {
       issues.push('未创建节点时发出了 /api/nodes/0 请求')
@@ -7073,7 +7129,7 @@ async function runInteractionCreateNodeHangCancel(authCtx) {
     }
     await page.route('**/api/nodes', hangRoute)
 
-    const addBtn = page.getByRole('button', { name: '新建节点' }).first()
+    const addBtn = page.getByRole('button', { name: '新建服务器' }).first()
     await addBtn.waitFor({ state: 'visible', timeout: 8000 })
     await addBtn.click()
 
@@ -7115,7 +7171,7 @@ async function runInteractionCreateNodeHangCancel(authCtx) {
     }
     const retryBody = await retryResp.json()
     retryNodeId = retryBody?.node?.id ?? 0
-    await dlg2.getByText('节点「createhang-retry-node」凭据已生成').first().waitFor({ state: 'visible', timeout: 8000 })
+    await dlg2.getByText('服务器「createhang-retry-node」凭据已生成').first().waitFor({ state: 'visible', timeout: 8000 })
     await dlg2.getByRole('button', { name: '完成，关闭' }).click()
     await dlg2.waitFor({ state: 'hidden', timeout: 5000 })
   } catch (err) {
@@ -7177,7 +7233,7 @@ async function runInteractionGetHangRetryRecover(authCtx) {
     await waitForPageReady(page)
 
     // 断言自动重试后节点管理页正常加载出节点表格（无需手动刷新）
-    await page.getByRole('button', { name: '新建节点' }).first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByRole('button', { name: '新建服务器' }).first().waitFor({ state: 'visible', timeout: 10000 })
     await page.locator('table tbody tr').first().waitFor({ state: 'visible', timeout: 10000 })
 
     if (getCount < 2) {
@@ -7212,7 +7268,7 @@ async function runInteractionOwrtCmd(context) {
       document.documentElement.classList.remove('dark')
     })
 
-    const createBtn = page.getByRole('button', { name: '新建节点' }).first()
+    const createBtn = page.getByRole('button', { name: '新建服务器' }).first()
     await createBtn.waitFor({ state: 'visible', timeout: 10000 })
     await createBtn.click()
 
@@ -7295,6 +7351,8 @@ async function runInteractionOwrtCmd(context) {
   return { name, ok: issues.length === 0, issues }
 }
 
+const HIDDEN_SUB_NODE = 'Demo Hidden Sub Node'
+
 async function runInteractionOverviewRedesign(authCtx) {
   const name = 'interaction:overview-redesign'
   const page = await authCtx.newPage()
@@ -7329,7 +7387,9 @@ async function runInteractionOverviewRedesign(authCtx) {
         name: `Demo ${cc} ${String(i).padStart(2, '0')}`,
         address: `203.0.113.${10 + i}`,
         relay_address: '',
-        country_code: cc,
+        // 偶数节点未手动设置地区，只有自动识别结果，概览也应显示国旗
+        country_code: i % 2 === 0 ? '' : cc,
+        effective_country_code: cc,
         enabled: true,
         online,
         revision: 12,
@@ -7761,7 +7821,15 @@ async function runInteractionOverviewRedesign(authCtx) {
       const range = url.searchParams.get('range') || 'today'
       requestedSubRanges.add(range)
       const scale = range === '7d' ? 5 : range === 'month' ? 18 : 1
-      const items = currentData.subNodeItems.map((it) => ({
+      const hiddenItem = {
+        ...currentData.subNodeItems[0],
+        id: 99999,
+        display_name: HIDDEN_SUB_NODE,
+        visible: false,
+        up: 9e12,
+        down: 9e12,
+      }
+      const items = [hiddenItem, ...currentData.subNodeItems].map((it) => ({
         ...it,
         up: it.up * scale,
         down: it.down * scale,
@@ -7862,6 +7930,19 @@ async function runInteractionOverviewRedesign(authCtx) {
     await page.locator('[data-card="server-usage"]').waitFor({ state: 'visible', timeout: 10000 })
     await page.locator('[data-card="sub-node-usage"]').waitFor({ state: 'visible', timeout: 10000 })
 
+    // 国旗：自动识别地区的服务器也要显示；已隐藏的订阅节点不列出
+    const flagRe = /[\u{1F1E6}-\u{1F1FF}]{2}/u
+    const serverRows = await page.locator('[data-card="server-usage"] a[href*="/nodes/"]').allInnerTexts()
+    if (serverRows.length === 0) issues.push('概览服务器用量没有任何行')
+    for (const t of serverRows) {
+      if (!flagRe.test(t)) issues.push(`概览服务器缺少国旗：${t.replace(/\s+/g, ' ').slice(0, 60)}`)
+    }
+    const subCardText = await page.locator('[data-card="sub-node-usage"]').innerText()
+    if (subCardText.includes(HIDDEN_SUB_NODE)) issues.push('概览订阅节点用量列出了已隐藏的节点')
+    if ((await page.locator('aside a[href$="/nodes"]').filter({ hasText: /^服务器/ }).count()) === 0) {
+      issues.push('侧栏「服务器」导航项缺失')
+    }
+
     // 断言三块旧内容已移除
     const oldVersionBanner = await page.locator('[data-card="version-upgrade"]').count()
     if (oldVersionBanner > 0) issues.push('旧「主控版本」横条未移除')
@@ -7941,6 +8022,404 @@ async function runInteractionOverviewRedesign(authCtx) {
       fullPage: true,
     })
     await verifyLayout('1-node-light', 1440, 900, false, true)
+
+    // 8. INSIGHTGAP：多组合验证（协议数 1/2/3/6 × 线路质量 1/3/6 行 × 到期额度 1/3/8 条）
+    const buildInsightComboDataset = (protoCount, probeRowCount, expiryCount) => {
+      const base = buildDemoDataset(Math.max(6, probeRowCount), Math.max(8, protoCount * 3))
+      const allProtos = ['vless', 'snell', 'trojan', 'hysteria2', 'anytls', 'ss2022']
+      const pickedProtos = allProtos.slice(0, protoCount)
+      const subItems = []
+      const perProto = protoCount === 1 ? 6 : protoCount <= 3 ? 4 : 2
+      let sid = 700
+      for (let pIdx = 0; pIdx < pickedProtos.length; pIdx++) {
+        const proto = pickedProtos[pIdx]
+        for (let k = 1; k <= perProto; k++) {
+          sid += 1
+          const landing = base.nodes[(pIdx * perProto + k - 1) % base.nodes.length]
+          const isRelay = k % 2 === 0
+          subItems.push({
+            id: sid,
+            kind: isRelay ? 'relay' : 'direct',
+            display_name: isRelay
+              ? `Demo Relay → ${landing.name} ${proto.toUpperCase()} #${k}`
+              : `${landing.name} ${proto.toUpperCase()} #${k}`,
+            protocol: proto,
+            inbound_id: 300 + k,
+            forward_id: isRelay ? 403 : null,
+            landing_node_id: landing.id,
+            landing_node_name: landing.name,
+            relay_node_id: isRelay ? base.nodes[0].id : 0,
+            relay_node_name: isRelay ? base.nodes[0].name : '',
+            visible: true,
+            disabled: false,
+            up: (perProto + 2 - k) * (protoCount + 1 - pIdx) * 800_000_000,
+            down: (perProto + 2 - k) * (protoCount + 1 - pIdx) * 2_400_000_000,
+            estimated: false,
+          })
+        }
+      }
+
+      // 构造精确 probeRowCount 行的线路质量数据；第 1 台服务器全超时（100% 丢包 0ms），第 2 台部分目标不通
+      const probeNodes = base.nodes.slice(0, Math.max(1, probeRowCount)).map((n) => ({
+        id: n.id,
+        name: n.name,
+        online: true,
+      }))
+      const probeCells = []
+      for (let i = 0; i < probeRowCount; i++) {
+        const nd = probeNodes[i]
+        const targetsForRow = probeRowCount <= 2 ? [1] : [1, 2]
+        for (const tid of targetsForRow) {
+          const allLost = i === 0
+          const partialLost = i === 1 && tid === 1
+          const lost = allLost || partialLost
+          probeCells.push({
+            node_id: nd.id,
+            target_id: tid,
+            sent: 20,
+            lost: lost ? 20 : 0,
+            loss_pct: lost ? 100 : 0,
+            min_ms: lost ? 0 : 25 + i * 12 + tid * 6,
+            avg_ms: lost ? 0 : 35 + i * 18 + tid * 8,
+            max_ms: lost ? 0 : 55 + i * 20 + tid * 10,
+            jitter_ms: lost ? 0 : 3 + i,
+            last_ts: nowSec - 20,
+            error: lost ? 'timeout' : '',
+          })
+        }
+      }
+
+      // 构造精确 expiryCount 条即将到期与额度记录（清掉节点的 quota 触发以免多算，用用户套餐精确控制条数）
+      const cleanNodes = base.nodes.map((n) => ({
+        ...n,
+        quota_bytes: 0,
+        quota_exceeded: false,
+        quota: null,
+      }))
+      const expiryUsers = Array.from({ length: expiryCount }, (_, idx) => ({
+        id: 20 + idx,
+        name: `demo-exp-${String(idx + 1).padStart(2, '0')}`,
+        enabled: true,
+        note: '',
+        created_at: nowSec - 86400 * 30,
+        updated_at: nowSec - 100,
+        last_active_at: nowSec - 30,
+        online: true,
+        online_conns: 2,
+        today_up: 1_000_000_000,
+        today_down: 2_500_000_000,
+        month_up: 15_000_000_000,
+        month_down: 45_000_000_000,
+        sub_risk: 'none',
+        plans: [
+          {
+            id: 200 + idx,
+            plan_id: 1,
+            plan_name: 'Demo Monthly',
+            used_bytes: (85 + (idx % 12)) * 1024 * 1024 * 1024,
+            quota_bytes: 100 * 1024 * 1024 * 1024,
+            extra_bytes: 0,
+            expires_at: nowSec + (idx + 1) * 86400,
+            status: 'active',
+            priority: 1,
+            period_start: nowSec - 20 * 86400,
+            period_end: nowSec + (idx + 1) * 86400,
+          },
+        ],
+      }))
+
+      return {
+        ...base,
+        nodes: cleanNodes,
+        subNodeItems: subItems,
+        users: expiryUsers,
+        certificates: [],
+        probeMatrix: {
+          ...base.probeMatrix,
+          nodes: probeNodes,
+          cells: probeCells,
+        },
+      }
+    }
+
+    const verifyInsightCombo = async (comboLabel, width, height, sufficient) => {
+      await page.setViewportSize({ width, height })
+      await page.waitForTimeout(300)
+      const res = await page.evaluate((isSufficient) => {
+        const fails = []
+        const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1
+        if (overflowX) fails.push(`横向溢出`)
+        const cards = Array.from(
+          document.querySelectorAll('[data-overview-row-cards="insights"] > [data-card]'),
+        )
+        if (window.innerWidth >= 1024 && cards.length >= 2) {
+          const bottoms = cards.map((c) => c.getBoundingClientRect().bottom)
+          const bDiff = Math.max(...bottoms) - Math.min(...bottoms)
+          if (bDiff > 2) fails.push(`底边差 ${bDiff.toFixed(1)}px > 2px`)
+        }
+        for (const card of cards) {
+          const cid = card.getAttribute('data-card') || 'unknown'
+          const container = card.querySelector('[data-card-content-end]')
+          if (!container) continue
+
+          // 数据充足组合在桌面宽屏：检查可见文字内容间距 <= 40px、单行高度 <= 72px、相邻块间距 <= 28px、底部留白 <= 48px
+          if (isSufficient && window.innerWidth >= 1024) {
+            const getTextBounds = (el) => {
+              const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+              let top = Infinity
+              let bottom = -Infinity
+              let node
+              while ((node = walker.nextNode())) {
+                if (!node.textContent || !node.textContent.trim()) continue
+                const range = document.createRange()
+                range.selectNodeContents(node)
+                const r = range.getBoundingClientRect()
+                if (r.height > 0) {
+                  top = Math.min(top, r.top)
+                  bottom = Math.max(bottom, r.bottom)
+                }
+              }
+              return top < bottom ? { top, bottom } : null
+            }
+
+            const checkAdjacentGaps = (el) => {
+              const kids = Array.from(el.children).filter(
+                (k) => k.getBoundingClientRect().height > 0 && k.getAttribute('aria-hidden') !== 'true',
+              )
+              for (let i = 1; i < kids.length; i++) {
+                const gap = kids[i].getBoundingClientRect().top - kids[i - 1].getBoundingClientRect().bottom
+                if (gap > 28) {
+                  fails.push(`[${cid}] 相邻内容块间隙 ${gap.toFixed(1)}px > 28px`)
+                }
+              }
+              for (const k of kids) {
+                if (k.querySelector('[data-protocol-block]')) checkAdjacentGaps(k)
+              }
+            }
+            checkAdjacentGaps(container)
+
+            // 线路质量与到期额度：校验单行高度 <= 72px，且相邻两行实际文字内容垂直间距 <= 40px
+            if (cid === 'probe-quality' || cid === 'expiry-quota') {
+              const listRows = Array.from(container.children).filter(
+                (k) => k.getBoundingClientRect().height > 0 && k.getAttribute('aria-hidden') !== 'true',
+              )
+              const textBounds = []
+              for (const row of listRows) {
+                const h = row.getBoundingClientRect().height
+                if (h > 72) {
+                  fails.push(`[${cid}] 单行高度 ${h.toFixed(1)}px > 72px`)
+                }
+                const tb = getTextBounds(row)
+                if (tb) textBounds.push(tb)
+              }
+              for (let i = 1; i < textBounds.length; i++) {
+                const textGap = textBounds[i].top - textBounds[i - 1].bottom
+                if (textGap > 40) {
+                  fails.push(`[${cid}] 相邻行文字间距 ${textGap.toFixed(1)}px > 40px`)
+                }
+              }
+            }
+
+            // 协议卡：校验协议块或条形项没有被拉出大片空白（相邻文字间距 <= 40px、块内非文字留白 <= 48px）
+            if (cid === 'protocol-share') {
+              const blocks = Array.from(container.querySelectorAll('[data-protocol-block]'))
+              if (blocks.length > 0) {
+                const blockBounds = []
+                for (const blk of blocks) {
+                  const br = blk.getBoundingClientRect()
+                  const tb = getTextBounds(blk)
+                  if (tb) {
+                    blockBounds.push(tb)
+                    const innerBlank = br.height - (tb.bottom - tb.top)
+                    if (innerBlank > 48) {
+                      fails.push(`[${cid}] 协议块内空白 ${innerBlank.toFixed(1)}px > 48px`)
+                    }
+                  }
+                  const subLinks = Array.from(blk.querySelectorAll('a'))
+                  const subBounds = []
+                  for (const sl of subLinks) {
+                    if (sl.getBoundingClientRect().height > 72) {
+                      fails.push(`[${cid}] 协议明细行高度 ${sl.getBoundingClientRect().height.toFixed(1)}px > 72px`)
+                    }
+                    const stb = getTextBounds(sl)
+                    if (stb) subBounds.push(stb)
+                  }
+                  for (let i = 1; i < subBounds.length; i++) {
+                    const sg = subBounds[i].top - subBounds[i - 1].bottom
+                    if (sg > 40) fails.push(`[${cid}] 协议明细相邻文字间距 ${sg.toFixed(1)}px > 40px`)
+                  }
+                }
+                for (let i = 1; i < blockBounds.length; i++) {
+                  const bg = blockBounds[i].top - blockBounds[i - 1].bottom
+                  if (bg > 40) fails.push(`[${cid}] 相邻协议块文字间距 ${bg.toFixed(1)}px > 40px`)
+                }
+              } else {
+                const barRows = Array.from(container.children).filter(
+                  (k) => k.getBoundingClientRect().height > 0,
+                )
+                const barBounds = []
+                for (const row of barRows) {
+                  if (row.getBoundingClientRect().height > 72) {
+                    fails.push(`[${cid}] 协议条形行高度 ${row.getBoundingClientRect().height.toFixed(1)}px > 72px`)
+                  }
+                  const tb = getTextBounds(row)
+                  if (tb) barBounds.push(tb)
+                }
+                for (let i = 1; i < barBounds.length; i++) {
+                  const tg = barBounds[i].top - barBounds[i - 1].bottom
+                  if (tg > 40) fails.push(`[${cid}] 协议条形相邻文字间距 ${tg.toFixed(1)}px > 40px`)
+                }
+              }
+            }
+
+            // 底部留白 <= 48px
+            const cardContent = container.closest('[data-card] > :last-child') || card
+            const padBottom = parseFloat(window.getComputedStyle(cardContent).paddingBottom || '0') || 0
+            const innerBottom = card.getBoundingClientRect().bottom - padBottom
+            const kids = Array.from(container.children).filter(
+              (k) => k.getBoundingClientRect().height > 0 && k.getAttribute('aria-hidden') !== 'true',
+            )
+            const lastEl = kids.length > 0 ? kids[kids.length - 1] : container
+            const bottomGap = Math.max(0, innerBottom - lastEl.getBoundingClientRect().bottom)
+            if (bottomGap > 48) {
+              fails.push(`[${cid}] 底部留白 ${bottomGap.toFixed(1)}px > 48px`)
+            }
+          }
+
+          // 任意可见行均不得被祖先 overflow 裁切
+          const rows = Array.from(card.querySelectorAll('a, [data-protocol-block]'))
+          for (const r of rows) {
+            const rr = r.getBoundingClientRect()
+            if (rr.height === 0) continue
+            let p = r.parentElement
+            while (p && p !== card) {
+              const st = window.getComputedStyle(p)
+              if (st.overflowY !== 'visible' && st.overflowY !== '') {
+                const pr = p.getBoundingClientRect()
+                if (rr.bottom > pr.bottom + 1 || rr.top < pr.top - 1) {
+                  fails.push(
+                    `[${cid}] 行被祖先 overflow 裁切 (${rr.bottom.toFixed(1)} > ${pr.bottom.toFixed(1)})`,
+                  )
+                  break
+                }
+              }
+              p = p.parentElement
+            }
+          }
+        }
+        return fails
+      }, sufficient)
+
+      for (const f of res) {
+        issues.push(`${comboLabel} (${width}px): ${f}`)
+      }
+    }
+
+    const insightCombos = [
+      { label: 'insight-2proto-6probe-8expiry', protoCount: 2, probeRowCount: 6, expiryCount: 8, sufficient: true },
+      { label: 'insight-1proto-6probe-8expiry', protoCount: 1, probeRowCount: 6, expiryCount: 8, sufficient: true },
+      { label: 'insight-3proto-6probe-8expiry', protoCount: 3, probeRowCount: 6, expiryCount: 8, sufficient: true },
+      { label: 'insight-3proto-3probe-3expiry', protoCount: 3, probeRowCount: 3, expiryCount: 3, sufficient: true },
+      { label: 'insight-1proto-3probe-3expiry', protoCount: 1, probeRowCount: 3, expiryCount: 3, sufficient: true },
+      { label: 'insight-2proto-3probe-3expiry', protoCount: 2, probeRowCount: 3, expiryCount: 3, sufficient: true },
+      { label: 'insight-6proto-6probe-8expiry', protoCount: 6, probeRowCount: 6, expiryCount: 8, sufficient: true },
+      { label: 'insight-2proto-3probe-8expiry', protoCount: 2, probeRowCount: 3, expiryCount: 8, sufficient: true },
+      { label: 'insight-2proto-1probe-1expiry', protoCount: 2, probeRowCount: 1, expiryCount: 1, sufficient: false },
+    ]
+
+    for (const combo of insightCombos) {
+      currentData = buildInsightComboDataset(combo.protoCount, combo.probeRowCount, combo.expiryCount)
+      await page.setViewportSize({ width: 1920, height: 1080 })
+      await page.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+      await waitForPageReady(page)
+      await page.evaluate(() => {
+        localStorage.setItem('zproxy-theme', 'light')
+        document.documentElement.classList.remove('dark')
+      })
+      await page.locator('[data-overview-row-cards="insights"]').waitFor({ state: 'visible', timeout: 10000 })
+      await page.locator('[data-card="probe-quality"] a').first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.locator('[data-card="expiry-quota"] a').first().waitFor({ state: 'visible', timeout: 10000 })
+
+      // 断言 100% 丢包服务器显示「超时」而非「0 ms」，且协议明细不含隐藏节点
+      const probeCardText = await page.locator('[data-card="probe-quality"]').innerText()
+      if (!probeCardText.includes('超时')) {
+        issues.push(`${combo.label}: 线路质量卡未对 100% 丢包服务器显示「超时」`)
+      }
+      if (/\b0\s*ms\b/i.test(probeCardText)) {
+        issues.push(`${combo.label}: 线路质量卡出现错误数值「0 ms」`)
+      }
+      const protoCardText = await page.locator('[data-card="protocol-share"]').innerText()
+      if (protoCardText.includes(HIDDEN_SUB_NODE)) {
+        issues.push(`${combo.label}: 协议用量占比卡列出了已隐藏订阅节点`)
+      }
+
+      await verifyInsightCombo(combo.label, 1920, 1080, combo.sufficient)
+      if (combo.label === 'insight-2proto-6probe-8expiry') {
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-2proto-1920-light.png'),
+          fullPage: false,
+        })
+      }
+      if (combo.label === 'insight-1proto-6probe-8expiry') {
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-1proto-1920-light.png'),
+          fullPage: false,
+        })
+      }
+
+      await verifyInsightCombo(combo.label, 1440, 900, combo.sufficient)
+      if (combo.label === 'insight-3proto-3probe-3expiry') {
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-3proto-1440-light.png'),
+          fullPage: false,
+        })
+      }
+      if (combo.label === 'insight-3proto-6probe-8expiry') {
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-3proto-6row-1440-light.png'),
+          fullPage: false,
+        })
+      }
+
+      if (combo.label === 'insight-2proto-6probe-8expiry') {
+        // 1440 暗色截图
+        await page.evaluate(() => {
+          localStorage.setItem('zproxy-theme', 'dark')
+          document.documentElement.classList.add('dark')
+        })
+        await page.waitForTimeout(200)
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-2proto-1440-dark.png'),
+          fullPage: false,
+        })
+
+        // 1280 亮色验证
+        await page.evaluate(() => {
+          localStorage.setItem('zproxy-theme', 'light')
+          document.documentElement.classList.remove('dark')
+        })
+        await verifyInsightCombo(combo.label, 1280, 800, combo.sufficient)
+
+        // 390 窄屏验证与截图
+        await verifyInsightCombo(combo.label, 390, 844, false)
+        await page.locator('[data-overview-row-cards="insights"]').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(150)
+        await page.screenshot({
+          path: path.join(SCREENSHOT_DIR, 'insight-2proto-390-light.png'),
+          fullPage: false,
+        })
+      }
+    }
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {
@@ -8101,7 +8580,7 @@ async function runInteractionCatChart(authCtx) {
     await page.waitForTimeout(150)
 
     // 2. 用户详情 · 按节点
-    await page.getByRole('button', { name: '按节点' }).first().click()
+    await page.getByRole('button', { name: '按服务器' }).first().click()
     await page.waitForTimeout(200)
     await assertCategoryChartNoOverlapAndTooltipInCard('用户详情-按节点', userChart)
 
@@ -8350,7 +8829,7 @@ async function runInteractionRelayAddrDetect(context) {
     await page.goto(`${BASE_URL}/nodes/${nodeId}`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
 
-    await page.getByRole('button', { name: '编辑节点' }).click()
+    await page.getByRole('button', { name: '编辑服务器' }).click()
     const detectBtn = page.getByTestId('relay-detect-btn')
     await detectBtn.waitFor({ state: 'visible', timeout: 8000 })
     await detectBtn.click()
@@ -8672,7 +9151,7 @@ async function runInteractionNodeReorder(context) {
     await page.goto(`${BASE_URL}/nodes`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
     await page.evaluate(() => document.documentElement.classList.remove('dark'))
-    await page.getByRole('heading', { name: '节点管理' }).waitFor({ state: 'visible', timeout: 8000 })
+    await page.getByRole('heading', { name: '服务器管理' }).waitFor({ state: 'visible', timeout: 8000 })
 
     originalIds = await page.evaluate(async () => {
       const r = await fetch('/api/nodes')
@@ -8691,7 +9170,7 @@ async function runInteractionNodeReorder(context) {
 
     const dlg = page.locator('[role="dialog"]').last()
     await dlg.waitFor({ state: 'visible', timeout: 8000 })
-    await dlg.getByText('影响面板里各处节点的显示顺序，不影响用户订阅中的顺序').waitFor({ state: 'visible', timeout: 5000 })
+    await dlg.getByText('影响面板里各处服务器的显示顺序，不影响用户订阅中的顺序').waitFor({ state: 'visible', timeout: 5000 })
 
     // 初始无改动时「保存顺序」必须禁用
     const saveBtn = dlg.getByRole('button', { name: '保存顺序' })
@@ -9000,6 +9479,751 @@ async function runInteractionInbSort(authCtx) {
         })
         .catch(() => {})
     }
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionNodeLink(authCtx) {
+  const name = 'interaction:nodelink-user-node-links'
+  const page = await authCtx.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const issues = []
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  try {
+    const uid = SEED_IDS.user_id || 1
+    await page.goto(`${BASE_URL}/users/${uid}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+
+    // 切换到「订阅与凭据」页签
+    const credTab = page.getByRole('tab', { name: '订阅与凭据' }).first()
+    await credTab.waitFor({ state: 'visible', timeout: 10000 })
+    await credTab.click()
+    await page.waitForTimeout(200)
+
+    // 切换到「节点链接」页签
+    const nodeLinksBtn = page.getByRole('button', { name: '节点链接' }).first()
+    await nodeLinksBtn.waitFor({ state: 'visible', timeout: 10000 })
+    await nodeLinksBtn.click()
+
+    const tabWrap = page.locator('[data-node-links-tab]').first()
+    await tabWrap.waitFor({ state: 'visible', timeout: 10000 })
+    await tabWrap.locator('[data-node-link-text]').first().waitFor({ state: 'visible', timeout: 10000 })
+
+    // 1. 默认 Surge 格式：核对链接含 " = "，记录复制全部条数并截 1440 亮/暗图
+    const surgeFirst = ((await tabWrap.locator('[data-node-link-text]').first().innerText()) || '').trim()
+    if (!surgeFirst.includes(' = ')) {
+      issues.push(`Surge 节点链接格式异常: ${surgeFirst.slice(0, 80)}`)
+    }
+    const copyAllTextSurge = ((await tabWrap.locator('[data-copy-all-node-links]').innerText()) || '').trim()
+    if (!/复制全部\s*\([1-9]\d*\)/.test(copyAllTextSurge)) {
+      issues.push(`Surge 复制全部按钮条数异常: ${copyAllTextSurge}`)
+    }
+
+    await tabWrap.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nodelink-1440-light.png'), fullPage: false })
+
+    await page.evaluate(() => {
+      document.documentElement.classList.add('dark')
+      localStorage.setItem('zproxy-theme', 'dark')
+    })
+    await page.waitForTimeout(150)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nodelink-1440-dark.png'), fullPage: false })
+
+    await page.evaluate(() => {
+      document.documentElement.classList.remove('dark')
+      localStorage.setItem('zproxy-theme', 'light')
+    })
+    await page.waitForTimeout(150)
+
+    // 2. 切换到「通用链接 (uri)」：校验链接变为 :// 协议 URI 且出现二维码按钮
+    await tabWrap.locator('[data-node-link-target="uri"]').click()
+    await tabWrap.locator('[data-node-link-text]', { hasText: '://' }).first().waitFor({ state: 'visible', timeout: 10000 })
+    const uriFirst = ((await tabWrap.locator('[data-node-link-text]').first().innerText()) || '').trim()
+    if (uriFirst === surgeFirst || !uriFirst.includes('://')) {
+      issues.push(`切换到通用链接后内容未变化或格式异常: ${uriFirst.slice(0, 80)}`)
+    }
+    if ((await tabWrap.getByRole('button', { name: '二维码' }).count()) === 0) {
+      issues.push('通用链接格式下未显示单节点二维码按钮')
+    }
+
+    // 3. 切换到「Clash / mihomo」：校验链接变为 "- {" 且无二维码按钮
+    await tabWrap.locator('[data-node-link-target="clash"]').click()
+    await tabWrap.locator('[data-node-link-text]', { hasText: /^\s*- \{/ }).first().waitFor({ state: 'visible', timeout: 10000 })
+    if ((await tabWrap.getByRole('button', { name: '二维码' }).count()) > 0) {
+      issues.push('Clash 格式下不应显示单节点二维码按钮')
+    }
+
+    // 4. 切回 Surge 并在 390px 宽度下校验无横向溢出并截图
+    await tabWrap.locator('[data-node-link-target="surge"]').click()
+    await tabWrap.locator('[data-node-link-text]', { hasText: ' = ' }).first().waitFor({ state: 'visible', timeout: 10000 })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (overflow390 > 2) {
+      issues.push(`节点链接页签在 390px 宽度下存在横向溢出: +${overflow390}px`)
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'nodelink-390-light.png'), fullPage: false })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionDiagfix2SnellNftAlerts(authCtx) {
+  const name = 'interaction:diagfix2-snell-nft-alerts'
+  const issues = []
+  const page = await authCtx.newPage()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  try {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('zproxy-theme', 'light')
+    })
+    let targetNodeId = SEED_IDS.nodeId || 1
+    const patchNode = (node) => ({
+      ...node,
+      name: 'Demo HK',
+      address: '203.0.113.10',
+      online: true,
+      agent_version: '1.0.4',
+      snell_nft_missing: true,
+    })
+
+    await page.route('**/api/nodes', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      const resp = await route.fetch()
+      const data = await resp.json()
+      const nodes = Array.isArray(data?.nodes) ? data.nodes : []
+      if (nodes.length > 0) {
+        targetNodeId = nodes[0].id
+        nodes[0] = patchNode(nodes[0])
+      }
+      return route.fulfill({
+        status: resp.status(),
+        contentType: 'application/json',
+        body: JSON.stringify({ ...data, nodes }),
+      })
+    })
+
+    await page.route('**/api/nodes/*', async (route) => {
+      const url = new URL(route.request().url())
+      if (route.request().method() !== 'GET') return route.continue()
+      if (url.pathname === `/api/nodes/${targetNodeId}`) {
+        const resp = await route.fetch()
+        const data = await resp.json()
+        const patched = data?.node ? { ...data, node: patchNode(data.node) } : patchNode(data)
+        return route.fulfill({
+          status: resp.status(),
+          contentType: 'application/json',
+          body: JSON.stringify(patched),
+        })
+      }
+      return route.continue()
+    })
+
+    // 1. 概览页「待处理事项」旧 Agent 文案检查与 1440 截图
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    await page.getByText('Demo HK：缺少 nftables，Snell 流量未计入用户').waitFor({ state: 'visible', timeout: 10000 })
+    const overviewText = await page.locator('main').innerText()
+    if (!overviewText.includes('安装 nftables 后需重启 Agent')) {
+      issues.push('概览待处理事项旧 Agent 未提示「安装 nftables 后需重启 Agent」')
+    }
+    if (overviewText.includes('自动恢复 Snell 计量')) {
+      issues.push('概览待处理事项旧 Agent 不应提示自动恢复')
+    }
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'diagfix2-overview-1440.png') })
+
+    // 2. 服务器详情页旧 Agent 告警横幅与重启命令检查与 1440 截图
+    await page.goto(`${BASE_URL}/nodes/${targetNodeId}`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    await page.getByText('缺少 nftables，Snell 流量未计入用户').first().waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('systemctl restart zproxy-agent').first().waitFor({ state: 'visible', timeout: 8000 })
+    const detailText = await page.locator('main').innerText()
+    if (!detailText.includes('当前服务器 Agent 版本（1.0.4，低于 1.0.5）') || !detailText.includes('需重启 Agent')) {
+      issues.push('服务器详情页旧 Agent 提示缺少版本或重启说明')
+    }
+    if (detailText.includes('无需重启 Agent')) {
+      issues.push('服务器详情页旧 Agent 不应出现「无需重启 Agent」')
+    }
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'diagfix2-node-detail-1440.png') })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionInbLayout(authCtx) {
+  const name = 'interaction:inblayout-inbound-form-grid'
+  const issues = []
+  const page = await authCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem('zproxy-theme', 'light')
+      } catch {
+        // ignore
+      }
+    })
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    const assertFormLayout = async (dlg, stateLabel, checkMobileOnly = false) => {
+      await page.waitForTimeout(120)
+      const res = await dlg.evaluate(
+        (dlgEl, opts) => {
+          const errs = []
+          if (dlgEl.scrollWidth > dlgEl.clientWidth + 2) {
+            errs.push(
+              `[${opts.label}] 弹窗出现横向溢出 (scrollWidth=${dlgEl.scrollWidth} > clientWidth=${dlgEl.clientWidth})`,
+            )
+          }
+          if (opts.mobileOnly) return errs
+
+          const form = dlgEl.querySelector('form#inbound-form')
+          if (!form) {
+            errs.push(`[${opts.label}] 未找到 form#inbound-form`)
+            return errs
+          }
+          const formRect = form.getBoundingClientRect()
+          const collectGridItems = (container) => {
+            const out = []
+            for (const el of Array.from(container.children)) {
+              const style = window.getComputedStyle(el)
+              if (style.display === 'none' || style.visibility === 'hidden') continue
+              if (style.display === 'contents') {
+                out.push(...collectGridItems(el))
+                continue
+              }
+              const r = el.getBoundingClientRect()
+              if (r.width <= 0 || r.height <= 0) continue
+              const lbl =
+                el.querySelector('label')?.textContent?.trim() ||
+                el.querySelector('summary')?.textContent?.trim() ||
+                (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 32)
+              out.push({ el, r, lbl })
+            }
+            return out
+          }
+
+          const checkGridContainer = (container, containerRect, prefix) => {
+            const items = collectGridItems(container)
+            // 按垂直重叠分组为视觉行
+            const rows = []
+            for (const item of items) {
+              let placed = false
+              for (const row of rows) {
+                const ref = row[0].r
+                const overlap = Math.min(ref.bottom, item.r.bottom) - Math.max(ref.top, item.r.top)
+                if (Math.abs(ref.top - item.r.top) <= 8 || overlap > 4) {
+                  row.push(item)
+                  placed = true
+                  break
+                }
+              }
+              if (!placed) rows.push([item])
+            }
+
+            for (const row of rows) {
+              const left = Math.min(...row.map((x) => x.r.left))
+              const right = Math.max(...row.map((x) => x.r.right))
+              if (
+                Math.abs(left - containerRect.left) > 2 ||
+                Math.abs(right - containerRect.right) > 2
+              ) {
+                const names = row.map((x) => x.lbl).join(' | ')
+                errs.push(
+                  `[${prefix}] 存在落单字段「${names}」(row=[${Math.round(left)},${Math.round(right)}], form=[${Math.round(containerRect.left)},${Math.round(containerRect.right)}])`,
+                )
+              }
+
+              // 同一行多个字段时，检查各字段主控件顶部对齐（差值 <= 1px）
+              if (row.length >= 2) {
+                const ctrlTops = []
+                for (const item of row) {
+                  const ctrl = item.el.querySelector(
+                    'input:not([type="hidden"]):not([type="checkbox"]), select, textarea, button[aria-haspopup="listbox"]',
+                  )
+                  if (!ctrl) continue
+                  const cr = ctrl.getBoundingClientRect()
+                  if (cr.width > 0 && cr.height > 0) {
+                    ctrlTops.push({ lbl: item.lbl, top: cr.top })
+                  }
+                }
+                if (ctrlTops.length >= 2) {
+                  const minTop = Math.min(...ctrlTops.map((c) => c.top))
+                  const maxTop = Math.max(...ctrlTops.map((c) => c.top))
+                  if (maxTop - minTop > 1) {
+                    const detail = ctrlTops.map((c) => `${c.lbl}=${c.top.toFixed(1)}`).join(', ')
+                    errs.push(
+                      `[${prefix}] 同行控件未顶部对齐 (${detail}, diff=${(maxTop - minTop).toFixed(1)}px)`,
+                    )
+                  }
+                }
+              }
+
+              // 若某个格子本身是三列等分子网格（协议/传输层/安全层），一并检查内部对齐
+              for (const item of row) {
+                const st = window.getComputedStyle(item.el)
+                if (st.display === 'grid' && item.el.children.length >= 2) {
+                  checkGridContainer(item.el, item.r, `${prefix}/subgrid`)
+                }
+              }
+            }
+          }
+
+          checkGridContainer(form, formRect, opts.label)
+
+          const listenEl = form.querySelector('#ib-listen')
+          const portEl = form.querySelector('#ib-port')
+          if (listenEl && portEl) {
+            const lr = listenEl.getBoundingClientRect()
+            const pr = portEl.getBoundingClientRect()
+            if (lr.width > 0 && pr.width > 0 && Math.abs(lr.top - pr.top) > 1) {
+              errs.push(
+                `[${opts.label}] 监听地址与端口输入框未顶部对齐 (listenTop=${lr.top.toFixed(1)}, portTop=${pr.top.toFixed(1)}, diff=${Math.abs(lr.top - pr.top).toFixed(1)}px)`,
+              )
+            }
+          }
+          return errs
+        },
+        { label: stateLabel, mobileOnly: checkMobileOnly },
+      )
+      for (const e of res) issues.push(e)
+    }
+
+    const getSelectBtnByLabel = (dlg, labelRe) =>
+      dlg
+        .locator('div.flex.flex-col')
+        .filter({ has: page.locator('label', { hasText: labelRe }) })
+        .locator('button[aria-haspopup="listbox"]')
+        .first()
+
+    const listEnabledOptions = async (btn) => {
+      await btn.click()
+      const listbox = page.locator('body > [role="listbox"]').first()
+      await listbox.waitFor({ state: 'visible', timeout: 5000 })
+      const opts = await listbox.locator('[role="option"]').evaluateAll((els) =>
+        els
+          .filter((el) => el.getAttribute('aria-disabled') !== 'true' && !el.hasAttribute('disabled'))
+          .map((el) => (el.textContent || '').trim()),
+      )
+      await page.keyboard.press('Escape')
+      await listbox.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      return opts
+    }
+
+    const pickOptionByText = async (btn, text) => {
+      await btn.click()
+      const listbox = page.locator('body > [role="listbox"]').first()
+      await listbox.waitFor({ state: 'visible', timeout: 5000 })
+      const opt = listbox.locator('[role="option"]').filter({ hasText: text }).first()
+      await opt.click()
+      await listbox.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(100)
+    }
+
+    // 1. 新建入站弹窗：遍历全部协议 + 全部可用传输层/安全层组合 + 条件开关两态
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    const dlg = page.locator('[role="dialog"]').first()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+
+    const protoBtn = getSelectBtnByLabel(dlg, /^协议$/)
+    const protoOptions = await listEnabledOptions(protoBtn)
+    if (protoOptions.length === 0) {
+      issues.push('未能读取协议下拉选项')
+    }
+
+    let shotVless = false
+    let shotSnell = false
+
+    for (const protoText of protoOptions) {
+      await pickOptionByText(protoBtn, protoText)
+
+      const trBtn = getSelectBtnByLabel(dlg, /^传输层$/)
+      const hasTr = (await trBtn.count()) > 0 && (await trBtn.isVisible().catch(() => false))
+      const trOptions = hasTr ? await listEnabledOptions(trBtn) : [null]
+
+      for (const trText of trOptions) {
+        if (trText !== null) {
+          await pickOptionByText(trBtn, trText)
+        }
+        const secBtn = getSelectBtnByLabel(dlg, /^安全层$/)
+        const hasSec = (await secBtn.count()) > 0 && (await secBtn.isVisible().catch(() => false))
+        const secOptions = hasSec ? await listEnabledOptions(secBtn) : [null]
+
+        for (const secText of secOptions) {
+          if (secText !== null) {
+            await pickOptionByText(secBtn, secText)
+          }
+          const combo = `${protoText}${trText ? ` / ${trText}` : ''}${secText ? ` / ${secText}` : ''}`
+          await assertFormLayout(dlg, `create:${combo}`)
+
+          if (!shotVless && /^VLESS/i.test(protoText) && (!secText || /REALITY/i.test(secText))) {
+            shotVless = true
+            await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'inblayout-vless-1440.png') })
+          }
+          if (!shotSnell && /^Snell/i.test(protoText)) {
+            shotSnell = true
+            await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'inblayout-snell-1440.png') })
+          }
+
+          // 条件开关两态检查
+          const toggleAndCheck = async (switchName) => {
+            const sw = dlg.getByRole('switch', { name: switchName })
+            if ((await sw.count()) > 0 && (await sw.first().isVisible().catch(() => false))) {
+              const before = await sw.first().getAttribute('aria-checked')
+              await sw.first().click()
+              await assertFormLayout(dlg, `create:${combo} (${switchName}=${before === 'true' ? 'off' : 'on'})`)
+              await sw.first().click()
+              await assertFormLayout(dlg, `create:${combo} (${switchName}=${before === 'true' ? 'on' : 'off'})`)
+            }
+          }
+
+          await toggleAndCheck('启用 UDP ASSOCIATE')
+          await toggleAndCheck('启用 ShadowTLS v3 外层封装')
+          await toggleAndCheck('启用上下行分离（XHTTP Split）')
+
+          // REALITY 偷自己/偷别人两态
+          const selfBtn = dlg.getByRole('button', { name: /偷自己/ })
+          if ((await selfBtn.count()) > 0 && (await selfBtn.first().isVisible().catch(() => false))) {
+            await selfBtn.first().click()
+            await assertFormLayout(dlg, `create:${combo} (reality=self)`)
+            await dlg.getByRole('button', { name: /偷别人/ }).first().click()
+            await assertFormLayout(dlg, `create:${combo} (reality=other)`)
+          }
+
+          // SS2022 切换 ChaCha20（端口段模式）
+          if (/^SS2022/i.test(protoText)) {
+            const methodBtn = getSelectBtnByLabel(dlg, /^加密方式$/)
+            if ((await methodBtn.count()) > 0 && (await methodBtn.isVisible().catch(() => false))) {
+              await pickOptionByText(methodBtn, '2022-blake3-chacha20-poly1305')
+              await assertFormLayout(dlg, `create:${combo} (chacha20-range)`)
+              await pickOptionByText(methodBtn, '2022-blake3-aes-256-gcm')
+            }
+          }
+
+          // Snell 切换 v5 / v6
+          if (/^Snell/i.test(protoText)) {
+            const verBtn = getSelectBtnByLabel(dlg, /^Snell 版本$/)
+            if ((await verBtn.count()) > 0 && (await verBtn.isVisible().catch(() => false))) {
+              await pickOptionByText(verBtn, 'v5')
+              await assertFormLayout(dlg, `create:${combo} (snell-v5)`)
+              await pickOptionByText(verBtn, 'v6')
+            }
+          }
+        }
+      }
+    }
+
+    // 1b. 键盘切换协议（Socks5 -> VLESS -> Socks5）：协议下拉框须保持同一 DOM 元素且保有焦点
+    await pickOptionByText(protoBtn, 'Socks5')
+    await protoBtn.focus()
+    await protoBtn.evaluate((el) => {
+      window.__inblayoutProtoBtn = el
+    })
+    const keyboardSelectProtocol = async (targetRe, stepLabel) => {
+      await page.keyboard.press('Enter')
+      const lb = page.locator('body > [role="listbox"]').first()
+      await lb.waitFor({ state: 'visible', timeout: 5000 })
+      const idxInfo = await lb.locator('[role="option"]').evaluateAll(
+        (els, reSrc) => {
+          const re = new RegExp(reSrc, 'i')
+          const cur = els.findIndex((el) => el.getAttribute('aria-selected') === 'true')
+          const target = els.findIndex((el) => re.test((el.textContent || '').trim()))
+          return { cur, target }
+        },
+        targetRe.source,
+      )
+      if (idxInfo.target < 0) {
+        issues.push(`[keyboard:${stepLabel}] 未找到目标协议选项 ${targetRe}`)
+        await page.keyboard.press('Escape')
+        return
+      }
+      const delta = idxInfo.target - (idxInfo.cur >= 0 ? idxInfo.cur : 0)
+      const key = delta >= 0 ? 'ArrowDown' : 'ArrowUp'
+      for (let k = 0; k < Math.abs(delta); k++) {
+        await page.keyboard.press(key)
+      }
+      await page.keyboard.press('Enter')
+      await lb.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(120)
+      const check = await getSelectBtnByLabel(dlg, /^协议$/).evaluate((el) => ({
+        sameNode: el === window.__inblayoutProtoBtn,
+        hasFocus: document.activeElement === el,
+        text: (el.textContent || '').trim(),
+      }))
+      if (!check.sameNode) {
+        issues.push(`[keyboard:${stepLabel}] 切换协议后协议下拉框被卸载重建（非同一 DOM 元素，当前：${check.text}）`)
+      }
+      if (!check.hasFocus) {
+        issues.push(`[keyboard:${stepLabel}] 切换协议后协议下拉框丢失键盘焦点（当前：${check.text}）`)
+      }
+    }
+    await keyboardSelectProtocol(/^VLESS/i, 'Socks5->VLESS')
+    await keyboardSelectProtocol(/^Socks5/i, 'VLESS->Socks5')
+
+    // 关闭新建弹窗
+    await dlg.getByRole('button', { name: '取消' }).click()
+    const discardBtn = page.getByRole('button', { name: '放弃修改' })
+    if (await discardBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await discardBtn.click()
+    }
+    await dlg.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+
+    // 2. 编辑 Socks5 入站：1440 宽断言与截图 + 390 宽无横向溢出断言与截图
+    const socksRow = page.locator('tbody tr', { hasText: /Socks5/i }).first()
+    await socksRow.waitFor({ state: 'visible', timeout: 8000 })
+    await socksRow.getByRole('button', { name: '编辑入站' }).click()
+    const editDlg = page.locator('[role="dialog"]').first()
+    await editDlg.waitFor({ state: 'visible', timeout: 8000 })
+    await editDlg.locator('#ib-port').waitFor({ state: 'visible', timeout: 8000 })
+    await assertFormLayout(editDlg, 'edit:Socks5')
+    await editDlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'inblayout-socks5-edit-1440.png') })
+
+    const editUdpSw = editDlg.getByRole('switch', { name: '启用 UDP ASSOCIATE' })
+    if ((await editUdpSw.count()) > 0 && (await editUdpSw.first().isVisible().catch(() => false))) {
+      await editUdpSw.first().click()
+      await assertFormLayout(editDlg, 'edit:Socks5 (udp-toggled)')
+      await editUdpSw.first().click()
+    }
+
+    // 390 宽检查无横向溢出并截图
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(200)
+    await assertFormLayout(editDlg, 'edit:Socks5@390', true)
+    await editDlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'inblayout-socks5-390.png') })
+
+    await editDlg.getByRole('button', { name: '取消' }).click()
+    const discardEdit = page.getByRole('button', { name: '放弃修改' })
+    if (await discardEdit.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await discardEdit.click()
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionExtEntry(authCtx) {
+  const name = 'interaction:extentry-crud-and-nft-cmd'
+  const issues = []
+  const page = await authCtx.newPage()
+  const waitNoToasts = async () => {
+    await page.bringToFront().catch(() => {})
+    await page.mouse.move(10, 10).catch(() => {})
+    await page.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {})
+    await page
+      .waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 0, null, {
+        timeout: 10000,
+      })
+      .catch(() => {})
+    await page.waitForTimeout(250)
+  }
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'networkidle', timeout: 30000 })
+
+    // 通过 API 获取一个现有入站与一条中转转发（优先选多跳转发）
+    const targets = await page.evaluate(async () => {
+      const [ir, fr] = await Promise.all([
+        fetch('/api/inbounds', { credentials: 'include' }),
+        fetch('/api/forwards', { credentials: 'include' }),
+      ])
+      const inbs = ir.ok ? (await ir.json()).inbounds || [] : []
+      const fwds = fr.ok ? (await fr.json()).forwards || [] : []
+      const relayFwds = fwds.filter((f) => f.relay_inbound_id || f.relay_forward_id || f.relay_inbound)
+      const multiHop = relayFwds.find((f) => f.chain && Array.isArray(f.chain.hops) && f.chain.hops.length >= 2)
+      const pickedFwd = multiHop || relayFwds[0] || null
+      const landingInbId =
+        pickedFwd?.relay_inbound?.id ||
+        pickedFwd?.chain?.inbound?.id ||
+        pickedFwd?.relay_inbound_id ||
+        (inbs[0]?.id ?? 0)
+      return {
+        inbId: landingInbId || (inbs[0]?.id ?? 0),
+        fwdId: pickedFwd?.id ?? 0,
+      }
+    })
+    if (!targets.inbId) {
+      throw new Error('未找到可用于测试外部入口的入站')
+    }
+
+    // 0. 若存在中转转发，先在转发详情页添加一条指向该中转转发的外部入口并截图
+    let fwdExtId = 0
+    if (targets.fwdId) {
+      await page.goto(`${BASE_URL}/forwards/${targets.fwdId}`, { waitUntil: 'networkidle', timeout: 30000 })
+      await page.getByText('外部入口（', { exact: false }).first().waitFor({ timeout: 15000 })
+      await page.getByRole('button', { name: '添加外部入口' }).click()
+      const fdlg = page.getByRole('dialog')
+      await fdlg.waitFor({ timeout: 10000 })
+      await fdlg.locator('#ext-entry-name').fill('Demo 中转外部入口')
+      await fdlg.locator('#ext-entry-host').fill('203.0.113.9')
+      await fdlg.locator('#ext-entry-port').fill('30009')
+      await fdlg.getByRole('button', { name: '添加外部入口' }).click()
+      await fdlg.waitFor({ state: 'hidden', timeout: 10000 })
+      await page.getByText('203.0.113.9:30009').first().waitFor({ timeout: 10000 })
+      await waitNoToasts()
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-forward-1440.png'), fullPage: true })
+
+      fwdExtId = await page.evaluate(async (fid) => {
+        const r = await fetch(`/api/forwards/${fid}/ext-entries`, { credentials: 'include' })
+        if (!r.ok) return 0
+        const d = await r.json()
+        const hit = (d.ext_entries || []).find((e) => e.host === '203.0.113.9' && e.port === 30009)
+        return hit ? hit.id : 0
+      }, targets.fwdId)
+    }
+
+    // 1. 打开落地入站详情页：若上面建了中转外部入口，断言完整路径「外部 203.0.113.9:30009 → ... 中转:... → ... 落地:...」已展示
+    await page.goto(`${BASE_URL}/inbounds/${targets.inbId}`, { waitUntil: 'networkidle', timeout: 30000 })
+    await page.getByText('外部入口（', { exact: false }).first().waitFor({ timeout: 15000 })
+    if (targets.fwdId) {
+      const fullPathOk = await page.evaluate(() => {
+        const txt = document.body.innerText || ''
+        return txt.includes('外部 203.0.113.9:30009 →') && txt.includes('中转:') && txt.includes('落地:')
+      })
+      if (!fullPathOk) {
+        issues.push('落地入站详情页未展示指向中转转发的外部入口完整路径')
+      }
+    }
+
+    // 2. 打开添加外部入口弹窗，先校验非法端口报错（绕过浏览器原生约束提交）
+    await page.getByRole('button', { name: '添加外部入口' }).click()
+    const dlg = page.getByRole('dialog')
+    await dlg.waitFor({ timeout: 10000 })
+    await dlg.locator('#ext-entry-name').fill('Demo 外部入口')
+    await dlg.locator('#ext-entry-host').fill('203.0.113.5')
+    await dlg.locator('#ext-entry-port').fill('70000')
+    await dlg.locator('form').evaluate((f) => {
+      f.noValidate = true
+    })
+    await dlg.getByRole('button', { name: '添加外部入口' }).click()
+    const portErr = dlg.getByRole('alert')
+    await portErr.waitFor({ timeout: 5000 })
+    const portErrText = (await portErr.textContent()) || ''
+    if (!portErrText.includes('65535')) {
+      issues.push(`非法端口报错内容不符：${portErrText}`)
+    }
+
+    // 3. 改为合法端口，展开转发命令、校验统一表名并截图弹窗，再复制与提交创建
+    await dlg.locator('#ext-entry-port').fill('30001')
+    await dlg.getByRole('button', { name: /转发命令/ }).click()
+    const preInForm = dlg.locator('pre')
+    await preInForm.waitFor({ timeout: 5000 })
+    const nftScript = (await preInForm.textContent()) || ''
+    if (!nftScript.includes('zproxy_ext_30001') || !nftScript.includes('masquerade')) {
+      issues.push('弹窗内 nftables 转发命令缺少统一表名 zproxy_ext_30001 或 masquerade')
+    }
+    await waitNoToasts()
+    await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-dialog-cmd-1440.png') })
+    await dlg.getByRole('button', { name: /复制转发命令/ }).click()
+    await dlg.getByRole('button', { name: '添加外部入口' }).click()
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    await page.getByText('203.0.113.5:30001').first().waitFor({ timeout: 10000 })
+
+    // 4. 重复 host+port 报错校验
+    await page.getByRole('button', { name: '添加外部入口' }).click()
+    const dupDlg = page.getByRole('dialog')
+    await dupDlg.waitFor({ timeout: 10000 })
+    await dupDlg.locator('#ext-entry-name').fill('Demo 重复入口')
+    await dupDlg.locator('#ext-entry-host').fill('203.0.113.5')
+    await dupDlg.locator('#ext-entry-port').fill('30001')
+    await dupDlg.getByRole('button', { name: '添加外部入口' }).click()
+    const dupErr = dupDlg.getByRole('alert')
+    await dupErr.waitFor({ timeout: 5000 })
+    const dupErrText = (await dupErr.textContent()) || ''
+    if (!dupErrText.includes('已存在')) {
+      issues.push(`重复入口报错内容不符：${dupErrText}`)
+    }
+    await dupDlg.getByRole('button', { name: '取消' }).click()
+    await dupDlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // 5. 等待 toast 消失后截 1440 亮/暗与 390 移动端卡片列表
+    await waitNoToasts()
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-1440-light.png'), fullPage: true })
+
+    await page.evaluate(() => document.documentElement.classList.add('dark'))
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-1440-dark.png'), fullPage: true })
+
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)
+    if (overflow390) {
+      issues.push('390px 宽下入站详情页（含外部入口卡片）存在横向溢出')
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-390.png'), fullPage: true })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(200)
+
+    // 6. 订阅节点页含「外部」标签截图
+    await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'networkidle', timeout: 30000 })
+    await page.getByText('外部', { exact: true }).first().waitFor({ timeout: 10000 })
+    await waitNoToasts()
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-subnodes-1440.png'), fullPage: true })
+
+    // 7. 返回入站详情页：查看转发命令并复制、编辑、停用、删除
+    await page.goto(`${BASE_URL}/inbounds/${targets.inbId}`, { waitUntil: 'networkidle', timeout: 30000 })
+    await page.getByRole('button', { name: '查看 Demo 外部入口 转发命令' }).click()
+    const cmdDlg = page.getByRole('dialog')
+    await cmdDlg.waitFor({ timeout: 5000 })
+    await cmdDlg.getByRole('button', { name: /复制命令/ }).click()
+    await cmdDlg.getByRole('button', { name: '关闭' }).last().click()
+    await cmdDlg.waitFor({ state: 'hidden', timeout: 5000 })
+
+    await page.getByRole('button', { name: '编辑 Demo 外部入口' }).click()
+    const editDlg = page.getByRole('dialog')
+    await editDlg.waitFor({ timeout: 5000 })
+    await editDlg.locator('#ext-entry-name').fill('Demo 外部入口-改')
+    await editDlg.locator('#ext-entry-port').fill('30002')
+    await editDlg.getByRole('button', { name: '保存修改' }).click()
+    await editDlg.waitFor({ state: 'hidden', timeout: 10000 })
+    await page.getByText('203.0.113.5:30002').first().waitFor({ timeout: 10000 })
+
+    await page.getByRole('button', { name: '停用 Demo 外部入口-改' }).click()
+    await page.getByText('已停用').first().waitFor({ timeout: 10000 })
+
+    await page.getByRole('button', { name: '删除 Demo 外部入口-改' }).click()
+    const delDlg = page.getByRole('dialog')
+    await delDlg.waitFor({ timeout: 5000 })
+    await delDlg.getByRole('button', { name: '确认删除' }).click()
+    await delDlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 清理中转外部入口
+    if (fwdExtId > 0) {
+      await page.evaluate(async (eid) => {
+        await fetch(`/api/ext-entries/${eid}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: { 'X-ZProxy-Request': '1' },
+        })
+      }, fwdExtId)
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }

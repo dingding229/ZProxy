@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react'
 import { checkNodePort } from '@/api/inbounds'
 import type { RandomPortNetwork } from '@/lib/inboundOrder'
@@ -77,7 +77,7 @@ export function useLivePortCheck(opts: {
           setMessage(res.message || '该端口已被占用')
         } else if (res.checked === 'none') {
           setStatus('unverified')
-          setMessage(res.warning || res.message || '未能确认（节点离线或超时）')
+          setMessage(res.warning || res.message || '未能确认（服务器离线或超时）')
         } else {
           setStatus('available')
           setMessage(res.checked === 'scan' ? '可用（扫描确认）' : '可用')
@@ -125,24 +125,23 @@ export function useLivePortCheck(opts: {
   return { status, message, triggerNow }
 }
 
+/** 标题行右侧的短状态，固定单行，不挤压字段标题；完整原因由 PortCheckMessage 展示。 */
 export function PortCheckStatusHint({ state }: { state: LivePortCheckState }) {
   if (state.status === 'idle') return null
+  const base = 'inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11.5px] leading-none'
   if (state.status === 'checking') {
     return (
-      <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
+      <span className={`${base} text-muted-foreground`}>
         <Loader2 className="size-3 animate-spin" />
-        正在检查端口…
+        检查中…
       </span>
     )
   }
   if (state.status === 'available') {
     return (
-      <span
-        data-port-check="available"
-        className="inline-flex items-center gap-1 text-[11.5px] text-success"
-      >
+      <span data-port-check="available" title={state.message} className={`${base} text-success`}>
         <CheckCircle2 className="size-3 shrink-0" />
-        {state.message || '可用'}
+        可用
       </span>
     )
   }
@@ -150,20 +149,49 @@ export function PortCheckStatusHint({ state }: { state: LivePortCheckState }) {
     return (
       <span
         data-port-check="occupied"
-        className="inline-flex items-center gap-1 text-[11.5px] font-medium text-destructive"
+        title={state.message}
+        className={`${base} font-medium text-destructive`}
       >
         <XCircle className="size-3 shrink-0" />
-        {state.message}
+        不可用
       </span>
     )
   }
   return (
-    <span
-      data-port-check="unverified"
-      className="inline-flex items-center gap-1 text-[11.5px] text-warning"
-    >
+    <span data-port-check="unverified" title={state.message} className={`${base} text-warning`}>
       <AlertTriangle className="size-3 shrink-0" />
-      {state.message || '未能确认'}
+      未能确认
     </span>
+  )
+}
+
+/**
+ * 输入框下方的说明位：不可用 / 未能确认时显示原因，否则显示 children（字段说明）。
+ * 固定预留两行高度且最多两行，避免检查结果返回时下方内容跳动。
+ */
+export function PortCheckMessage({
+  state,
+  children,
+}: {
+  state: LivePortCheckState
+  children?: ReactNode
+}) {
+  const bad = state.status === 'occupied'
+  const show = (bad || state.status === 'unverified') && state.message !== ''
+  return (
+    <div className="min-h-[34px] text-[11px] leading-[17px] text-muted-foreground">
+      {show ? (
+        <p
+          data-port-check-message
+          role="status"
+          title={state.message}
+          className={`line-clamp-2 break-words ${bad ? 'text-destructive' : 'text-warning'}`}
+        >
+          {state.message}
+        </p>
+      ) : (
+        children
+      )}
+    </div>
   )
 }

@@ -215,7 +215,7 @@ export function OutboundModeFields({
         <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
-            建议专门建一个中转专用用户用于节点链式转发，避免与普通订阅用户混淆或误删导致链路中断。
+            建议专门建一个中转专用用户用于服务器链式转发，避免与普通订阅用户混淆或误删导致链路中断。
           </span>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -271,7 +271,7 @@ export function OutboundModeFields({
         <div className="flex items-start gap-2 rounded-[8px] border border-info-border bg-info-soft px-3 py-2 text-[12.5px] text-info">
           <Sparkles className="mt-0.5 size-4 shrink-0" />
           <span>
-            当任意节点绑定引用了本出站的路由方案时，主控会自动为该节点注册专属 WARP 账户并下发配置，可在出站列表展开查看各节点注册状态。
+            当任意服务器绑定引用了本出站的路由方案时，主控会自动为该服务器注册专属 WARP 账户并下发配置，可在出站列表展开查看各服务器注册状态。
           </span>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
