@@ -167,7 +167,7 @@ export function PortCheckStatusHint({ state }: { state: LivePortCheckState }) {
 
 /**
  * 输入框下方的说明位：不可用 / 未能确认时显示原因，否则显示 children（字段说明）。
- * 固定预留两行高度且最多两行，避免检查结果返回时下方内容跳动。
+ * 预留一行高度（17px），原因较长时最多显示两行，避免空状态留下多余空白。
  */
 export function PortCheckMessage({
   state,
@@ -179,7 +179,7 @@ export function PortCheckMessage({
   const bad = state.status === 'occupied'
   const show = (bad || state.status === 'unverified') && state.message !== ''
   return (
-    <div className="min-h-[34px] text-[11px] leading-[17px] text-muted-foreground">
+    <div className="min-h-[17px] text-[11px] leading-[17px] text-muted-foreground">
       {show ? (
         <p
           data-port-check-message

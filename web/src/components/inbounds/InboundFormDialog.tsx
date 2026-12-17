@@ -590,14 +590,8 @@ export function InboundFormDialog({
               nodeId={nodeId}
               randomPortBusy={randomPortBusy}
               onRequestRandomRange={(req) => void handleRandomPortRange(req)}
+              portCheck={portCheck}
             />
-          )}
-
-          {usesPortRange && portCheck.status !== 'idle' && (
-            <div className="sm:col-span-2 -mt-2">
-              <PortCheckStatusHint state={portCheck} />
-              <PortCheckMessage state={portCheck} />
-            </div>
           )}
 
           {protocol === 'socks5' && (

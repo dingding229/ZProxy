@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
+import { PortCheckMessage, PortCheckStatusHint } from '../useLivePortCheck'
 import { ShadowTLSSection } from './ShadowTLSSection'
 
 export function SnellSection({
@@ -14,6 +15,7 @@ export function SnellSection({
   nodeId,
   randomPortBusy,
   onRequestRandomRange,
+  portCheck,
 }: SectionProps) {
   const version = form.watch('snell.version')
   const mode = form.watch('snell.mode')
@@ -93,7 +95,9 @@ export function SnellSection({
       )}
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-snell-pstart">端口范围起始</Label>
+        <div className="flex min-h-5 items-center justify-between gap-2">
+          <Label htmlFor="ib-snell-pstart">端口范围起始</Label>
+        </div>
         <Input
           id="ib-snell-pstart"
           type="number"
@@ -102,6 +106,7 @@ export function SnellSection({
           className="tabular-mono"
           value={portRangeStart}
           onChange={(e) => form.setValue('snell.portRangeStart', e.target.value, { shouldDirty: true })}
+          onBlur={portCheck?.triggerNow}
           placeholder="30000"
         />
         {snellErrors?.portRangeStart?.message && (
@@ -110,7 +115,10 @@ export function SnellSection({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="ib-snell-pend">端口范围结束</Label>
+        <div className="flex min-h-5 items-center justify-between gap-2">
+          <Label htmlFor="ib-snell-pend">端口范围结束</Label>
+          {portCheck && <PortCheckStatusHint state={portCheck} />}
+        </div>
         <div className="flex items-center gap-1.5">
           <Input
             id="ib-snell-pend"
@@ -120,6 +128,7 @@ export function SnellSection({
             className="tabular-mono min-w-0 flex-1"
             value={portRangeEnd}
             onChange={(e) => form.setValue('snell.portRangeEnd', e.target.value, { shouldDirty: true })}
+            onBlur={portCheck?.triggerNow}
             placeholder="30100"
           />
           {onRequestRandomRange && (
@@ -146,6 +155,14 @@ export function SnellSection({
         </div>
         {snellErrors?.portRangeEnd?.message ? (
           <p className="text-[12px] text-destructive">{snellErrors.portRangeEnd.message}</p>
+        ) : portCheck ? (
+          <PortCheckMessage state={portCheck}>
+            <span>
+              {isEdit
+                ? '每名授权用户独占一个端口；修改端口后客户端需要更新订阅'
+                : '每名授权用户在该范围内分配一个独占端口'}
+            </span>
+          </PortCheckMessage>
         ) : (
           <span className="text-[12px] text-muted-foreground">
             {isEdit

@@ -16,6 +16,7 @@ import {
 } from '@/lib/protocols'
 import type { RandomPortNetwork } from '@/lib/inboundOrder'
 import { DEFAULT_CREATE_ACCESS_LOG, DEFAULT_CREATE_SNELL_IPV6 } from './inboundDefaults'
+import type { LivePortCheckState } from './useLivePortCheck'
 
 export interface InboundFormValues {
   nodeId: number
@@ -138,6 +139,7 @@ export interface SectionProps {
   nodeId?: number
   randomPortBusy?: boolean
   onRequestRandomRange?: (req: RandomRangeRequest) => void
+  portCheck?: LivePortCheckState
 }
 
 export interface InboundSectionAdapter {

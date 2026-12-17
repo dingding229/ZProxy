@@ -2330,6 +2330,7 @@ async function main() {
       await runInteractionTcpingBatchAndSelectWidth(authCtx),
       await runInteractionInbSort(authCtx),
       await runInteractionInbLayout(authCtx),
+      await runInteractionPortGap(authCtx),
       await runInteractionExtEntry(authCtx),
       await runInteractionDiagfix2SnellNftAlerts(authCtx),
       await runInteractionTopology(authCtx, { baseUrl: BASE_URL, screenshotDir: SCREENSHOT_DIR, waitForPageReady }),
@@ -6606,8 +6607,9 @@ async function runInteractionAddFwd(authCtx) {
       if (Math.abs(after.label - before.label) > 1) {
         issues.push(`${vw}px 端口占用提示挤压标题：高度 ${before.label} -> ${after.label}`)
       }
-      if (Math.abs(after.gap - before.gap) > 2) {
-        issues.push(`${vw}px 端口占用提示引起下方内容跳动：${before.gap} -> ${after.gap}`)
+      // PortCheckMessage 预留一行（17px），原因较长时最多扩展到两行（+17px）
+      if (after.gap - before.gap < -2 || after.gap - before.gap > 20) {
+        issues.push(`${vw}px 端口占用提示引起下方内容异常跳动：${before.gap} -> ${after.gap}`)
       }
       if (vw === 1440) {
         const dy = await dlg.evaluate(
@@ -10226,6 +10228,126 @@ async function runInteractionExtEntry(authCtx) {
   } finally {
     await page.close()
   }
+  return { name, ok: issues.length === 0, issues }
+}
+
+async function runInteractionPortGap(authCtx) {
+  const name = 'interaction:portgap-range-check-and-shadowtls'
+  const issues = []
+  const page = await authCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+
+  const pickOptionByText = async (btn, text) => {
+    await btn.click()
+    const listbox = page.locator('body > [role="listbox"]').first()
+    await listbox.waitFor({ state: 'visible', timeout: 5000 })
+    await listbox.locator('[role="option"]').filter({ hasText: text }).first().click()
+    await listbox.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(120)
+  }
+
+  const getSelectBtnByLabel = (container, labelRe) =>
+    container
+      .locator('div.flex.flex-col')
+      .filter({ has: page.locator('label', { hasText: labelRe }) })
+      .locator('button[aria-haspopup="listbox"]')
+      .first()
+
+  const assertPortRangePlacement = async (dlg, endInputSel, label) => {
+    const res = await dlg.evaluate(
+      (dlgEl, opts) => {
+        const errs = []
+        const statusEl = dlgEl.querySelector('[data-port-check="available"]')
+        const endInput = dlgEl.querySelector(opts.endInputSel)
+        const shadowEl = dlgEl.querySelector('[data-shadowtls-section]')
+        const detailsEl = dlgEl.querySelector('details')
+        if (!statusEl) return [`[${opts.label}] 未找到可用状态 [data-port-check="available"]`]
+        if (!endInput) return [`[${opts.label}] 未找到结束端口输入框 ${opts.endInputSel}`]
+        if (!shadowEl) return [`[${opts.label}] 未找到 ShadowTLS 区块 [data-shadowtls-section]`]
+        if (!detailsEl) return [`[${opts.label}] 未找到高级选项 <details>`]
+
+        // 1. 状态与结束端口输入框在同一字段内，且垂直距离 < 40px
+        const fieldBox = endInput.closest('.flex.flex-col')
+        if (!fieldBox || !fieldBox.contains(statusEl)) {
+          errs.push(`[${opts.label}] 端口检查状态不在结束端口同一字段容器内`)
+        }
+        const sr = statusEl.getBoundingClientRect()
+        const er = endInput.getBoundingClientRect()
+        const vDist = Math.abs(er.top - sr.bottom)
+        if (vDist >= 40) {
+          errs.push(`[${opts.label}] 端口检查状态与结束端口输入框垂直距离 ${Math.round(vDist)}px >= 40px`)
+        }
+
+        // 2. ShadowTLS 卡片与「高级选项」间距 <= 20px
+        const shRect = shadowEl.getBoundingClientRect()
+        const dtRect = detailsEl.getBoundingClientRect()
+        const gap = dtRect.top - shRect.bottom
+        if (gap < 0 || gap > 20) {
+          errs.push(`[${opts.label}] ShadowTLS 与高级选项间距 ${Math.round(gap)}px 不在 [0, 20]px 范围内`)
+        }
+
+        if (dlgEl.scrollWidth > dlgEl.clientWidth + 2) {
+          errs.push(`[${opts.label}] 弹窗存在横向溢出 (${dlgEl.scrollWidth} > ${dlgEl.clientWidth})`)
+        }
+        return errs
+      },
+      { endInputSel, label },
+    )
+    for (const e of res) issues.push(e)
+  }
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.addInitScript(() => {
+      try {
+        window.localStorage.setItem('zproxy-theme', 'light')
+      } catch {
+        // ignore
+      }
+    })
+    await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'load', timeout: 25000 })
+    await waitForPageReady(page)
+
+    await page.getByRole('button', { name: '新建入站' }).first().click()
+    const dlg = page.locator('[role="dialog"]').first()
+    await dlg.waitFor({ state: 'visible', timeout: 8000 })
+
+    // 1. Snell 新建表单（1440 桌面）
+    const protoBtn = getSelectBtnByLabel(dlg, /^协议$/)
+    await pickOptionByText(protoBtn, /^Snell/i)
+    await dlg.locator('#ib-snell-pstart').fill('31000')
+    await dlg.locator('#ib-snell-pend').fill('31100')
+    await dlg.locator('#ib-snell-pend').blur()
+    await dlg.locator('[data-port-check="available"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(150)
+    await assertPortRangePlacement(dlg, '#ib-snell-pend', 'snell-1440')
+    await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'portgap-snell-1440.png') })
+
+    // 2. Snell 新建表单（390 手机）
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(200)
+    await assertPortRangePlacement(dlg, '#ib-snell-pend', 'snell-390')
+    await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'portgap-snell-390.png') })
+
+    // 3. SS2022 ChaCha20 新建表单（1440 桌面）
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(150)
+    await pickOptionByText(protoBtn, /SS2022/i)
+    const methodBtn = getSelectBtnByLabel(dlg, /^加密方式$/)
+    await pickOptionByText(methodBtn, /chacha20/i)
+    await dlg.locator('#ib-ss-pstart').fill('21000')
+    await dlg.locator('#ib-ss-pend').fill('21100')
+    await dlg.locator('#ib-ss-pend').blur()
+    await dlg.locator('[data-port-check="available"]').waitFor({ state: 'visible', timeout: 10000 })
+    await page.waitForTimeout(150)
+    await assertPortRangePlacement(dlg, '#ib-ss-pend', 'ss2022-chacha-1440')
+    await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'portgap-ss2022-chacha-1440.png') })
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+
   return { name, ok: issues.length === 0, issues }
 }
 

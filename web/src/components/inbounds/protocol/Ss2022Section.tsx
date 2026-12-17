@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { SwitchRow } from '../SwitchRow'
 import type { SectionProps } from '../types'
+import { PortCheckMessage, PortCheckStatusHint } from '../useLivePortCheck'
 import { ShadowTLSSection } from './ShadowTLSSection'
 
 export function Ss2022Section({
@@ -14,6 +15,7 @@ export function Ss2022Section({
   nodeId,
   randomPortBusy,
   onRequestRandomRange,
+  portCheck,
 }: SectionProps) {
   const method = form.watch('ss2022.method')
   const serverKey = form.watch('ss2022.serverKey')
@@ -48,7 +50,9 @@ export function Ss2022Section({
       {isChacha ? (
         <>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-ss-pstart">端口范围起始</Label>
+            <div className="flex min-h-5 items-center justify-between gap-2">
+              <Label htmlFor="ib-ss-pstart">端口范围起始</Label>
+            </div>
             <Input
               id="ib-ss-pstart"
               type="number"
@@ -57,6 +61,7 @@ export function Ss2022Section({
               className="tabular-mono"
               value={portRangeStart}
               onChange={(e) => form.setValue('ss2022.portRangeStart', e.target.value, { shouldDirty: true })}
+              onBlur={portCheck?.triggerNow}
               placeholder="20000"
             />
             {ssErrors?.portRangeStart?.message && (
@@ -65,7 +70,10 @@ export function Ss2022Section({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="ib-ss-pend">端口范围结束</Label>
+            <div className="flex min-h-5 items-center justify-between gap-2">
+              <Label htmlFor="ib-ss-pend">端口范围结束</Label>
+              {portCheck && <PortCheckStatusHint state={portCheck} />}
+            </div>
             <div className="flex items-center gap-1.5">
               <Input
                 id="ib-ss-pend"
@@ -75,6 +83,7 @@ export function Ss2022Section({
                 className="tabular-mono min-w-0 flex-1"
                 value={portRangeEnd}
                 onChange={(e) => form.setValue('ss2022.portRangeEnd', e.target.value, { shouldDirty: true })}
+                onBlur={portCheck?.triggerNow}
                 placeholder="20100"
               />
               {onRequestRandomRange && (
@@ -101,6 +110,14 @@ export function Ss2022Section({
             </div>
             {ssErrors?.portRangeEnd?.message ? (
               <p className="text-[12px] text-destructive">{ssErrors.portRangeEnd.message}</p>
+            ) : portCheck ? (
+              <PortCheckMessage state={portCheck}>
+                <span>
+                  {isEdit
+                    ? 'ChaCha20 每用户独立端口；修改端口后客户端需要更新订阅'
+                    : 'ChaCha20 不支持多用户 EIH，每名授权用户独立分配端口'}
+                </span>
+              </PortCheckMessage>
             ) : (
               <span className="text-[12px] text-muted-foreground">
                 {isEdit
