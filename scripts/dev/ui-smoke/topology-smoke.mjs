@@ -1084,6 +1084,7 @@ export async function runInteractionTopology(authCtx, { baseUrl, screenshotDir, 
     await page.getByText('尚无服务器').waitFor({ state: 'visible', timeout: 8000 })
     await page.waitForTimeout(200)
     await page.screenshot({ path: path.join(screenshotDir, 'topo-empty-1440.png') })
+    await captureTopologyLanes(page, baseUrl, screenshotDir)
 
     if (consoleErrors.length > 0) issues.push(`consoleErrors: ${consoleErrors.join(' | ')}`)
     if (pageErrors.length > 0) issues.push(`pageErrors: ${pageErrors.join(' | ')}`)
@@ -1187,4 +1188,97 @@ export async function runInteractionTopologyReal(context, { baseUrl, waitForPage
   }
 
   return { name, ok: issues.length === 0, issues }
+}
+
+// Dense graph fixture, independent of the live installation and its addresses.
+async function captureTopologyLanes(page, baseUrl, screenshotDir) {
+  const mock = buildTopologyMock()
+  const pairs = [[1, 14], [1, 10], [2, 13], [2, 16], [3, 8], [4, 9], [4, 14],
+    [5, 11], [5, 15], [6, 10], [6, 13], [7, 9], [8, 12], [8, 15]]
+  const servers = Array.from({ length: 16 }, (_, i) => {
+    const id = i + 1, depth = id < 8 ? 0 : id === 8 ? 1 : 2
+    return { ...mock.servers[0], id, name: `Demo ${['HK', 'SG', 'JP'][depth]} ${id}`,
+      role: ['entry', 'relay', 'landing'][depth], depth, country_code: ['HK', 'SG', 'JP'][depth],
+      address: `203.0.113.${id}`, connections: 12 + i, up_bps: 32000 * id, down_bps: 48000 * id }
+  })
+  const links = pairs.map(([a, b], i) => ({ ...mock.links[0], id: `relay:${i + 1}`, name: `Demo HK ${i + 1}`,
+    from: { ...mock.links[0].from, server_id: a, port: 20001 + i },
+    to: { ...mock.links[0].to, server_id: b, host: servers[b - 1].address },
+    status: 'ok', reason: null, reason_text: null, latency_ms: 20 + i, up_bps: 48000 * (i + 1),
+    connections: i + 1, targets: [], sub_node_ids: [] }))
+  const users = links.slice(0, 12).map((link, i) => ({ ...buildSourcesMock().users[0],
+    user_id: i + 1, username: `demo-user-${i + 1}`, connections: 12, bps: 96000 * (12 - i),
+    sources: [{ ...buildSourcesMock().users[0].sources[0], kind: 'live', country_code: 'CN',
+      ip: `198.51.100.${100 + i}`, region: ['浙江省', '四川省', '内蒙古自治区'][i % 3], connections: 12 }],
+    routes: [{ first_server_id: link.from.server_id, landing_server_id: link.to.server_id,
+      link_ids: [link.id], ambiguous: false, connections: 12, bps: 96000 * (12 - i) }] }))
+  const responses = {
+    '/api/topology': { ...mock, servers, links, paths: [], ext_entries: [], summary: { ...mock.summary,
+      servers_online: 16, servers_total: 16, links_ok: 14, links_degraded: 0, links_down: 0, links_unknown: 0, affected_sub_nodes: 0 } },
+    '/api/topology/sources': { ...buildSourcesMock(), users, total_connections: 144 },
+    '/api/topology/destinations': { collected_at: mock.collected_at, partial_nodes: [],
+      items: servers.slice(8).map(s => ({ host: `demo${s.id}.example.com`, connections: s.connections,
+        bps: s.down_bps, landing_server_ids: [s.id] })), other: { connections: 0, bps: 0 } },
+  }
+  await page.route(/\/api\/topology(\/|$|\?)/, route => {
+    const json = responses[new URL(route.request().url()).pathname]
+    return json ? route.fulfill({ json }) : route.fallback()
+  })
+  for (const width of [1440, 1920, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : width === 1440 ? 900 : 1080 })
+    await page.goto(`${baseUrl}/topology?sources=1&dests=1`)
+    const mobile = width === 390
+    const graph = page.getByTestId(mobile ? 'topology-mobile-list' : 'topology-graph-card')
+    await graph.waitFor({ state: 'visible' })
+    if (!mobile) await page.getByTestId('source-user-1').waitFor({ state: 'visible' })
+    await page.evaluate(() => document.fonts.ready)
+    const shot = async (state) => {
+      await page.mouse.move(0, 0)
+      if (state === 'hover') {
+        const pt = await page.getByTestId('edge-hit-1->14').evaluate(p => {
+          const pos = p.getPointAtLength(16).matrixTransform(p.getScreenCTM())
+          return { x: pos.x, y: pos.y }
+        })
+        await page.mouse.move(pt.x, pt.y)
+        await page.locator('[data-testid="edge-label-2->13"]:not([opacity="1"])').waitFor({ state: 'attached', timeout: 4000 })
+        if (await page.getByTestId('edge-label-1->14').getAttribute('opacity') !== '1') throw new Error('hover missed the intended curve')
+      }
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark')
+        // A stitched element screenshot would stamp the fixed mobile navigation over row 9.
+        if (mobile) {
+          await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+          await page.screenshot({ path: path.join(screenshotDir, `topolane-${width}-viewport-${theme}.png`), animations: 'disabled' })
+        }
+        await graph.screenshot({
+          path: path.join(screenshotDir, `topolane-${width}-${state}-${theme}.png`),
+          animations: 'disabled',
+          style: mobile ? 'header.sticky, nav.fixed { visibility: hidden !important }' : '',
+        })
+      }
+    }
+    if (!mobile) await graph.evaluate(el => el.scrollIntoView({ block: 'start' }))
+    if (mobile) {
+      await shot('list')
+      continue
+    }
+    await shot('panels')
+    await page.getByRole('switch', { name: '显示访客来源' }).click()
+    await page.getByRole('switch', { name: '显示目的服务' }).click()
+    await page.getByTestId('source-user-1').waitFor({ state: 'hidden' })
+    await shot('graph')
+    await shot('hover')
+    await page.getByTestId('server-card-8').click({ position: { x: 20, y: 12 } })
+    await page.getByTestId('topology-detail-panel').waitFor({ state: 'visible' })
+    await shot('selected')
+    for (const key of ['3->8', '8->12', '8->15']) {
+      if (await page.getByTestId(`edge-label-${key}`).getAttribute('opacity') !== '1') throw new Error(`relay lost ${key}`)
+    }
+    await page.keyboard.press('Escape')
+    await page.getByTestId('topology-detail-panel').waitFor({ state: 'hidden' })
+    await page.keyboard.press('Tab')
+    await page.getByTestId('edge-label-3->8').focus()
+    await page.locator('[data-testid="edge-label-2->13"]:not([opacity="1"])').waitFor({ state: 'attached', timeout: 4000 })
+    if (await page.getByTestId('edge-label-8->12').getAttribute('opacity') !== '1') throw new Error('keyboard focus lost downstream link')
+  }
 }

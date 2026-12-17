@@ -55,12 +55,12 @@ export interface LayoutLabelBox {
   h: number
   text: string
   fullText: string
-  leader: { x1: number; y1: number; x2: number; y2: number } | null
 }
 
 export interface LayoutEdgeGeom {
   edge: MergedTopologyEdge
-  pts: LayoutPoint[]
+  // Consecutive cubic Béziers: start, control 1, control 2, end.
+  curves: [LayoutPoint, LayoutPoint, LayoutPoint, LayoutPoint][]
   isSkip: boolean
   labelBox: LayoutLabelBox
 }
@@ -99,7 +99,8 @@ export interface TopologyRegionGroup {
 }
 
 export interface TopologyLayoutOptions {
-  showSources?: boolean
+  compact?: boolean
+  hintServerIds?: Set<number>
   extTargetLinksByServer?: Map<number, TopologyLink[]>
   measureTextPx?: (text: string, bold: boolean) => number
 }

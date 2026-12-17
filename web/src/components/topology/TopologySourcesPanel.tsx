@@ -289,10 +289,10 @@ export function TopologySourcesPanel({
                     >
                       <CountryFlagIcon code={sub.cc} />
                       {sub.ip ? (
-                        <span className="inline-flex min-w-0 items-center">
-                          {sub.prefix && <span className="min-w-0 truncate">{sub.prefix}</span>}
-                          <span className="tabular-mono shrink-0">{sub.ip}</span>
-                          {sub.suffix && <span className="shrink-0">{sub.suffix}</span>}
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-1">
+                          {sub.prefix && <span className="max-w-full truncate">{sub.prefix.replace(/ · $/, '')}</span>}
+                          <span className="tabular-mono min-w-0 [overflow-wrap:anywhere]">{sub.ip}</span>
+                          {sub.suffix && <span>{sub.suffix}</span>}
                         </span>
                       ) : (
                         <span className="truncate">{sub.text}</span>

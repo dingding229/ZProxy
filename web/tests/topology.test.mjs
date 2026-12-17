@@ -372,3 +372,136 @@ test('fmtLatencyMs formats sub-millisecond latencies as <1ms and null as —', (
     ':20001 · <1ms',
   )
 })
+
+const densePairs = [[1, 14], [1, 10], [2, 13], [2, 16], [3, 8], [4, 9], [4, 14],
+  [5, 11], [5, 15], [6, 10], [6, 13], [7, 9], [8, 12], [8, 15]]
+
+function lanes(pairs, landing, reverse = false, changed = false) {
+  const servers = [...new Set(pairs.flat())].map(id => makeServer(id, `Demo HK ${id}`, id >= landing ? 'landing' : 'relay'))
+  const links = pairs.map(([a, b], i) => makeLink(`relay:${i}`, a, b, changed ? {
+    status: i % 2 ? 'down' : 'degraded', latency_ms: 999, up_bps: 0, down_bps: 1,
+  } : {}))
+  if (reverse) {
+    links.reverse()
+    servers.reverse()
+  }
+  const edges = mergeTopologyLinks(links)
+  const { columns } = computeTopologyColumns(servers, edges)
+  const alerts = changed ? new Map(servers.map(s => [s.id, 1])) : new Map()
+  return layoutTopologyGraph(columns, edges, new Map(), alerts, new Map())
+}
+
+function verifyLanes(layout) {
+  const cards = [...layout.nodeRects.values()]
+  const labels = layout.edgeGeoms.map(e => e.labelBox)
+  const boxes = [...cards, ...labels]
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h + 6 <= b.y || b.y + b.h + 6 <= a.y,
+        `boxes overlap: ${a.x},${a.y} and ${b.x},${b.y}`)
+    }
+  }
+  const bottom = Math.max(...boxes.map(r => r.y + r.h))
+  const ports = new Set()
+  for (const { edge, curves, labelBox } of layout.edgeGeoms) {
+    const blocked = boxes.filter(r => r !== labelBox && r.serverId !== edge.fromServerId && r.serverId !== edge.toServerId)
+    for (const p of [curves[0][0], curves.at(-1)[3]]) {
+      assert.ok(!ports.has(`${p.x},${p.y}`), `shared port ${edge.key}`)
+      ports.add(`${p.x},${p.y}`)
+    }
+    for (const [j, [a, b, c, d]] of curves.entries()) {
+      if (j) assert.deepEqual(curves[j - 1][3], a)
+      assert.equal(a.y, b.y)
+      assert.equal(c.y, d.y)
+      for (let i = 0; i <= 80; i++) {
+        const t = i / 80, u = 1 - t
+        const at = k => u ** 3 * a[k] + 3 * t * u ** 2 * b[k] + 3 * t ** 2 * u * c[k] + t ** 3 * d[k]
+        const x = at('x'), y = at('y')
+        assert.ok(y <= bottom + 1e-6, `bottom bus ${edge.key}`)
+        assert.ok(!blocked.some(r => x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h),
+          `${edge.key} intersects another box at ${x},${y}`)
+      }
+    }
+  }
+}
+
+function positions(layout) {
+  return {
+    cards: [...layout.nodeRects.values()].map(r => [r.serverId, r.x, r.y]),
+    lines: layout.edgeGeoms.map(e => [e.edge.key, e.curves, e.labelBox.x, e.labelBox.y, e.labelBox.w]),
+    bounds: layout.bounds,
+  }
+}
+
+test('TOPOLANE: dense mixed tier, stable geometry and no more crossings than ID order', () => {
+  const layout = lanes(densePairs, 9)
+  assert.deepEqual(layout.columns.map(c => c.servers.length), [7, 1, 8])
+  assert.equal(layout.columns[1].title, '中转服务器 / 线路')
+  assert.equal(layout.edgeGeoms.length, 14)
+  verifyLanes(layout)
+  assert.deepEqual(positions(lanes(densePairs, 9, true)), positions(layout))
+  assert.deepEqual(positions(lanes(densePairs, 9, false, true)), positions(layout))
+  const spans = [[], []], original = [[], []]
+  for (const e of layout.edgeGeoms) {
+    const { fromServerId: a, toServerId: b } = e.edge
+    const y = id => layout.nodeRects.get(id).cy
+    const mid = e.labelBox.y + 12
+    const raw = e.isSkip ? 1 + layout.edgeGeoms.indexOf(e) : 0
+    if (a !== 8) {
+      spans[0].push([y(a), e.isSkip ? mid : y(8)])
+      original[0].push([a, raw])
+    }
+    if (b !== 8) {
+      spans[1].push([e.isSkip ? mid : y(8), y(b)])
+      original[1].push([raw, b])
+    }
+  }
+  const count = gaps => gaps.reduce((n, gap) => n + gap.reduce((m, [a, b], i) =>
+    m + gap.slice(i + 1).filter(([c, d]) => (c - a) * (d - b) < 0).length, 0), 0)
+  assert.ok(count(spans) <= count(original))
+  assert.equal(count(spans), 0)
+})
+
+test('TOPOLANE: two columns, four tiers, feedback, self-loop and a single link', () => {
+  const two = lanes([[1, 4], [1, 5], [2, 5], [2, 6], [3, 4], [3, 6]], 4)
+  assert.equal(new Set(two.edgeGeoms.map(e => e.labelBox.x)).size, 1)
+  verifyLanes(two)
+  const four = lanes([[1, 2], [2, 3], [3, 4], [1, 4], [1, 3], [2, 4]], 4)
+  assert.equal(four.columns.length, 4)
+  verifyLanes(four)
+  const ring = [[1, 2], [2, 3], [3, 1], [2, 2], [2, 1]]
+  const cycle = lanes(ring, 4)
+  verifyLanes(cycle)
+  assert.deepEqual(positions(lanes(ring, 4, true)), positions(cycle))
+  verifyLanes(lanes([[1, 2]], 2))
+})
+
+test('TOPOLANE: 14 entries, 20 landings and 40 links under 50ms', () => {
+  const pairs = Array.from({ length: 40 }, (_, i) => [1 + i % 14, 15 + (i * 7) % 20])
+  const start = performance.now()
+  const layout = lanes(pairs, 15)
+  const elapsed = performance.now() - start
+  assert.equal(layout.edgeGeoms.length, 40)
+  assert.deepEqual(layout.columns.map(c => c.servers.length), [14, 20])
+  console.log(`TOPOLANE layout: ${elapsed.toFixed(2)}ms`)
+  assert.ok(elapsed < 50, `layout took ${elapsed}ms`)
+  verifyLanes(layout)
+})
+
+test('TOPOLANE: only rows with actual content increase card height, including in compact mode', () => {
+  const servers = [makeServer(1, 'Demo HK'), makeServer(2, 'Demo JP', 'landing')]
+  const edges = mergeTopologyLinks([makeLink('relay:1', 1, 2)])
+  const { columns } = computeTopologyColumns(servers, edges)
+  const layout = layoutTopologyGraph(columns, edges, new Map([[1, [{}, {}, {}]]]), new Map(), new Map(), {
+    compact: true, showSources: true, extTargetLinksByServer: new Map([[1, [makeLink('relay:2', 1, null)]]]),
+  })
+  assert.equal(layout.nodeRects.get(1).h, 70 + 3 * 25 + 6 + 28)
+  assert.equal(layout.nodeRects.get(2).h, 70)
+  const hinted = layoutTopologyGraph(columns, edges, new Map(), new Map(), new Map([[1, 1]]), {
+    hintServerIds: new Set([2]),
+  })
+  assert.equal(hinted.nodeRects.get(1).h, 92)
+  assert.equal(hinted.nodeRects.get(2).h, 92)
+  verifyLanes(layout)
+  verifyLanes(hinted)
+})

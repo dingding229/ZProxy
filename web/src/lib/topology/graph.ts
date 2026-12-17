@@ -14,7 +14,6 @@ import type {
   LayoutEdgeGeom,
   LayoutLabelBox,
   LayoutNodeRect,
-  LayoutPoint,
   MergedTopologyEdge,
   ResolvedEdgeDisplay,
   TopologyColumn,
@@ -24,7 +23,7 @@ import type {
   TopologyRegionGroup,
 } from './types'
 
-export const MIN_READABLE_SCALE = 0.96
+export const MIN_READABLE_SCALE = 0.25
 
 export function linkStatusStrokeVar(status: TopologyLinkStatus): string {
   if (status === 'down') return 'var(--destructive)'
@@ -525,7 +524,7 @@ export function computeTopologyColumns(
     if (list.length > 0 && srvMap.has(sid)) canvasSrvIds.add(sid)
   })
 
-  const visServers = servers.filter((s) => canvasSrvIds.has(s.id))
+  const visServers = servers.filter((s) => canvasSrvIds.has(s.id)).sort((a, b) => a.id - b.id)
   if (visServers.length === 0) {
     return { columns: [], standaloneServers }
   }
@@ -656,25 +655,88 @@ export function segIntersectsRect(
   return false
 }
 
-function pointAtFrac(pts: LayoutPoint[], frac: number): LayoutPoint {
-  let tot = 0
-  const lens = [0]
-  for (let i = 1; i < pts.length; i++) {
-    tot += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
-    lens.push(tot)
-  }
-  const target = tot * frac
-  for (let i = 1; i < pts.length; i++) {
-    if (lens[i] >= target || i === pts.length - 1) {
-      const seg = lens[i] - lens[i - 1] || 1
-      const f = (target - lens[i - 1]) / seg
-      return {
-        x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f,
-        y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f,
+interface Lane {
+  id: string
+  col: number
+  server?: TopologyServer
+  h: number
+  cy: number
+  left: Lane[]
+  right: Lane[]
+}
+
+interface Span {
+  edge: MergedTopologyEdge
+  a: Lane
+  b: Lane
+  y1: number
+  y2: number
+  mid: number | null
+  adjacent: boolean
+}
+
+// Count inversions in each gap; common endpoints are not crossings.
+function crossings(rows: Lane[][]): number {
+  let total = 0
+  for (let i = 1; i < rows.length; i++) {
+    const index = new Map(rows[i].map((v, j) => [v, j + 1]))
+    const tree = new Int32Array(index.size + 1)
+    let seen = 0
+    for (const v of rows[i - 1]) {
+      for (const w of v.right) {
+        total += seen
+        for (let k = index.get(w)!; k > 0; k -= k & -k) total -= tree[k]
+      }
+      for (const w of v.right) {
+        seen++
+        for (let k = index.get(w)!; k < tree.length; k += k & -k) tree[k]++
       }
     }
   }
-  return pts[0] ?? { x: 0, y: 0 }
+  return total
+}
+
+function orderLanes(rows: Lane[][]) {
+  let best = rows.map(row => row.slice())
+  let score = crossings(rows)
+  // Seed the first sweep from leaves. This keeps disconnected chains together
+  // even when interleaved IDs are already a local minimum for the barycenter.
+  const degree = (v: Lane) => v.left.length + v.right.length
+  const rank = new Map<Lane, number>()
+  for (const start of rows.flat().sort((a, b) => degree(a) - degree(b) || a.id.localeCompare(b.id))) {
+    if (rank.has(start)) continue
+    const queue = new Set([start])
+    for (const v of queue) {
+      rank.set(v, rank.size)
+      for (const w of [...v.left, ...v.right]) queue.add(w)
+    }
+  }
+  for (const row of rows) row.sort((a, b) => rank.get(a)! - rank.get(b)!)
+  for (let pass = 0; pass < 8; pass++) {
+    const step = pass % 2 ? -1 : 1
+    for (let i = step === 1 ? 1 : rows.length - 2; i >= 0 && i < rows.length; i += step) {
+      const next = new Map((rows[i + step] ?? []).map((v, j) => [v, j]))
+      const prev = rows[i - step]
+      const pos = new Map(prev.map((v, j) => [v, j]))
+      const weights = new Map(rows[i].map((v, j) => {
+        const peers = step === 1 ? v.left : v.right
+        const other = step === 1 ? v.right : v.left
+        const primary = peers.length ? peers.reduce((n, w) => n + pos.get(w)!, 0) / peers.length : j
+        const tie = other.length ? other.reduce((n, w) => n + next.get(w)!, 0) / other.length : j
+        return [v, { primary, tie }]
+      }))
+      rows[i].sort((a, b) => {
+        const u = weights.get(a)!, v = weights.get(b)!
+        return u.primary - v.primary || u.tie - v.tie || a.id.localeCompare(b.id)
+      })
+    }
+    const count = crossings(rows)
+    if (count < score) {
+      best = rows.map(row => row.slice())
+      score = count
+    }
+  }
+  return best
 }
 
 export function layoutTopologyGraph(
@@ -687,257 +749,175 @@ export function layoutTopologyGraph(
 ): TopologyGraphLayout {
   const columns = columnsInput.map((c) => ({ ...c }))
   const nodeRects = new Map<number, LayoutNodeRect>()
-  const cardW = columns.length <= 3 ? 236 : 198
-  const gutter = columns.length <= 3 ? 190 : 114
-  const gapY = 12
-  const startX = 16
-  const headerY = 12
-  const startY = 38
-  const measureFn = options.measureTextPx ?? estimateLabelPx
-  const extTargetLinksByServer = options.extTargetLinksByServer ?? new Map<number, TopologyLink[]>()
+  const cardW = options.compact ? 212 : 224
+  const labelW = options.compact ? 114 : 144
+  const gutter = labelW + (options.compact ? 60 : 88)
+  const top = 34
+  const measure = options.measureTextPx ?? estimateLabelPx
+  const nodes = new Map<number, Lane>()
+  const rows = columns.map((col, i) => [...col.servers].sort((a, b) => a.id - b.id).map(server => {
+    const n = extByTargetSrv.get(server.id)?.length ?? 0
+    const extra = (n ? Math.min(n, 3) * 25 + 6 : 0) + (options.extTargetLinksByServer?.get(server.id)?.length ? 28 : 0)
+    const lane: Lane = { id: `s${server.id}`, col: i, server, h: 70 + extra, cy: 0, left: [], right: [] }
+    nodes.set(server.id, lane)
+    return lane
+  }))
+  const gaps: Span[][] = columns.map(() => [])
+  const routes = new Map<MergedTopologyEdge, Span[]>()
+  const loops: { edge: MergedTopologyEdge; a: Lane; b: Lane }[][] = columns.map(() => [])
+  for (const edge of [...visibleEdges].sort((a, b) => a.key.localeCompare(b.key))) {
+    const from = nodes.get(edge.fromServerId)
+    const to = nodes.get(edge.toServerId)
+    if (!from || !to) continue
+    if (from.col === to.col) {
+      loops[from.col].push({ edge, a: from, b: to })
+      continue
+    }
+    // Work left to right even for feedback edges. Reverse their curves only at render time.
+    let a = from.col < to.col ? from : to
+    const end = a === from ? to : from
+    const adjacent = end.col === a.col + 1
+    const spans: Span[] = []
+    for (let col = a.col + 1; col <= end.col; col++) {
+      const b: Lane = col === end.col ? end : { id: edge.key, col, h: 24, cy: 0, left: [], right: [] }
+      if (b !== end) rows[col].push(b)
+      a.right.push(b)
+      b.left.push(a)
+      const span = { edge, a, b, adjacent, y1: 0, y2: 0, mid: 0 }
+      spans.push(span)
+      gaps[col - 1].push(span)
+      a = b
+    }
+    routes.set(edge, spans)
+  }
 
-  let curX = startX
-  columns.forEach((col, cIdx) => {
-    let y = startY
-    col.x = curX
+  const ordered = orderLanes(rows)
+  // Reserve room *between* cards for a possible hint. Status changes do not move ports or peers.
+  const loopCount = new Map<Lane, number>()
+  for (const list of loops) {
+    for (const { a } of list) loopCount.set(a, (loopCount.get(a) ?? 0) + 1)
+  }
+  const pitch = (v: Lane) => v.h + (v.server ? 28 + 32 * (loopCount.get(v) ?? 0) : 8)
+  const stripHeight = (s: Span) => s.adjacent ? 32 : 9
+  const height = Math.max(0, ...ordered.map(row => row.reduce((n, v) => n + pitch(v), 0)),
+    ...gaps.map(g => g.reduce((n, s) => n + stripHeight(s), 0)), ...loops.map(l => l.length * 32))
+  let x = loops[0]?.length ? 44 : 8
+  ordered.forEach((row, i) => {
+    const col = columns[i]
+    col.x = x
     col.w = cardW
-    col.headerY = headerY
-    for (const s of col.servers) {
-      const extList = extByTargetSrv.get(s.id) ?? []
-      const extRows = Math.min(2, extList.length) + (extList.length > 2 ? 1 : 0)
-      const extTargetList = extTargetLinksByServer.get(s.id) ?? []
-      const hasExtTargetRow = extTargetList.length > 0
-      const hasExtra =
-        (s.alerts && s.alerts.length > 0) ||
-        !s.online ||
-        (srvErrCounts.get(s.id) ?? 0) > 0 ||
-        (srvWarnCounts.get(s.id) ?? 0) > 0 ||
-        Boolean(options.showSources)
-      const h =
-        (hasExtra ? 106 : 84) +
-        (extRows > 0 ? extRows * 25 + 6 : 0) +
-        (hasExtTargetRow ? 26 : 0)
-      nodeRects.set(s.id, {
-        serverId: s.id,
-        server: s,
-        colIdx: cIdx,
-        x: curX,
-        y,
-        w: cardW,
-        h,
-        cx: curX + cardW / 2,
-        cy: y + h / 2,
+    col.servers = row.flatMap(v => v.server ? [v.server] : [])
+    if (col.servers.length < row.length) col.title = '中转服务器 / 线路'
+    col.minY = top
+    col.maxY = top + height
+    const spare = height - row.reduce((n, v) => n + pitch(v), 0)
+    let y = top + (row.length === 1 ? spare / 2 : 0)
+    for (const v of row) {
+      const s = v.server
+      v.cy = y + v.h / 2 + 4
+      if (s) {
+        const hint = !s.online || s.alerts?.length || srvErrCounts.get(s.id) || srvWarnCounts.get(s.id) || options.hintServerIds?.has(s.id)
+        const h = v.h + (hint ? 22 : 0)
+        nodeRects.set(s.id, { serverId: s.id, server: s, colIdx: i, x, y: y + 4, w: cardW, h, cx: x + cardW / 2, cy: y + 4 + h / 2 })
+      }
+      y += pitch(v) + spare / Math.max(1, row.length - 1)
+    }
+    x += cardW
+    if (i < columns.length - 1) x += gaps[i].some(s => s.adjacent) ? gutter : 112
+  })
+
+  const edgeGeoms: LayoutEdgeGeom[] = []
+  const label = (edge: MergedTopologyEdge, cx: number, cy: number, w: number): LayoutLabelBox => {
+    const fullText = formatMergedEdgeLabel(edge)
+    const text = fitLabelText(fullText, w - (edge.status === 'down' ? 30 : 14),
+      edge.status === 'down' || edge.status === 'degraded', measure)
+    return { x: cx - w / 2, y: cy - 12, w, h: 24, fullText, text }
+  }
+  type Curve = LayoutEdgeGeom['curves'][number]
+  function curve(x1: number, y1: number, x2: number, y2: number, bend = (x2 - x1) * 0.46): Curve {
+    return [{ x: x1, y: y1 }, { x: x1 + bend, y: y1 }, { x: x2 - bend, y: y2 }, { x: x2, y: y2 }]
+  }
+  // A gap containing adjacent labels gets a separate, monotone strip. Long edges
+  // have narrow through slots here so even a steep curve cannot cut across a label.
+  const labels = new Map<MergedTopologyEdge, LayoutLabelBox>()
+  gaps.forEach((gap, i) => {
+    const ports = new Map<Lane, Span[]>()
+    for (const s of gap) {
+      for (const v of [s.a, s.b]) {
+        if (!ports.has(v)) ports.set(v, [])
+        ports.get(v)!.push(s)
+      }
+    }
+    ports.forEach((list, v) => {
+      const peer = (s: Span) => s.a === v ? s.b : s.a
+      list.sort((a, b) => peer(a).cy - peer(b).cy || a.edge.key.localeCompare(b.edge.key))
+      list.forEach((s, j) => {
+        const shift = (j - (list.length - 1) / 2) * Math.min(16, 48 / Math.max(1, list.length - 1))
+        if (s.a === v) s.y1 = v.cy + shift
+        else s.y2 = v.cy + shift
       })
-      y += h + gapY
+    })
+    gap.sort((a, b) => (a.y1 + a.y2) - (b.y1 + b.y2) || a.y1 - b.y1 || a.edge.key.localeCompare(b.edge.key))
+    let floor = top
+    let remaining = gap.reduce((n, s) => n + stripHeight(s), 0)
+    for (const s of gap) {
+      const half = stripHeight(s) / 2
+      s.mid = Math.min(top + height - remaining + half, Math.max(floor + half, (s.y1 + s.y2) / 2))
+      floor = s.mid + half
+      remaining -= 2 * half
     }
-    col.minY = startY
-    col.maxY = Math.max(startY + 54, y - gapY)
-    curX += cardW + gutter
+    const occupied = gap.filter(s => s.adjacent).map(s => s.mid!)
+    const cx = columns[i + 1]?.x - gutter / 2
+    for (const s of gap) {
+      if (s.adjacent) {
+        const box = label(s.edge, cx, s.mid!, labelW)
+        labels.set(s.edge, box)
+      } else if (!occupied.some(o => o >= Math.min(s.y1, s.y2) - 16 && o <= Math.max(s.y1, s.y2) + 16)) {
+        s.mid = null // unobstructed: use a single smooth curve
+      }
+    }
   })
-
-  const maxColH = Math.max(110, ...columns.map((c) => c.maxY - startY))
-  for (const col of columns) {
-    const h = col.maxY - startY
-    if (h < maxColH - 20) {
-      const shift = Math.round((maxColH - h) / 2)
-      for (const s of col.servers) {
-        const r = nodeRects.get(s.id)
-        if (r) {
-          r.y += shift
-          r.cy += shift
-        }
+  for (const [edge, spans] of routes) {
+    const curves: Curve[] = []
+    for (const [j, s] of spans.entries()) {
+      const x1 = columns[s.a.col].x + cardW
+      const x2 = columns[s.b.col].x
+      const cx = x2 - gutter / 2
+      if (s.mid == null) curves.push(curve(x1, s.y1, x2, s.y2))
+      else {
+        const l = cx - labelW / 2, r = cx + labelW / 2
+        curves.push(curve(x1, s.y1, l, s.mid), curve(l, s.mid, r, s.mid), curve(r, s.mid, x2, s.y2))
       }
-      col.minY += shift
-      col.maxY += shift
+      if (j < spans.length - 1) {
+        if (j === Math.floor((spans.length - 1) / 2)) labels.set(edge, label(edge, x2 + cardW / 2, s.y2, cardW - 32))
+        curves.push(curve(x2, s.y2, x2 + cardW, s.y2))
+      }
     }
+    if (edge.fromServerId !== spans[0].a.server?.id) {
+      curves.reverse().forEach(c => c.reverse())
+    }
+    edgeGeoms.push({ edge, curves, isSkip: spans.length > 1, labelBox: labels.get(edge)! })
   }
-
-  const outMap = new Map<number, MergedTopologyEdge[]>()
-  const inMap = new Map<number, MergedTopologyEdge[]>()
-  for (const e of visibleEdges) {
-    if (!nodeRects.has(e.fromServerId) || !nodeRects.has(e.toServerId)) continue
-    const o = outMap.get(e.fromServerId) ?? []
-    o.push(e)
-    outMap.set(e.fromServerId, o)
-    const i = inMap.get(e.toServerId) ?? []
-    i.push(e)
-    inMap.set(e.toServerId, i)
-  }
-  outMap.forEach((list) =>
-    list.sort((a, b) => (nodeRects.get(a.toServerId)?.cy ?? 0) - (nodeRects.get(b.toServerId)?.cy ?? 0)),
-  )
-  inMap.forEach((list) =>
-    list.sort((a, b) => (nodeRects.get(a.fromServerId)?.cy ?? 0) - (nodeRects.get(b.fromServerId)?.cy ?? 0)),
-  )
-
-  const anchorY = (rect: LayoutNodeRect, list: MergedTopologyEdge[] | undefined, edge: MergedTopologyEdge) => {
-    const n = list?.length ?? 0
-    if (n <= 1) return rect.cy
-    const idx = list!.indexOf(edge)
-    const pad = 16
-    return rect.y + pad + ((rect.h - pad * 2) * idx) / (n - 1)
-  }
-
-  const globalMaxY = Math.max(...columns.map((c) => c.maxY), 150)
-  let botLane = 0
-
-  const rawEdges: Array<{
-    edge: MergedTopologyEdge
-    pts: LayoutPoint[]
-    isSkip: boolean
-    x1: number
-    x2: number
-  }> = []
-
-  for (const e of visibleEdges) {
-    const src = nodeRects.get(e.fromServerId)
-    const dst = nodeRects.get(e.toServerId)
-    if (!src || !dst) continue
-    const x1 = src.x + src.w
-    const y1 = anchorY(src, outMap.get(e.fromServerId), e)
-    const x2 = dst.x
-    const y2 = anchorY(dst, inMap.get(e.toServerId), e)
-    const isSkip = dst.colIdx > src.colIdx + 1 || dst.colIdx <= src.colIdx
-    let pts: LayoutPoint[]
-    if (!isSkip && x2 > x1 + 20) {
-      pts =
-        Math.abs(y1 - y2) < 2
-          ? [
-              { x: x1, y: y1 },
-              { x: x2, y: y2 },
-            ]
-          : [
-              { x: x1, y: y1 },
-              { x: x1 + 18, y: y1 },
-              { x: x2 - 18, y: y2 },
-              { x: x2, y: y2 },
-            ]
-    } else {
-      const lane = botLane++
-      const hy = globalMaxY + 16 + lane * 24
-      const gx1 = x1 + 12 + (lane % 3) * 5
-      const gx2 = x2 - 12 - (lane % 3) * 5
-      pts = [
-        { x: x1, y: y1 },
-        { x: gx1, y: y1 },
-        { x: gx1, y: hy },
-        { x: gx2, y: hy },
-        { x: gx2, y: y2 },
-        { x: x2, y: y2 },
-      ]
+  loops.forEach((list, i) => {
+    const left = columns[i].x
+    const right = left + cardW
+    const slots = new Map<Lane, number>()
+    for (const { edge, a, b } of list) {
+      const slot = slots.get(a) ?? 0
+      slots.set(a, slot + 1)
+      const y = a.cy + a.h / 2 + 40 + slot * 32
+      const box = label(edge, left + cardW / 2, y, cardW)
+      // Both control points stay outside the column, including for a self-loop.
+      const enter = curve(right, a.cy + 28, right, y, 36)
+      enter[2].x = right + 36
+      const exit = curve(left, y, left, b.cy + 28, -36)
+      exit[2].x = left - 36
+      const curves = [enter, curve(right, y, left, y), exit]
+      edgeGeoms.push({ edge, curves, isSkip: false, labelBox: box })
     }
-    rawEdges.push({ edge: e, pts, isSkip, x1, x2 })
-  }
-
-  const allCardRects = [...nodeRects.values()]
-  const placedLabels: LayoutLabelBox[] = []
-
-  const edgeGeoms: LayoutEdgeGeom[] = rawEdges.map((re, myIdx) => {
-    const e = re.edge
-    const fullText = formatMergedEdgeLabel(e)
-    const hasFaultIcon = e.status === 'down'
-    const isBold = e.status === 'down' || e.status === 'degraded'
-    const iconReserve = hasFaultIcon ? 22 : 10
-    const maxPillW = gutter - 4
-    const maxTextW = Math.max(48, maxPillW - iconReserve - 12)
-    const displayText = fitLabelText(fullText, maxTextW, isBold, measureFn)
-    const measuredW = measureFn(displayText, isBold)
-    const lw = Math.min(maxPillW, Math.max(64, Math.ceil(measuredW + iconReserve + 16)))
-    const lh = 22
-
-    const hitsCardsOrLabels = (rx: number, ry: number) => {
-      for (const c of allCardRects) {
-        if (rx < c.x + c.w + 3 && rx + lw > c.x - 3 && ry < c.y + c.h + 3 && ry + lh > c.y - 3) {
-          return true
-        }
-      }
-      for (const pl of placedLabels) {
-        if (rx < pl.x + pl.w + 3 && rx + lw > pl.x - 3 && ry < pl.y + pl.h + 3 && ry + lh > pl.y - 3) {
-          return true
-        }
-      }
-      return false
-    }
-
-    const otherEdgeHitCount = (rx: number, ry: number) => {
-      const box = { x: rx - 2, y: ry - 2, w: lw + 4, h: lh + 4 }
-      let cnt = 0
-      for (let oi = 0; oi < rawEdges.length; oi++) {
-        if (oi === myIdx) continue
-        const opts = rawEdges[oi].pts
-        for (let k = 1; k < opts.length; k++) {
-          if (segIntersectsRect(opts[k - 1].x, opts[k - 1].y, opts[k].x, opts[k].y, box)) {
-            cnt++
-            break
-          }
-        }
-      }
-      return cnt
-    }
-
-    const fracs = re.isSkip ? [0.5, 0.42, 0.58, 0.35, 0.65] : [0.5, 0.36, 0.64, 0.28, 0.72]
-    let chosen: LayoutLabelBox | null = null
-    let bestScore = Infinity
-
-    for (const f of fracs) {
-      const pt = pointAtFrac(re.pts, f)
-      let rx = pt.x - lw / 2
-      if (!re.isSkip) rx = Math.max(re.x1 + 2, Math.min(re.x2 - lw - 2, rx))
-      const ry = pt.y - lh / 2
-      if (hitsCardsOrLabels(rx, ry)) continue
-      const oh = otherEdgeHitCount(rx, ry)
-      const score = oh * 100 + Math.abs(f - 0.5) * 10
-      if (score < bestScore) {
-        bestScore = score
-        chosen = { x: rx, y: ry, w: lw, h: lh, text: displayText, fullText, leader: null }
-      }
-      if (oh === 0) break
-    }
-
-    if (!chosen || bestScore >= 100) {
-      const anchor = pointAtFrac(re.pts, 0.5)
-      for (const dy of [-24, 24, -46, 46, -68, 68]) {
-        let rx = anchor.x - lw / 2
-        if (!re.isSkip) rx = Math.max(re.x1 + 2, Math.min(re.x2 - lw - 2, rx))
-        const ry = anchor.y + dy - lh / 2
-        if (hitsCardsOrLabels(rx, ry)) continue
-        const oh = otherEdgeHitCount(rx, ry)
-        const score = oh * 100 + Math.abs(dy) * 0.5 + 15
-        if (score < bestScore) {
-          bestScore = score
-          chosen = {
-            x: rx,
-            y: ry,
-            w: lw,
-            h: lh,
-            text: displayText,
-            fullText,
-            leader: { x1: anchor.x, y1: anchor.y, x2: rx + lw / 2, y2: ry + lh / 2 },
-          }
-        }
-        if (oh === 0) break
-      }
-    }
-
-    if (!chosen) {
-      const anchor = pointAtFrac(re.pts, 0.5)
-      let rx = anchor.x - lw / 2
-      if (!re.isSkip) rx = Math.max(re.x1 + 2, Math.min(re.x2 - lw - 2, rx))
-      chosen = { x: rx, y: anchor.y - lh / 2, w: lw, h: lh, text: displayText, fullText, leader: null }
-    }
-
-    placedLabels.push(chosen)
-    return { edge: e, pts: re.pts, isSkip: re.isSkip, labelBox: chosen }
   })
-
-  const maxX = Math.max(360, curX - gutter + 20)
-  const maxY = Math.max(
-    140,
-    globalMaxY + (botLane > 0 ? 22 + botLane * 24 : 18),
-    ...placedLabels.map((l) => l.y + l.h + 14),
-  )
-
-  return { columns, nodeRects, edgeGeoms, bounds: { maxX, maxY }, cardW, gutter }
+  if (loops.at(-1)?.length) x += 36
+  return { columns, nodeRects, edgeGeoms, bounds: { maxX: x + 8, maxY: top + height + 2 }, cardW, gutter }
 }
 
 // =============================================================================
@@ -947,7 +927,7 @@ export function layoutTopologyGraph(
 export function resolveUserEdgeDisplay(
   eg: LayoutEdgeGeom,
   activeUser: TopologySourceUser | null,
-  gutter: number,
+  _gutter: number,
   measureFn?: (t: string, b: boolean) => number,
 ): ResolvedEdgeDisplay {
   const e = eg.edge
@@ -982,19 +962,14 @@ export function resolveUserEdgeDisplay(
   const hasFault = effStatus === 'down'
   const isBold = effStatus === 'down' || effStatus === 'degraded'
   const iconRes = hasFault ? 22 : 10
-  const maxPW = Math.max(eg.labelBox.w, gutter - 4)
+  const maxPW = eg.labelBox.w
   const maxTW = Math.max(48, maxPW - iconRes - 12)
   const effText = fitLabelText(effFullText, maxTW, isBold, measure)
-  const mW = measure(effText, isBold)
-  const newW = Math.min(maxPW, Math.max(64, Math.ceil(mW + iconRes + 16)))
-  const cx = eg.labelBox.x + eg.labelBox.w / 2
 
   return {
     status: effStatus,
     labelBox: {
       ...eg.labelBox,
-      x: cx - newW / 2,
-      w: newW,
       text: effText,
       fullText: effFullText,
     },

@@ -204,63 +204,6 @@ export function TopologyGraphView({
     [servers, visibleEdges, allLinks, extEntries, extTargetLinksByServer, tracePath, hasFilter],
   )
 
-  const layout = useMemo(() => {
-    // fontReadyTick triggers re-measurement after webfont finishes loading
-    void fontReadyTick
-    return layoutTopologyGraph(
-      columns,
-      visibleEdges,
-      extByTargetSrv,
-      srvErrCounts,
-      srvWarnCounts,
-      { showSources, extTargetLinksByServer, measureTextPx: measureCanvasLabelPx },
-    )
-  }, [columns, visibleEdges, extByTargetSrv, srvErrCounts, srvWarnCounts, showSources, extTargetLinksByServer, fontReadyTick])
-
-  // Track stage container width via ResizeObserver (never resets user scroll!)
-  useEffect(() => {
-    const el = stageRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const update = () => {
-      if (el.clientWidth > 0) setStageWidth(el.clientWidth)
-      setHasMoreRight(
-        el.scrollWidth > el.clientWidth + 4 && el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
-      )
-    }
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const effectiveScale = useMemo(() => {
-    if (customScale != null) return customScale
-    const fitW = (stageWidth - 24) / Math.max(200, layout.bounds.maxX)
-    return Math.max(MIN_READABLE_SCALE, Math.min(1.04, fitW))
-  }, [customScale, stageWidth, layout.bounds.maxX])
-
-  const scaledW = Math.ceil(layout.bounds.maxX * effectiveScale)
-  const scaledH = Math.ceil(layout.bounds.maxY * effectiveScale)
-  const stageH = Math.max(180, Math.min(580, scaledH + 16))
-  const padX = Math.max(12, Math.floor((stageWidth - scaledW) / 2))
-  const padY = Math.max(6, Math.floor((stageH - scaledH) / 2))
-
-  const hasFoldBanner = foldedNormalCount > 0 || (expandAllEdges && allMergedEdges.length > 22)
-  const extraBottomH = (hasFoldBanner ? 40 : 0) + (standaloneServers.length > 0 ? 44 : 0)
-  const sidePanelMaxH = Math.max(340, stageH + extraBottomH)
-
-  const updateScrollHint = useCallback(() => {
-    const el = stageRef.current
-    if (!el) return
-    setHasMoreRight(
-      el.scrollWidth > el.clientWidth + 4 && el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
-    )
-  }, [])
-
-  useEffect(() => {
-    updateScrollHint()
-  }, [scaledW, stageWidth, showSources, showDests, selected, panelCollapsed, updateScrollHint])
-
   const sourceUsers = useMemo(() => sourcesData?.users ?? [], [sourcesData?.users])
   const activeUserId = hoveredUserId ?? (selected?.kind === 'user' ? selected.userId : null)
   const activeUser: TopologySourceUser | null = useMemo(
@@ -313,6 +256,75 @@ export function TopologyGraphView({
         activeUserExtIds: extIds,
       }
     }, [activeUser, linkMap])
+
+  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight)
+  useEffect(() => {
+    const resize = () => setViewportHeight(window.innerHeight)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
+
+  const compact = stageWidth < 920
+  const layout = useMemo(() => {
+    // fontReadyTick triggers re-measurement after webfont finishes loading
+    void fontReadyTick
+    const hintServerIds = new Set(activeUserAmbigRelayIds)
+    if (activeUserEntrySrvId != null) hintServerIds.add(activeUserEntrySrvId)
+    return layoutTopologyGraph(
+      columns,
+      visibleEdges,
+      extByTargetSrv,
+      srvErrCounts,
+      srvWarnCounts,
+      { compact, hintServerIds, extTargetLinksByServer, measureTextPx: measureCanvasLabelPx },
+    )
+  }, [columns, visibleEdges, extByTargetSrv, srvErrCounts, srvWarnCounts, compact, activeUserEntrySrvId, activeUserAmbigRelayIds, extTargetLinksByServer, fontReadyTick])
+
+  // Track stage container width via ResizeObserver (never resets user scroll!)
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = () => {
+      if (el.clientWidth > 0) setStageWidth(el.clientWidth)
+      setHasMoreRight(
+        el.scrollWidth > el.clientWidth + 4 && el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+      )
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const maxStageH = Math.max(580, viewportHeight - 200)
+  const effectiveScale = useMemo(() => {
+    if (customScale != null) return customScale
+    const fitW = (stageWidth - 24) / Math.max(200, layout.bounds.maxX)
+    const fitH = (maxStageH - 16) / layout.bounds.maxY
+    return Math.min(1.04, Math.max(0.74, fitH), Math.max(0.1, fitW))
+  }, [customScale, stageWidth, layout.bounds.maxX, layout.bounds.maxY, maxStageH])
+
+  const scaledW = Math.ceil(layout.bounds.maxX * effectiveScale)
+  const scaledH = Math.ceil(layout.bounds.maxY * effectiveScale)
+  const stageH = Math.max(showSources || showDests || selected ? 340 : 180, Math.min(maxStageH, scaledH + 16))
+  const padX = Math.max(12, Math.floor((stageWidth - scaledW) / 2))
+  const padY = Math.max(6, Math.floor((stageH - scaledH) / 2))
+
+  const hasFoldBanner = foldedNormalCount > 0 || (expandAllEdges && allMergedEdges.length > 22)
+  const extraBottomH = (hasFoldBanner ? 40 : 0) + (standaloneServers.length > 0 ? 44 : 0)
+  const sidePanelMaxH = Math.max(340, stageH + extraBottomH)
+
+  const updateScrollHint = useCallback(() => {
+    const el = stageRef.current
+    if (!el) return
+    setHasMoreRight(
+      el.scrollWidth > el.clientWidth + 4 && el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
+    )
+  }, [])
+
+  useEffect(() => {
+    updateScrollHint()
+  }, [scaledW, stageWidth, showSources, showDests, selected, panelCollapsed, updateScrollHint])
 
   // Auto-scroll ONLY when selection changes (NOT during 5s background refresh!)
   useEffect(() => {
@@ -377,6 +389,41 @@ export function TopologyGraphView({
   const selNodeId = selected?.kind === 'server' ? selected.serverId : null
   const selExtId = selected?.kind === 'ext' ? selected.extEntryId : null
   const selEdgeKey = selected?.kind === 'edge' ? selected.edgeKey : null
+
+  type Target = { node: number } | { edge: string }
+  const [hover, setHover] = useState<Target | null>(null)
+  const [focus, setFocus] = useState<Target | null>(null)
+  const interaction = (target: Target) => ({
+    onMouseEnter: () => setHover(target),
+    onMouseLeave: () => setHover(null),
+    onFocus: (event: React.FocusEvent) => {
+      if (event.target.matches(':focus-visible')) setFocus(target)
+    },
+    onBlur: () => setFocus(null),
+  })
+  const highlighted = useMemo(() => {
+    const target = hover ?? focus ?? (selEdgeKey ? { edge: selEdgeKey } : selNodeId != null ? { node: selNodeId } : null)
+    if (!target || activeUser) return null
+    const edges = new Set<string>()
+    const nodes = new Set<number>()
+    const selectedEdge = 'edge' in target ? visibleEdges.find(e => e.key === target.edge) : null
+    if (selectedEdge) edges.add(selectedEdge.key)
+    // Walk upstream and downstream separately, never turning into sibling branches.
+    for (const upstream of [true, false]) {
+      const start = 'node' in target ? target.node : upstream ? selectedEdge?.fromServerId : selectedEdge?.toServerId
+      if (start == null || !layout.nodeRects.has(start)) return null
+      const queue = new Set([start])
+      for (const id of queue) {
+        nodes.add(id)
+        for (const e of visibleEdges) {
+          if (id !== (upstream ? e.toServerId : e.fromServerId)) continue
+          edges.add(e.key)
+          queue.add(upstream ? e.fromServerId : e.toServerId)
+        }
+      }
+    }
+    return { edges, nodes }
+  }, [hover, focus, selEdgeKey, selNodeId, activeUser, visibleEdges, layout])
 
   const statusPillStyle = (st: TopologyLinkStatus, isSel: boolean) => {
     const bg =
@@ -457,7 +504,7 @@ export function TopologyGraphView({
               size="xs"
               aria-label="缩小"
               onClick={() =>
-                setCustomScale(Math.max(MIN_READABLE_SCALE, effectiveScale * 0.9))
+                setCustomScale(Math.max(Math.min(MIN_READABLE_SCALE, effectiveScale), effectiveScale * 0.9))
               }
             >
               <Minus className="size-3.5" />
@@ -566,9 +613,9 @@ export function TopologyGraphView({
                 data-stage-bg="1"
                 style={{
                   width: `${Math.max(stageWidth, scaledW + 24)}px`,
-                  height: `${Math.max(stageH, scaledH + 20)}px`,
+                  height: `${Math.max(stageH, scaledH + 16)}px`,
                 }}
-                className="relative min-h-full min-w-full"
+                className="relative min-h-full min-w-full overflow-clip"
               >
                 <div
                   data-testid="topology-graph-world"
@@ -583,7 +630,7 @@ export function TopologyGraphView({
                     width={layout.bounds.maxX}
                     height={layout.bounds.maxY}
                     className="pointer-events-none absolute left-0 top-0 overflow-visible"
-                    aria-hidden="true"
+                    aria-label="拓扑线路"
                   >
                     <defs>
                       {(['ok', 'degraded', 'down', 'unknown', 'disabled'] as const).map((st) => (
@@ -602,7 +649,7 @@ export function TopologyGraphView({
                       ))}
                     </defs>
 
-                    {/* Layer 1: Polylines */}
+                    {/* Layer 1: Curves */}
                     <g>
                       {layout.edgeGeoms.map((eg) => {
                         const e = eg.edge
@@ -613,35 +660,38 @@ export function TopologyGraphView({
                           measureCanvasLabelPx,
                         )
                         const col = linkStatusStrokeVar(effStatus)
-                        const isSel = selEdgeKey === e.key
-                        const isRel =
-                          selNodeId == null ||
-                          e.fromServerId === selNodeId ||
-                          e.toServerId === selNodeId
-                        const op =
-                          (selEdgeKey && !isSel) ||
-                          (selNodeId != null && !isRel) ||
-                          (activeUser && !isUserRelated)
-                            ? 0.2
-                            : 1
+                        const isSel = highlighted?.edges.has(e.key) ?? false
+                        const op = (highlighted && !isSel) || !isUserRelated ? 0.18 : 1
                         const dash =
                           effStatus === 'unknown'
                             ? '5 4'
                             : effStatus === 'disabled'
                               ? '2 3'
                               : undefined
-                        const d = eg.pts
-                          .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                          .join(' ')
+                        const start = eg.curves[0][0]
+                        const box = eg.labelBox
+                        const d = `M${start.x},${start.y}` + eg.curves.map(([p, a, b, end]) => {
+                          // Leave a real gap even when the pill is translucent. Only the last
+                          // subpath ends with an arrow; the pill handles clicks in the gap.
+                          if (p.y === box.y + box.h / 2 && p.y === end.y &&
+                              Math.min(p.x, end.x) <= box.x && Math.max(p.x, end.x) >= box.x + box.w) {
+                            const left = box.x, right = left + box.w
+                            return ` H${p.x < end.x ? left : right} M${p.x < end.x ? right : left},${end.y} H${end.x}`
+                          }
+                          return ` C${a.x},${a.y} ${b.x},${b.y} ${end.x},${end.y}`
+                        }).join('')
 
                         return (
                           <g key={`line-${e.key}`} opacity={op} data-edge-status={effStatus}>
                             <path
                               d={d}
                               fill="none"
+                              {...interaction({ edge: e.key })}
+                              data-testid={`edge-hit-${e.key}`}
                               stroke="transparent"
                               strokeWidth={12}
-                              className="pointer-events-stroke cursor-pointer"
+                              pointerEvents="stroke"
+                              className="cursor-pointer"
                               onClick={(ev) => {
                                 ev.stopPropagation()
                                 onSelect({
@@ -659,17 +709,6 @@ export function TopologyGraphView({
                               strokeDasharray={dash}
                               markerEnd={`url(#topo-arr-${effStatus})`}
                             />
-                            {eg.labelBox.leader && (
-                              <line
-                                x1={eg.labelBox.leader.x1}
-                                y1={eg.labelBox.leader.y1}
-                                x2={eg.labelBox.leader.x2}
-                                y2={eg.labelBox.leader.y2}
-                                stroke={col}
-                                strokeWidth={1}
-                                strokeDasharray="2 2"
-                              />
-                            )}
                           </g>
                         )
                       })}
@@ -689,17 +728,8 @@ export function TopologyGraphView({
                           layout.gutter,
                           measureCanvasLabelPx,
                         )
-                        const isSel = selEdgeKey === e.key
-                        const isRel =
-                          selNodeId == null ||
-                          e.fromServerId === selNodeId ||
-                          e.toServerId === selNodeId
-                        const op =
-                          (selEdgeKey && !isSel) ||
-                          (selNodeId != null && !isRel) ||
-                          (activeUser && !isUserRelated)
-                            ? 0.2
-                            : 1
+                        const isSel = highlighted?.edges.has(e.key) ?? false
+                        const op = (highlighted && !isSel) || !isUserRelated ? 0.18 : 1
                         const { bg, bd, fg } = statusPillStyle(effStatus, isSel)
                         const hasFault = effStatus === 'down'
                         const textX = hasFault ? lb.x + 20 + (lb.w - 24) / 2 : lb.x + lb.w / 2
@@ -707,6 +737,15 @@ export function TopologyGraphView({
                         return (
                           <g
                             key={`lbl-${e.key}`}
+                            {...interaction({ edge: e.key })}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${srvMap.get(e.fromServerId)?.name} 到 ${srvMap.get(e.toServerId)?.name}：${lb.fullText}`}
+                            onKeyDown={(ev) => {
+                              if (ev.key !== 'Enter' && ev.key !== ' ') return
+                              ev.preventDefault()
+                              onSelect({ kind: 'edge', edgeKey: e.key, activeLinkId: e.primary.id })
+                            }}
                             opacity={op}
                             data-testid={`edge-label-${e.key}`}
                             data-eff-status={effStatus}
@@ -786,13 +825,7 @@ export function TopologyGraphView({
                     const ownWarn = s.online && s.alerts.length > 0
                     const errCnt = srvErrCounts.get(s.id) ?? 0
                     const warnCnt = srvWarnCounts.get(s.id) ?? 0
-                    const dimByEdge =
-                      selEdgeKey != null &&
-                      !visibleEdges.some(
-                        (e) =>
-                          e.key === selEdgeKey &&
-                          (e.fromServerId === s.id || e.toServerId === s.id),
-                      )
+                    const dimByEdge = highlighted && !highlighted.nodes.has(s.id)
                     const dimByUser = activeUserSrvSet != null && !activeUserSrvSet.has(s.id)
                     const isUserEntryHere = activeUserEntrySrvId === s.id
                     const isAmbigRelayHere = activeUserAmbigRelayIds.has(s.id)
@@ -809,6 +842,7 @@ export function TopologyGraphView({
                         key={s.id}
                         role="button"
                         tabIndex={0}
+                        {...interaction({ node: s.id })}
                         data-testid={`server-card-${s.id}`}
                         style={{
                           left: `${r.x}px`,
@@ -827,13 +861,13 @@ export function TopologyGraphView({
                           }
                         }}
                         className={cn(
-                          'absolute flex flex-col justify-center gap-[3px] overflow-hidden rounded-[8px] border bg-card px-2.5 py-[7px] shadow-[var(--shadow-card)] transition-all cursor-pointer select-text',
+                          'absolute flex flex-col justify-center gap-[2px] overflow-hidden rounded-[8px] border bg-card px-2 py-[4px] shadow-[var(--shadow-card)] cursor-pointer select-text',
                           !s.online
                             ? 'border-dashed border-border-strong opacity-70 shadow-[inset_3px_0_0_var(--muted-subtle)]'
                             : ownWarn
                               ? 'border-warning-border shadow-[inset_3px_0_0_var(--warning)]'
                               : 'border-border-strong hover:border-primary',
-                          isSel && 'border-primary ring-2 ring-primary-border',
+                          (isSel || highlighted?.nodes.has(s.id)) && 'border-primary ring-2 ring-primary-border',
                           (dimByEdge || dimByUser) && 'opacity-25',
                         )}
                       >
@@ -936,7 +970,7 @@ export function TopologyGraphView({
                           </span>
                         </div>
 
-                        <div className="flex min-w-0 items-center justify-between gap-1 text-[11px] leading-snug text-muted-foreground">
+                        <div className="flex min-w-0 items-center justify-between gap-1 text-[11px] leading-snug tracking-[-0.02em] text-muted-foreground">
                           <span className="tabular-mono truncate">
                             {s.online && (s.up_bps != null || s.down_bps != null)
                               ? `↑${fmtBpsShort(s.up_bps)} ↓${fmtBpsShort(s.down_bps)}`
@@ -944,7 +978,7 @@ export function TopologyGraphView({
                           </span>
                           <span className="tabular-mono shrink-0">
                             {s.online
-                              ? `CPU ${s.cpu_percent != null ? `${Math.round(s.cpu_percent)}%` : '—'} 内存 ${s.mem_percent != null ? `${Math.round(s.mem_percent)}%` : '—'}`
+                              ? `CPU${s.cpu_percent != null ? `${Math.round(s.cpu_percent)}%` : '—'} 内存${s.mem_percent != null ? `${Math.round(s.mem_percent)}%` : '—'}`
                               : '—'}
                           </span>
                         </div>
