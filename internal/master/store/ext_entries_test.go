@@ -187,9 +187,9 @@ func TestMigration00014PreservesPlanSubNodesAndRoundtrip(t *testing.T) {
 		t.Fatalf("insert external plan_sub_node: %v", err)
 	}
 
-	// Down (14 -> 13)
-	if _, err := p.Down(ctx); err != nil {
-		t.Fatalf("down 14 -> 13: %v", err)
+	// Down (latest -> 13)
+	if _, err := p.DownTo(ctx, 13); err != nil {
+		t.Fatalf("down -> 13: %v", err)
 	}
 	assertFKClean(rawDB)
 	if gotSN := readSubNodes(rawDB); !reflect.DeepEqual(gotSN, wantSN) {

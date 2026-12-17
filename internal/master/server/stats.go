@@ -163,7 +163,9 @@ func (s *Server) handleStatsSubNodes(w http.ResponseWriter, r *http.Request) {
 		sn := snList[i]
 		disabled := !sn.InboundEnabled || !sn.LandingNodeEnabled ||
 			(sn.Kind == store.SubNodeKindRelay && (!sn.ForwardEnabled || !sn.RelayNodeEnabled)) ||
-			(sn.Kind == store.SubNodeKindExternal && (!sn.ExtEntryEnabled || (sn.ExtEntryTargetForwardID != nil && (!sn.ForwardEnabled || !sn.RelayNodeEnabled))))
+			(sn.Kind == store.SubNodeKindExternal && (!sn.ExtEntryEnabled ||
+				(sn.ExtEntryTargetForwardID != nil && (!sn.ForwardEnabled || !sn.RelayNodeEnabled)) ||
+				(sn.ExtEntryUserID != nil && *sn.ExtEntryUserID > 0 && sn.InboundPortEnd <= sn.InboundPort)))
 		// 已隐藏或已停用的订阅节点仅在有用量时列出并标记
 		if (!sn.Visible || disabled) && st.Up+st.Down == 0 {
 			continue

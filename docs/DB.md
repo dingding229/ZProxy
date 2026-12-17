@@ -188,3 +188,16 @@ user_plans (1) ──< user_plan_usage (N)          [ON DELETE CASCADE]
 - `item_key TEXT NOT NULL`（稳定节点键：ZProxy 直连 `zp:d:<inbound_id>`、中转 `zp:r:<inbound_id>:<forward_id>`；外部节点 `ext:<source_id>:<fingerprint>`）
 - `position INTEGER NOT NULL`
 - 主键 `(user_id, item_key)`，索引 `idx_user_sub_order_user_pos(user_id, position ASC)`。
+
+---
+
+## 迁移 00014 & 00015：外部入口与单用户绑定（`00014_ext_entries.sql`、`00015_ext_entry_user.sql`）
+
+- **`ext_entries`**：存储未安装 Agent 的外部服务器转发入口。
+  - `id INTEGER PRIMARY KEY AUTOINCREMENT`
+  - `inbound_id INTEGER NULL REFERENCES inbounds(id) ON DELETE CASCADE`
+  - `forward_id INTEGER NULL REFERENCES forwards(id) ON DELETE CASCADE`（与 `inbound_id` 二选一非空）
+  - `user_id INTEGER NULL REFERENCES users(id) ON DELETE CASCADE`（迁移 `00015` 新增；`NULL` 表示整段转发，非空表示仅转发该用户在端口段落地入站上的独占端口；删除用户时级联删除）
+  - `name`、`host`、`port`（`1..65535`）、`source_ips`、`enabled`、`remark`、`created_at`、`updated_at`
+  - 索引：`idx_ext_entries_inbound_host_port`、`idx_ext_entries_forward_host_port`、`idx_ext_entries_inbound_id`、`idx_ext_entries_forward_id`、`idx_ext_entries_user_id (user_id) WHERE user_id IS NOT NULL`。
+- **`sub_nodes`**：扩展 `kind` 支持 `'external'` 并新增 `ext_entry_id INTEGER NULL REFERENCES ext_entries(id) ON DELETE CASCADE` 与唯一索引 `idx_sub_nodes_external_entry`。

@@ -84,6 +84,8 @@ type SubNode struct {
 	ExtEntryPortEnd         int     `json:"ext_entry_port_end,omitempty"`
 	ExtEntryEnabled         bool    `json:"ext_entry_enabled,omitempty"`
 	ExtEntryTargetForwardID *int64  `json:"ext_entry_target_forward_id,omitempty"`
+	ExtEntryUserID          *int64  `json:"ext_entry_user_id,omitempty"`
+	ExtEntryUserName        string  `json:"ext_entry_user_name,omitempty"`
 	PlanIDs                 []int64 `json:"plan_ids"`
 	UserPort                int     `json:"user_port,omitempty"`
 	MappedPort              int     `json:"mapped_port,omitempty"`
@@ -109,17 +111,18 @@ SELECT sn.id, sn.kind, sn.inbound_id, sn.forward_id, sn.ext_entry_id, sn.name, s
        i.tag, i.name, i.protocol, i.port, i.settings_json, i.enabled,
        COALESCE(rn.id, 0), COALESCE(rn.name, ''), COALESCE(rn.address, ''), COALESCE(rn.enabled, 0),
        COALESCE(f.name, ''), COALESCE(f.port, 0), COALESCE(f.port_span, 1), COALESCE(f.enabled, 0),
-       COALESCE(ee.name, ''), COALESCE(ee.host, ''), COALESCE(ee.port, 0), COALESCE(ee.enabled, 0), ee.forward_id
+       COALESCE(ee.name, ''), COALESCE(ee.host, ''), COALESCE(ee.port, 0), COALESCE(ee.enabled, 0), ee.forward_id, ee.user_id, COALESCE(eeu.name, '')
   FROM sub_nodes sn
   JOIN inbounds i ON i.id = sn.inbound_id
   JOIN nodes ln ON ln.id = i.node_id
   LEFT JOIN ext_entries ee ON ee.id = sn.ext_entry_id
+  LEFT JOIN users eeu ON eeu.id = ee.user_id
   LEFT JOIN forwards f ON f.id = COALESCE(sn.forward_id, ee.forward_id)
   LEFT JOIN nodes rn ON rn.id = f.node_id`
 
 func scanSubNode(scan func(...any) error) (SubNode, error) {
 	var sn SubNode
-	var fwdID, extEntryID, extTargetFwdID sql.NullInt64
+	var fwdID, extEntryID, extTargetFwdID, extUserID sql.NullInt64
 	var visible, lnEnabled, inbEnabled, rnEnabled, fwdEnabled, extEnabled int
 	var fwdSpan int
 	err := scan(
@@ -128,7 +131,7 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 		&sn.InboundTag, &sn.InboundName, &sn.InboundProtocol, &sn.InboundPort, &sn.InboundSettings, &inbEnabled,
 		&sn.RelayNodeID, &sn.RelayNodeName, &sn.RelayNodeAddress, &rnEnabled,
 		&sn.ForwardName, &sn.ForwardPort, &fwdSpan, &fwdEnabled,
-		&sn.ExtEntryName, &sn.ExtEntryHost, &sn.ExtEntryPort, &extEnabled, &extTargetFwdID,
+		&sn.ExtEntryName, &sn.ExtEntryHost, &sn.ExtEntryPort, &extEnabled, &extTargetFwdID, &extUserID, &sn.ExtEntryUserName,
 	)
 	if err != nil {
 		return SubNode{}, err
@@ -145,6 +148,10 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 		v := extTargetFwdID.Int64
 		sn.ExtEntryTargetForwardID = &v
 	}
+	if extUserID.Valid {
+		v := extUserID.Int64
+		sn.ExtEntryUserID = &v
+	}
 	sn.Visible = visible != 0
 	sn.LandingNodeEnabled = lnEnabled != 0
 	sn.InboundEnabled = inbEnabled != 0
@@ -160,12 +167,14 @@ func scanSubNode(scan func(...any) error) (SubNode, error) {
 	}
 	if sn.Kind == SubNodeKindExternal && sn.ExtEntryPort > 0 {
 		span := 1
-		if sn.ExtEntryTargetForwardID != nil {
-			if fwdSpan > 1 {
-				span = fwdSpan
+		if sn.ExtEntryUserID == nil || *sn.ExtEntryUserID <= 0 {
+			if sn.ExtEntryTargetForwardID != nil {
+				if fwdSpan > 1 {
+					span = fwdSpan
+				}
+			} else if sn.InboundPortEnd > sn.InboundPort {
+				span = sn.InboundPortEnd - sn.InboundPort + 1
 			}
-		} else if sn.InboundPortEnd > sn.InboundPort {
-			span = sn.InboundPortEnd - sn.InboundPort + 1
 		}
 		if span > 1 {
 			endPort := sn.ExtEntryPort + span - 1

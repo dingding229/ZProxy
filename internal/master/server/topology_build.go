@@ -489,6 +489,9 @@ func buildTopologyGraph(in topologyBuildInput) *topologyBuiltGraph {
 						landingSrvID = sn.LandingNodeID
 					}
 					landingPort := ext.LandingInboundPort
+					if ext.UserID != nil && *ext.UserID > 0 && ext.UserPort > 0 {
+						landingPort = ext.UserPort
+					}
 					if landingPort <= 0 {
 						landingPort = sn.InboundPort
 					}
@@ -958,6 +961,9 @@ func buildTopologyGraph(in topologyBuildInput) *topologyBuiltGraph {
 			for _, sn := range sns {
 				snIDs = append(snIDs, sn.ID)
 				for _, u := range in.SubNodeUsers[sn.ID] {
+					if ee.UserID != nil && *ee.UserID > 0 && u.ID != *ee.UserID {
+						continue
+					}
 					userMap[u.ID] = u.Name
 				}
 			}
@@ -2037,6 +2043,22 @@ func round2Float(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
+// filterExtEntriesForUser 过滤出允许归属给 userID 的外部入口：
+// 绑定单个用户的入口只能归属给该用户；未绑定用户的整段入口可归属给任意用户。
+func filterExtEntriesForUser(exts []store.ExtEntry, userID int64) []store.ExtEntry {
+	if len(exts) == 0 {
+		return nil
+	}
+	var out []store.ExtEntry
+	for _, e := range exts {
+		if e.UserID != nil && *e.UserID > 0 && *e.UserID != userID {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // preferEnabledExtEntries 在同一 IP 同时匹配启用与停用的外部入口时优先仅保留启用入口，避免不必要的 ambiguous；
 // 若全部为已停用入口则全部保留，确保停用入口的流量仍识别为 hidden_ext 而非访客 IP。
 func preferEnabledExtEntries(exts []store.ExtEntry) []store.ExtEntry {
@@ -2137,6 +2159,7 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 	// 记录每个 (user, firstHop, subNode) 是否已通过第一跳 live 或 recent 解释，避免多条落地连接重复累加第一跳连接数
 	resolvedUserCand := make(map[userCandKey]bool)
 	explainedUserCand := make(map[userCandKey]bool)
+	recentExtOnlyUserCand := make(map[userCandKey]bool)
 
 	// 只遍历落地代理连接（UserID > 0、非 fwd-* 且非链式出站服务器间转接），确保同一连接绝不重复计数
 	for landingNodeID, samples := range snap.ConnsByNode {
@@ -2186,21 +2209,23 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 			}
 
 			if len(matchedRelayServers) == 0 {
-				// 检查来源 IP 是否属于指向本落地入站（或服务器）的启用外部入口（中转判定已优先于本分支）
-				var matchedExts []store.ExtEntry
+				// 检查来源 IP 是否属于指向本落地入站（或服务器）的任何外部入口（中转判定已优先于本分支）。
+				// 只要命中该目标的外部入口，绝不能把外部服务器 IP 当成普通访客 IP 输出；
+				// 若没有可归属给当前用户的入口，仍记 hidden_ext，但不关联具体入口、链路和订阅节点。
+				var rawExts []store.ExtEntry
 				if hasSrcIP {
 					if hasInb {
-						matchedExts = preferEnabledExtEntries(g.ExtEntriesByInboundIP[inb.ID][srcAddr])
+						rawExts = g.ExtEntriesByInboundIP[inb.ID][srcAddr]
 					} else {
 						for _, ee := range g.ExtEntriesByTargetIP[landingNodeID][srcAddr] {
 							if ee.InboundID != nil && *ee.InboundID > 0 {
-								matchedExts = append(matchedExts, ee)
+								rawExts = append(rawExts, ee)
 							}
 						}
-						matchedExts = preferEnabledExtEntries(matchedExts)
 					}
 				}
-				if len(matchedExts) > 0 {
+				if len(rawExts) > 0 {
+					matchedExts := preferEnabledExtEntries(filterExtEntriesForUser(rawExts, c.UserID))
 					ua.HasExtEntry = true
 					var (
 						extLinkIDs []string
@@ -2370,6 +2395,7 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 					}
 					if len(relevantConns) > 0 {
 						allExt := true
+						hasUnattributableExt := false
 						matchedExtByID := make(map[int64]store.ExtEntry)
 						for _, fc := range relevantConns {
 							fcAddr, _, ok := parseIPFromAddr(fc.Conn.Source)
@@ -2382,25 +2408,34 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 								allExt = false
 								break
 							}
-							exts := preferEnabledExtEntries(g.ExtEntriesByForwardIP[uniqueCand.FirstForwardID][fcAddr])
-							if len(exts) == 0 {
+							rawExts := g.ExtEntriesByForwardIP[uniqueCand.FirstForwardID][fcAddr]
+							if len(rawExts) == 0 {
 								allExt = false
 								break
+							}
+							exts := preferEnabledExtEntries(filterExtEntriesForUser(rawExts, c.UserID))
+							if len(exts) == 0 {
+								hasUnattributableExt = true
+								continue
 							}
 							for _, ee := range exts {
 								matchedExtByID[ee.ID] = ee
 							}
 						}
-						if allExt && len(matchedExtByID) > 0 {
+						if allExt {
 							viaExtAll = true
-							matchedList := make([]store.ExtEntry, 0, len(matchedExtByID))
-							for _, ee := range matchedExtByID {
-								matchedList = append(matchedList, ee)
-							}
-							matchedList = preferEnabledExtEntries(matchedList)
-							if len(matchedList) == 1 {
-								eeCopy := matchedList[0]
-								viaExtUniqueEntry = &eeCopy
+							if !hasUnattributableExt && len(matchedExtByID) > 0 {
+								matchedList := make([]store.ExtEntry, 0, len(matchedExtByID))
+								for _, ee := range matchedExtByID {
+									matchedList = append(matchedList, ee)
+								}
+								matchedList = preferEnabledExtEntries(matchedList)
+								if len(matchedList) == 1 {
+									eeCopy := matchedList[0]
+									viaExtUniqueEntry = &eeCopy
+								} else {
+									viaExtAmbig = true
+								}
 							} else {
 								viaExtAmbig = true
 							}
@@ -2507,9 +2542,11 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 							}
 							hasFirstHopLive = true
 							fcAddr, fcIP, hasIP := parseIPFromAddr(fc.Conn.Source)
-							// 外部入口 IP（且非自有中转服务器）→ hidden_ext
+							// 外部入口 IP（且非自有中转服务器）→ 始终记为 hidden_ext，绝不按访客 IP 输出；
+							// 仅当存在唯一可归属给当前用户的入口时才关联对应订阅节点。
 							if hasIP && len(g.RelayIPsToServer[uniqueCand.FirstServerID][fcAddr]) == 0 {
-								if exts := preferEnabledExtEntries(g.ExtEntriesByForwardIP[uniqueCand.FirstForwardID][fcAddr]); len(exts) > 0 {
+								if rawExts := g.ExtEntriesByForwardIP[uniqueCand.FirstForwardID][fcAddr]; len(rawExts) > 0 {
+									exts := preferEnabledExtEntries(filterExtEntriesForUser(rawExts, c.UserID))
 									liveExtCnt++
 									ua.HasExtEntry = true
 									sk := sourceKey{Kind: "hidden_ext", IP: ""}
@@ -2592,10 +2629,38 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 							if nextStartPort > 0 && userOffset >= 0 && (firstFwd.PortSpan <= 1 || userOffset < firstFwd.PortSpan) {
 								expectedDstPort := nextStartPort + userOffset
 								if resolveUserIDByForwardOffset(rangeStart, portToUser, expectedDstPort-nextStartPort) == c.UserID {
-									var recentVisitorCnt int
+									var recentVisitorCnt, recentExtCnt int
 									for _, ev := range g.RecentLogsByFwdDstPort[uniqueCand.FirstForwardID][expectedDstPort] {
 										lgAddr, realIP, ok := parseIPFromAddr(ev.Source)
-										if !ok || realIP == "" || g.isOwnServerOrExtEntryIP(uniqueCand.FirstServerID, lgAddr) {
+										if !ok || realIP == "" {
+											continue
+										}
+										// 命中指向第一跳的外部入口 IP（且非自有中转服务器）→ hidden_ext，不把外部服务器 IP 当访客 IP，
+										// 且仅在唯一可归属给当前用户时才关联订阅节点。
+										if len(g.RelayIPsToServer[uniqueCand.FirstServerID][lgAddr]) == 0 {
+											if rawExts := g.ExtEntriesByForwardIP[uniqueCand.FirstForwardID][lgAddr]; len(rawExts) > 0 {
+												recentExtCnt++
+												ua.HasExtEntry = true
+												exts := preferEnabledExtEntries(filterExtEntriesForUser(rawExts, c.UserID))
+												sk := sourceKey{Kind: "hidden_ext", IP: ""}
+												sa := ua.Sources[sk]
+												if sa == nil {
+													sa = &sourceAcc{Kind: "hidden_ext", SubNodes: make(map[int64]struct{})}
+													ua.Sources[sk] = sa
+												}
+												if len(exts) == 1 {
+													snID := exts[0].SubNodeID
+													if snID <= 0 {
+														snID = g.ExtSubNodeByExtID[exts[0].ID]
+													}
+													if snID > 0 {
+														sa.SubNodes[snID] = struct{}{}
+													}
+												}
+												continue
+											}
+										}
+										if g.isOwnServerOrExtEntryIP(uniqueCand.FirstServerID, lgAddr) {
 											continue
 										}
 										recentVisitorCnt++
@@ -2611,8 +2676,11 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 											sa.SubNodes[uniqueCand.SubNodeID] = struct{}{}
 										}
 									}
-									if recentVisitorCnt > 0 {
+									if recentVisitorCnt > 0 || recentExtCnt > 0 {
 										explained = true
+										if recentExtCnt > 0 && recentVisitorCnt == 0 {
+											recentExtOnlyUserCand[uck] = true
+										}
 									}
 								}
 							}
@@ -2621,6 +2689,18 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 					explainedUserCand[uck] = explained
 				}
 				if explainedUserCand[uck] {
+					if recentExtOnlyUserCand[uck] {
+						if sa := ua.Sources[sourceKey{Kind: "hidden_ext", IP: ""}]; sa != nil {
+							sa.Conns++
+							if connHasRate {
+								sa.Bps += connBps
+								sa.HasRate = true
+							}
+							if c.Start > 0 && (sa.FirstStart == 0 || c.Start < sa.FirstStart) {
+								sa.FirstStart = c.Start
+							}
+						}
+					}
 					continue
 				}
 			}
@@ -2710,7 +2790,7 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 				if sa.LastSeenAt > 0 {
 					dto.LastSeenAt = int64Ptr(sa.LastSeenAt)
 				}
-			} else {
+			} else if sa.Kind != "hidden_ext" || sa.Conns > 0 {
 				dto.Connections = intPtr(sa.Conns)
 				if sa.HasRate {
 					dto.Bps = int64Ptr(sa.Bps)

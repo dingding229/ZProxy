@@ -23,6 +23,7 @@ var (
 	ErrExtEntryDuplicate      = errors.New("store: duplicate ext_entry host and port")
 	ErrExtEntrySameAsTarget   = errors.New("store: ext_entry matches target address and port")
 	ErrExtEntryTargetNotRelay = errors.New("store: forward target is not a relay forward")
+	ErrExtEntryUserNotFound   = errors.New("store: ext_entry bound user not found")
 )
 
 // ExtEntry 表示一条入站或中转转发的外部入口记录及其关联摘要。
@@ -30,6 +31,7 @@ type ExtEntry struct {
 	ID        int64  `json:"id"`
 	InboundID *int64 `json:"inbound_id,omitempty"`
 	ForwardID *int64 `json:"forward_id,omitempty"`
+	UserID    *int64 `json:"user_id,omitempty"`
 	Name      string `json:"name"`
 	Host      string `json:"host"`
 	Port      int    `json:"port"`
@@ -41,6 +43,9 @@ type ExtEntry struct {
 
 	// 关联摘要（JOIN / 解析填充）
 	SubNodeID              int64      `json:"sub_node_id,omitempty"`
+	UserName               string     `json:"user_name,omitempty"`
+	UserPort               int        `json:"user_port"`
+	UserPortUnassigned     bool       `json:"user_port_unassigned"`
 	LandingInboundID       int64      `json:"landing_inbound_id,omitempty"`
 	LandingInboundName     string     `json:"landing_inbound_name,omitempty"`
 	LandingInboundPort     int        `json:"landing_inbound_port,omitempty"`
@@ -68,6 +73,7 @@ type ExtEntry struct {
 type ExtEntryInput struct {
 	InboundID *int64
 	ForwardID *int64
+	UserID    *int64
 	Name      string
 	Host      string
 	Port      int
@@ -81,6 +87,7 @@ type ExtEntrySnapshot struct {
 	ID        int64  `json:"id"`
 	InboundID *int64 `json:"inbound_id,omitempty"`
 	ForwardID *int64 `json:"forward_id,omitempty"`
+	UserID    *int64 `json:"user_id,omitempty"`
 	Name      string `json:"name"`
 	Host      string `json:"host"`
 	Port      int    `json:"port"`
@@ -94,6 +101,7 @@ func makeExtEntrySnapshot(e ExtEntry) ExtEntrySnapshot {
 		ID:        e.ID,
 		InboundID: e.InboundID,
 		ForwardID: e.ForwardID,
+		UserID:    e.UserID,
 		Name:      e.Name,
 		Host:      e.Host,
 		Port:      e.Port,
@@ -108,6 +116,7 @@ type ExtEntrySub struct {
 	ID               int64
 	InboundID        *int64
 	ForwardID        *int64
+	UserID           *int64
 	LandingInboundID int64
 	Name             string
 	Host             string
@@ -265,7 +274,25 @@ func hostEqual(a, b string) bool {
 	return strings.EqualFold(na, nb)
 }
 
-func validateExtEntryTargetTx(ctx context.Context, tx *sql.Tx, inboundID, forwardID *int64, host string, port int) (landingInboundID int64, span int, err error) {
+func normalizeExtEntryUserID(uid *int64) *int64 {
+	if uid == nil || *uid <= 0 {
+		return nil
+	}
+	v := *uid
+	return &v
+}
+
+func sameOptInt64Ptr(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func validateExtEntryTargetTx(ctx context.Context, tx *sql.Tx, inboundID, forwardID, userID *int64, host string, port int, excludeID int64, allowUnassignedBoundUser bool) (landingInboundID int64, span int, err error) {
 	hasInb := inboundID != nil && *inboundID > 0
 	hasFwd := forwardID != nil && *forwardID > 0
 	if hasInb == hasFwd {
@@ -274,6 +301,17 @@ func validateExtEntryTargetTx(ctx context.Context, tx *sql.Tx, inboundID, forwar
 	if port < 1 || port > 65535 {
 		return 0, 0, fmt.Errorf("%w: 外部端口必须在 1-65535 之间", ErrExtEntryInvalid)
 	}
+
+	boundUID := normalizeExtEntryUserID(userID)
+
+	var (
+		landingInb     Inbound
+		targetFullSpan int
+		targetNode     Node
+		targetListen   int
+		targetPublic   int
+		sameErrMsg     string
+	)
 
 	if hasInb {
 		inb, err := getInboundTx(ctx, tx, *inboundID)
@@ -288,53 +326,168 @@ func validateExtEntryTargetTx(ctx context.Context, tx *sql.Tx, inboundID, forwar
 		if sp < 1 {
 			sp = 1
 		}
-		if port+sp-1 > 65535 {
-			return 0, 0, fmt.Errorf("%w: 端口段 %d-%d 超出 65535 上限（当前入站需要连续 %d 个端口）", ErrExtEntryInvalid, port, port+sp-1, sp)
+		landingInb = inb
+		targetFullSpan = sp
+		targetNode = node
+		targetListen = startPort
+		if targetListen <= 0 {
+			targetListen = inb.Port
 		}
-		// 检查是否与原直连节点完全相同
-		targetPort := startPort
-		if targetPort <= 0 {
-			targetPort = inb.Port
+		targetPublic = inb.PublicPort
+		sameErrMsg = "外部地址与端口和目标服务器原直连节点完全相同，无需添加外部入口"
+	} else {
+		f, err := getForwardTx(ctx, tx, *forwardID)
+		if err != nil {
+			return 0, 0, err
 		}
-		if (hostEqual(host, node.Address) || hostEqual(host, node.RelayAddress)) &&
-			(port == targetPort || (inb.PublicPort > 0 && port == inb.PublicPort)) {
-			return 0, 0, fmt.Errorf("%w: 外部地址与端口和目标服务器原直连节点完全相同，无需添加外部入口", ErrExtEntrySameAsTarget)
+		landingID, err := resolveForwardLandingInboundTx(ctx, tx, f.RelayInboundID, f.RelayForwardID)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%w: 无法解析该转发对应的落地入站", ErrExtEntryTargetNotRelay)
 		}
-		return inb.ID, sp, nil
+		if landingID <= 0 {
+			return 0, 0, fmt.Errorf("%w: 普通转发不生成订阅节点，不能添加外部入口", ErrExtEntryTargetNotRelay)
+		}
+		inb, err := getInboundTx(ctx, tx, landingID)
+		if err != nil {
+			return 0, 0, err
+		}
+		relayNode, err := getNodeTx(ctx, tx, f.NodeID)
+		if err != nil {
+			return 0, 0, err
+		}
+		sp := f.PortSpan
+		if sp < 1 {
+			sp = 1
+		}
+		landingInb = inb
+		targetFullSpan = sp
+		targetNode = relayNode
+		targetListen = f.Port
+		targetPublic = f.PublicPort
+		sameErrMsg = "外部地址与端口和该中转节点完全相同，无需添加外部入口"
 	}
 
-	// 目标为转发：必须能够解析到最终落地入站
-	f, err := getForwardTx(ctx, tx, *forwardID)
-	if err != nil {
-		return 0, 0, err
+	effectiveSpan := targetFullSpan
+	checkSameAsTarget := true
+	if boundUID != nil {
+		var existsUID int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ?`, *boundUID).Scan(&existsUID); errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, fmt.Errorf("%w: 指定用户不存在", ErrExtEntryUserNotFound)
+		} else if err != nil {
+			return 0, 0, fmt.Errorf("store: check ext_entry user %d: %w", *boundUID, err)
+		}
+		effectiveSpan = 1
+
+		rangeStart, rangeEnd, _, isRange := RelayInboundPortRange(landingInb)
+		if !isRange {
+			if !allowUnassignedBoundUser {
+				return 0, 0, fmt.Errorf("%w: 只有端口段入站（如 Snell、SS2022 ChaCha20）才支持绑定单个用户", ErrExtEntryInvalid)
+			}
+			checkSameAsTarget = false
+		} else {
+			var userPort int
+			err := tx.QueryRowContext(ctx, `SELECT port FROM user_ports WHERE user_id = ? AND inbound_id = ?`, *boundUID, landingInb.ID).Scan(&userPort)
+			if errors.Is(err, sql.ErrNoRows) {
+				if !allowUnassignedBoundUser {
+					return 0, 0, fmt.Errorf("%w: 该用户尚未分配到此入站的端口", ErrExtEntryInvalid)
+				}
+				checkSameAsTarget = false
+			} else if err != nil {
+				return 0, 0, fmt.Errorf("store: query user_port for user %d inbound %d: %w", *boundUID, landingInb.ID, err)
+			} else if userPort < rangeStart || userPort > rangeEnd {
+				if !allowUnassignedBoundUser {
+					return 0, 0, fmt.Errorf("%w: 该用户尚未分配到此入站的端口", ErrExtEntryInvalid)
+				}
+				checkSameAsTarget = false
+			} else {
+				offset := userPort - rangeStart
+				if hasFwd && offset >= targetFullSpan {
+					if !allowUnassignedBoundUser {
+						return 0, 0, fmt.Errorf("%w: 该用户端口超出转发端口段范围", ErrExtEntryInvalid)
+					}
+					checkSameAsTarget = false
+				} else if hasInb {
+					targetListen = userPort
+					if targetPublic > 0 {
+						targetPublic = targetPublic + offset
+					}
+				} else {
+					targetListen = targetListen + offset
+					if targetPublic > 0 {
+						targetPublic = targetPublic + offset
+					}
+				}
+			}
+		}
 	}
-	landingID, err := resolveForwardLandingInboundTx(ctx, tx, f.RelayInboundID, f.RelayForwardID)
-	if err != nil {
-		return 0, 0, fmt.Errorf("%w: 无法解析该转发对应的落地入站", ErrExtEntryTargetNotRelay)
+
+	if port+effectiveSpan-1 > 65535 {
+		if hasInb {
+			return 0, 0, fmt.Errorf("%w: 端口段 %d-%d 超出 65535 上限（当前入站需要连续 %d 个端口）", ErrExtEntryInvalid, port, port+effectiveSpan-1, effectiveSpan)
+		}
+		return 0, 0, fmt.Errorf("%w: 端口段 %d-%d 超出 65535 上限（当前转发需要连续 %d 个端口）", ErrExtEntryInvalid, port, port+effectiveSpan-1, effectiveSpan)
 	}
-	if landingID <= 0 {
-		return 0, 0, fmt.Errorf("%w: 普通转发不生成订阅节点，不能添加外部入口", ErrExtEntryTargetNotRelay)
+
+	if checkSameAsTarget && (hostEqual(host, targetNode.Address) || hostEqual(host, targetNode.RelayAddress)) &&
+		(port == targetListen || (targetPublic > 0 && port == targetPublic)) {
+		return 0, 0, fmt.Errorf("%w: %s", ErrExtEntrySameAsTarget, sameErrMsg)
 	}
-	relayNode, err := getNodeTx(ctx, tx, f.NodeID)
-	if err != nil {
-		return 0, 0, err
+
+	// 检查同一目标 + 同一 host 下的端口区间重叠（整段与单端口、单端口之间、整段之间）
+	newStart := port
+	newEnd := port + effectiveSpan - 1
+	var (
+		overlapRows *sql.Rows
+		qerr        error
+	)
+	if hasInb {
+		overlapRows, qerr = tx.QueryContext(ctx,
+			`SELECT id, name, port, user_id FROM ext_entries WHERE inbound_id = ? AND lower(host) = lower(?) AND id != ?`,
+			*inboundID, host, excludeID,
+		)
+	} else {
+		overlapRows, qerr = tx.QueryContext(ctx,
+			`SELECT id, name, port, user_id FROM ext_entries WHERE forward_id = ? AND lower(host) = lower(?) AND id != ?`,
+			*forwardID, host, excludeID,
+		)
 	}
-	sp := f.PortSpan
-	if sp < 1 {
-		sp = 1
+	if qerr != nil {
+		return 0, 0, fmt.Errorf("store: check ext_entry port overlap: %w", qerr)
 	}
-	if port+sp-1 > 65535 {
-		return 0, 0, fmt.Errorf("%w: 端口段 %d-%d 超出 65535 上限（当前转发需要连续 %d 个端口）", ErrExtEntryInvalid, port, port+sp-1, sp)
+	defer overlapRows.Close()
+	for overlapRows.Next() {
+		var (
+			exID     int64
+			exName   string
+			exPort   int
+			exUserID sql.NullInt64
+		)
+		if err := overlapRows.Scan(&exID, &exName, &exPort, &exUserID); err != nil {
+			return 0, 0, fmt.Errorf("store: scan ext_entry overlap: %w", err)
+		}
+		exSpan := targetFullSpan
+		if exUserID.Valid && exUserID.Int64 > 0 {
+			exSpan = 1
+		}
+		exStart := exPort
+		exEnd := exPort + exSpan - 1
+		if newStart <= exEnd && exStart <= newEnd {
+			return 0, 0, fmt.Errorf("%w: 端口与外部入口「%s」存在重叠", ErrExtEntryDuplicate, exName)
+		}
 	}
-	if (hostEqual(host, relayNode.Address) || hostEqual(host, relayNode.RelayAddress)) &&
-		(port == f.Port || port == f.EffectivePublicPort()) {
-		return 0, 0, fmt.Errorf("%w: 外部地址与端口和该中转节点完全相同，无需添加外部入口", ErrExtEntrySameAsTarget)
+	if err := overlapRows.Err(); err != nil {
+		return 0, 0, fmt.Errorf("store: iterate ext_entry overlap: %w", err)
 	}
-	return landingID, sp, nil
+
+	return landingInb.ID, effectiveSpan, nil
 }
 
 // CreateExtEntry 创建一条外部入口并同步生成对应的 external 类型订阅节点。
 func (s *Store) CreateExtEntry(ctx context.Context, in ExtEntryInput) (ExtEntry, error) {
+	return s.createExtEntryWithOpts(ctx, in, false)
+}
+
+func (s *Store) createExtEntryWithOpts(ctx context.Context, in ExtEntryInput, allowUnassignedBoundUser bool) (ExtEntry, error) {
 	name, err := ValidateExtEntryName(in.Name)
 	if err != nil {
 		return ExtEntry{}, err
@@ -358,23 +511,27 @@ func (s *Store) CreateExtEntry(ctx context.Context, in ExtEntryInput) (ExtEntry,
 	}
 	defer tx.Rollback()
 
-	landingInbID, _, err := validateExtEntryTargetTx(ctx, tx, in.InboundID, in.ForwardID, host, in.Port)
+	boundUID := normalizeExtEntryUserID(in.UserID)
+	landingInbID, _, err := validateExtEntryTargetTx(ctx, tx, in.InboundID, in.ForwardID, boundUID, host, in.Port, 0, allowUnassignedBoundUser)
 	if err != nil {
 		return ExtEntry{}, err
 	}
 
 	now := Now()
-	var inbVal, fwdVal any
+	var inbVal, fwdVal, userVal any
 	if in.InboundID != nil && *in.InboundID > 0 {
 		inbVal = *in.InboundID
 	}
 	if in.ForwardID != nil && *in.ForwardID > 0 {
 		fwdVal = *in.ForwardID
 	}
+	if boundUID != nil {
+		userVal = *boundUID
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO ext_entries (inbound_id, forward_id, name, host, port, source_ips, enabled, remark, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		inbVal, fwdVal, name, host, in.Port, sourceIPs, boolToInt(in.Enabled), remark, now, now,
+		`INSERT INTO ext_entries (inbound_id, forward_id, user_id, name, host, port, source_ips, enabled, remark, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		inbVal, fwdVal, userVal, name, host, in.Port, sourceIPs, boolToInt(in.Enabled), remark, now, now,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -441,16 +598,22 @@ func (s *Store) UpdateExtEntry(ctx context.Context, id int64, in ExtEntryInput) 
 		return ExtEntry{}, err
 	}
 
-	if _, _, err := validateExtEntryTargetTx(ctx, tx, existing.InboundID, existing.ForwardID, host, in.Port); err != nil {
+	boundUID := normalizeExtEntryUserID(in.UserID)
+	allowUnassigned := sameOptInt64Ptr(existing.UserID, boundUID)
+	if _, _, err := validateExtEntryTargetTx(ctx, tx, existing.InboundID, existing.ForwardID, boundUID, host, in.Port, id, allowUnassigned); err != nil {
 		return ExtEntry{}, err
 	}
 
 	now := Now()
+	var userVal any
+	if boundUID != nil {
+		userVal = *boundUID
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE ext_entries
-		    SET name = ?, host = ?, port = ?, source_ips = ?, enabled = ?, remark = ?, updated_at = ?
+		    SET user_id = ?, name = ?, host = ?, port = ?, source_ips = ?, enabled = ?, remark = ?, updated_at = ?
 		  WHERE id = ?`,
-		name, host, in.Port, sourceIPs, boolToInt(in.Enabled), remark, now, id,
+		userVal, name, host, in.Port, sourceIPs, boolToInt(in.Enabled), remark, now, id,
 	); err != nil {
 		if isUniqueErr(err) {
 			return ExtEntry{}, fmt.Errorf("%w: 该目标下已存在相同的外部地址与端口", ErrExtEntryDuplicate)
@@ -596,6 +759,7 @@ func (s *Store) RestoreExtEntryFromSnapshot(ctx context.Context, id int64, snap 
 	in := ExtEntryInput{
 		InboundID: snap.InboundID,
 		ForwardID: snap.ForwardID,
+		UserID:    snap.UserID,
 		Name:      snap.Name,
 		Host:      snap.Host,
 		Port:      snap.Port,
@@ -609,7 +773,7 @@ func (s *Store) RestoreExtEntryFromSnapshot(ctx context.Context, id int64, snap 
 	} else if !errors.Is(err, ErrNotFound) {
 		return ExtEntry{}, false, err
 	}
-	created, err := s.CreateExtEntry(ctx, in)
+	created, err := s.createExtEntryWithOpts(ctx, in, true)
 	return created, true, err
 }
 
@@ -617,12 +781,12 @@ func getExtEntryBasicTx(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, id int64) (ExtEntry, error) {
 	var e ExtEntry
-	var inbID, fwdID sql.NullInt64
+	var inbID, fwdID, userID sql.NullInt64
 	var enabled int
 	err := q.QueryRowContext(ctx,
-		`SELECT id, inbound_id, forward_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
+		`SELECT id, inbound_id, forward_id, user_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
 		   FROM ext_entries WHERE id = ?`, id,
-	).Scan(&e.ID, &inbID, &fwdID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt)
+	).Scan(&e.ID, &inbID, &fwdID, &userID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ExtEntry{}, ErrNotFound
 	}
@@ -636,6 +800,10 @@ func getExtEntryBasicTx(ctx context.Context, q interface {
 	if fwdID.Valid {
 		v := fwdID.Int64
 		e.ForwardID = &v
+	}
+	if userID.Valid {
+		v := userID.Int64
+		e.UserID = &v
 	}
 	e.Enabled = enabled != 0
 	return e, nil
@@ -698,10 +866,53 @@ func (s *Store) enrichExtEntries(ctx context.Context, list []ExtEntry) ([]ExtEnt
 	}
 	snRows.Close()
 
+	// 若存在绑定用户的外部入口，批量查用户名与 user_ports（无 N+1）
+	hasBoundUser := false
+	for i := range list {
+		if list[i].UserID != nil && *list[i].UserID > 0 {
+			hasBoundUser = true
+			break
+		}
+	}
+	var (
+		userNameByID     map[int64]string
+		userPortByInbUsr map[int64]map[int64]int
+	)
+	if hasBoundUser {
+		uRows, err := s.ListUserIDNames(ctx)
+		if err != nil {
+			return nil, err
+		}
+		userNameByID = make(map[int64]string, len(uRows))
+		for _, u := range uRows {
+			userNameByID[u.ID] = u.Name
+		}
+		allPorts, err := s.ListAllUserPorts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		userPortByInbUsr = make(map[int64]map[int64]int)
+		for _, up := range allPorts {
+			if userPortByInbUsr[up.InboundID] == nil {
+				userPortByInbUsr[up.InboundID] = make(map[int64]int)
+			}
+			userPortByInbUsr[up.InboundID][up.UserID] = up.Port
+		}
+	}
+
 	for i := range list {
 		e := &list[i]
 		e.SubNodeID = subNodeByExtID[e.ID]
 		e.PortSpan = 1
+		var (
+			landingIsRange bool
+			landingStart   int
+			landingEnd     int
+			targetFwdSpan  int
+			targetInbPub   int
+			targetFwdBase  int
+			targetFwdPub   int
+		)
 		if e.InboundID != nil && *e.InboundID > 0 {
 			if inb, ok := inbByID[*e.InboundID]; ok {
 				e.LandingInboundID = inb.ID
@@ -711,10 +922,15 @@ func (s *Store) enrichExtEntries(ctx context.Context, list []ExtEntry) ([]ExtEnt
 				}
 				e.LandingInboundProtocol = inb.Protocol
 				start, end, span, isRange := RelayInboundPortRange(inb)
+				landingIsRange = isRange
+				landingStart = start
+				landingEnd = end
+				targetInbPub = inb.PublicPort
 				if isRange {
 					e.LandingInboundPort = start
 					e.LandingInboundPortEnd = end
 					e.TargetListenPort = start
+					e.TargetPublicPort = inb.PublicPort
 					e.PortSpan = span
 				} else {
 					e.LandingInboundPort = inb.Port
@@ -742,6 +958,12 @@ func (s *Store) enrichExtEntries(ctx context.Context, list []ExtEntry) ([]ExtEnt
 				e.TargetListenPort = f.Port
 				e.TargetPublicPort = f.PublicPort
 				e.TargetNetwork = f.Network
+				targetFwdBase = f.Port
+				targetFwdPub = f.PublicPort
+				targetFwdSpan = f.PortSpan
+				if targetFwdSpan < 1 {
+					targetFwdSpan = 1
+				}
 				if f.PortSpan > 1 {
 					e.PortSpan = f.PortSpan
 				}
@@ -761,6 +983,9 @@ func (s *Store) enrichExtEntries(ctx context.Context, list []ExtEntry) ([]ExtEnt
 					}
 					e.LandingInboundProtocol = ch.LandingInbound.Protocol
 					if start, end, _, isRange := RelayInboundPortRange(ch.LandingInbound); isRange {
+						landingIsRange = true
+						landingStart = start
+						landingEnd = end
 						e.LandingInboundPort = start
 						e.LandingInboundPortEnd = end
 					} else {
@@ -773,6 +998,53 @@ func (s *Store) enrichExtEntries(ctx context.Context, list []ExtEntry) ([]ExtEnt
 				}
 			}
 		}
+
+		// 绑定单个用户时：port_span=1, port_end=port，按该用户在落地入站的当前端口换算直接目标端口
+		if e.UserID != nil && *e.UserID > 0 {
+			e.UserName = userNameByID[*e.UserID]
+			e.PortSpan = 1
+			if !landingIsRange {
+				// 落地入站已改为非端口段协议/加密方式 → 不生效，避免错误输出
+				e.UserPort = 0
+				e.UserPortUnassigned = true
+				e.EffectiveEnabled = false
+			} else {
+				up := userPortByInbUsr[e.LandingInboundID][*e.UserID]
+				if up < landingStart || up > landingEnd {
+					e.UserPort = 0
+					e.UserPortUnassigned = true
+					e.EffectiveEnabled = false
+				} else {
+					offset := up - landingStart
+					e.UserPort = up
+					if e.InboundID != nil && *e.InboundID > 0 {
+						e.UserPortUnassigned = false
+						e.TargetListenPort = up
+						if targetInbPub > 0 {
+							mappedPub := targetInbPub + offset
+							if mappedPub <= 65535 {
+								e.TargetPublicPort = mappedPub
+							}
+						}
+					} else if e.ForwardID != nil && *e.ForwardID > 0 {
+						if offset >= targetFwdSpan {
+							e.UserPortUnassigned = true
+							e.EffectiveEnabled = false
+						} else {
+							e.UserPortUnassigned = false
+							e.TargetListenPort = targetFwdBase + offset
+							if targetFwdPub > 0 {
+								mappedPub := targetFwdPub + offset
+								if mappedPub <= 65535 {
+									e.TargetPublicPort = mappedPub
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		if e.PortSpan > 1 {
 			endPort := e.Port + e.PortSpan - 1
 			if endPort > 65535 {
@@ -802,7 +1074,7 @@ func (s *Store) GetExtEntry(ctx context.Context, id int64) (ExtEntry, error) {
 // ListExtEntries 列出全部外部入口（按 id ASC）。
 func (s *Store) ListExtEntries(ctx context.Context) ([]ExtEntry, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, inbound_id, forward_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
+		`SELECT id, inbound_id, forward_id, user_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
 		   FROM ext_entries
 		  ORDER BY id ASC`,
 	)
@@ -813,9 +1085,9 @@ func (s *Store) ListExtEntries(ctx context.Context) ([]ExtEntry, error) {
 	out := make([]ExtEntry, 0)
 	for rows.Next() {
 		var e ExtEntry
-		var inbID, fwdID sql.NullInt64
+		var inbID, fwdID, userID sql.NullInt64
 		var enabled int
-		if err := rows.Scan(&e.ID, &inbID, &fwdID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &inbID, &fwdID, &userID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("store: scan ext_entry: %w", err)
 		}
 		if inbID.Valid {
@@ -825,6 +1097,10 @@ func (s *Store) ListExtEntries(ctx context.Context) ([]ExtEntry, error) {
 		if fwdID.Valid {
 			v := fwdID.Int64
 			e.ForwardID = &v
+		}
+		if userID.Valid {
+			v := userID.Int64
+			e.UserID = &v
 		}
 		e.Enabled = enabled != 0
 		out = append(out, e)
@@ -853,7 +1129,7 @@ func (s *Store) ListExtEntriesByInbound(ctx context.Context, inboundID int64) ([
 // ListExtEntriesByForward 列出直接指向指定中转转发的全部外部入口。
 func (s *Store) ListExtEntriesByForward(ctx context.Context, forwardID int64) ([]ExtEntry, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, inbound_id, forward_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
+		`SELECT id, inbound_id, forward_id, user_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
 		   FROM ext_entries
 		  WHERE forward_id = ?
 		  ORDER BY id ASC`,
@@ -866,9 +1142,9 @@ func (s *Store) ListExtEntriesByForward(ctx context.Context, forwardID int64) ([
 	out := make([]ExtEntry, 0)
 	for rows.Next() {
 		var e ExtEntry
-		var inbID, fwdID sql.NullInt64
+		var inbID, fwdID, userID sql.NullInt64
 		var enabled int
-		if err := rows.Scan(&e.ID, &inbID, &fwdID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &inbID, &fwdID, &userID, &e.Name, &e.Host, &e.Port, &e.SourceIPs, &enabled, &e.Remark, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("store: scan ext_entry: %w", err)
 		}
 		if inbID.Valid {
@@ -878,6 +1154,10 @@ func (s *Store) ListExtEntriesByForward(ctx context.Context, forwardID int64) ([
 		if fwdID.Valid {
 			v := fwdID.Int64
 			e.ForwardID = &v
+		}
+		if userID.Valid {
+			v := userID.Int64
+			e.UserID = &v
 		}
 		e.Enabled = enabled != 0
 		out = append(out, e)
@@ -900,7 +1180,7 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 	}
 
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, inbound_id, forward_id, name, host, port, enabled
+		`SELECT id, inbound_id, forward_id, user_id, name, host, port, enabled
 		   FROM ext_entries
 		  ORDER BY id ASC`,
 	)
@@ -911,6 +1191,7 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 		id      int64
 		inbID   *int64
 		fwdID   *int64
+		userID  *int64
 		name    string
 		host    string
 		port    int
@@ -919,9 +1200,9 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 	var rawList []rawRow
 	for rows.Next() {
 		var r rawRow
-		var inbID, fwdID sql.NullInt64
+		var inbID, fwdID, userID sql.NullInt64
 		var enabled int
-		if err := rows.Scan(&r.id, &inbID, &fwdID, &r.name, &r.host, &r.port, &enabled); err != nil {
+		if err := rows.Scan(&r.id, &inbID, &fwdID, &userID, &r.name, &r.host, &r.port, &enabled); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("store: scan ext_entry for sub: %w", err)
 		}
@@ -932,6 +1213,10 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 		if fwdID.Valid {
 			v := fwdID.Int64
 			r.fwdID = &v
+		}
+		if userID.Valid {
+			v := userID.Int64
+			r.userID = &v
 		}
 		r.enabled = enabled != 0
 		rawList = append(rawList, r)
@@ -990,6 +1275,7 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 			out[*r.inbID] = append(out[*r.inbID], ExtEntrySub{
 				ID:               r.id,
 				InboundID:        r.inbID,
+				UserID:           r.userID,
 				LandingInboundID: *r.inbID,
 				Name:             r.name,
 				Host:             r.host,
@@ -1027,6 +1313,7 @@ func (s *Store) ListExtEntriesForInbounds(ctx context.Context, inboundIDs []int6
 			out[ch.LandingInbound.ID] = append(out[ch.LandingInbound.ID], ExtEntrySub{
 				ID:               r.id,
 				ForwardID:        r.fwdID,
+				UserID:           r.userID,
 				LandingInboundID: ch.LandingInbound.ID,
 				Name:             r.name,
 				Host:             r.host,

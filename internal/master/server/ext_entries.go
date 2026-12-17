@@ -34,8 +34,36 @@ func (s *Server) syncAfterExtEntryChange(ctx context.Context, affectedNodeIDs []
 	}
 }
 
+// optionalNullableInt64 用于 PUT 请求区分「字段省略」「显式 null / 0」「指定正整数」。
+type optionalNullableInt64 struct {
+	Set   bool
+	Value *int64
+}
+
+func (o *optionalNullableInt64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v int64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v <= 0 {
+		o.Value = nil
+		return nil
+	}
+	o.Value = &v
+	return nil
+}
+
 func writeExtEntryError(w http.ResponseWriter, r *http.Request, s *Server, op string, err error) {
 	switch {
+	case errors.Is(err, store.ErrExtEntryUserNotFound):
+		msg := strings.TrimPrefix(err.Error(), store.ErrExtEntryUserNotFound.Error()+": ")
+		writeError(w, http.StatusNotFound, "user_not_found", msg)
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "外部入口或目标不存在")
 	case errors.Is(err, store.ErrExtEntryDuplicate):
@@ -91,6 +119,7 @@ func (s *Server) handleCreateInboundExtEntry(w http.ResponseWriter, r *http.Requ
 		SourceIPs string `json:"source_ips"`
 		Enabled   *bool  `json:"enabled"`
 		Remark    string `json:"remark"`
+		UserID    *int64 `json:"user_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
@@ -102,6 +131,7 @@ func (s *Server) handleCreateInboundExtEntry(w http.ResponseWriter, r *http.Requ
 	}
 	created, err := s.store.CreateExtEntry(r.Context(), store.ExtEntryInput{
 		InboundID: &id,
+		UserID:    req.UserID,
 		Name:      req.Name,
 		Host:      req.Host,
 		Port:      req.Port,
@@ -116,6 +146,7 @@ func (s *Server) handleCreateInboundExtEntry(w http.ResponseWriter, r *http.Requ
 	s.syncAfterExtEntryChange(r.Context(), nil)
 	s.audit(r.Context(), admin.Username, "ext_entry.create", strconv.FormatInt(created.ID, 10), map[string]any{
 		"inbound_id": id,
+		"user_id":    created.UserID,
 		"name":       created.Name,
 		"host":       created.Host,
 		"port":       created.Port,
@@ -160,6 +191,7 @@ func (s *Server) handleCreateForwardExtEntry(w http.ResponseWriter, r *http.Requ
 		SourceIPs string `json:"source_ips"`
 		Enabled   *bool  `json:"enabled"`
 		Remark    string `json:"remark"`
+		UserID    *int64 `json:"user_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
@@ -171,6 +203,7 @@ func (s *Server) handleCreateForwardExtEntry(w http.ResponseWriter, r *http.Requ
 	}
 	created, err := s.store.CreateExtEntry(r.Context(), store.ExtEntryInput{
 		ForwardID: &id,
+		UserID:    req.UserID,
 		Name:      req.Name,
 		Host:      req.Host,
 		Port:      req.Port,
@@ -185,6 +218,7 @@ func (s *Server) handleCreateForwardExtEntry(w http.ResponseWriter, r *http.Requ
 	s.syncAfterExtEntryChange(r.Context(), nil)
 	s.audit(r.Context(), admin.Username, "ext_entry.create", strconv.FormatInt(created.ID, 10), map[string]any{
 		"forward_id": id,
+		"user_id":    created.UserID,
 		"name":       created.Name,
 		"host":       created.Host,
 		"port":       created.Port,
@@ -206,12 +240,13 @@ func (s *Server) handleUpdateExtEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name      *string `json:"name"`
-		Host      *string `json:"host"`
-		Port      *int    `json:"port"`
-		SourceIPs *string `json:"source_ips"`
-		Enabled   *bool   `json:"enabled"`
-		Remark    *string `json:"remark"`
+		Name      *string               `json:"name"`
+		Host      *string               `json:"host"`
+		Port      *int                  `json:"port"`
+		SourceIPs *string               `json:"source_ips"`
+		Enabled   *bool                 `json:"enabled"`
+		Remark    *string               `json:"remark"`
+		UserID    optionalNullableInt64 `json:"user_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求体 JSON 格式错误")
@@ -220,6 +255,7 @@ func (s *Server) handleUpdateExtEntry(w http.ResponseWriter, r *http.Request) {
 	in := store.ExtEntryInput{
 		InboundID: existing.InboundID,
 		ForwardID: existing.ForwardID,
+		UserID:    existing.UserID,
 		Name:      existing.Name,
 		Host:      existing.Host,
 		Port:      existing.Port,
@@ -245,6 +281,9 @@ func (s *Server) handleUpdateExtEntry(w http.ResponseWriter, r *http.Request) {
 	if req.Remark != nil {
 		in.Remark = *req.Remark
 	}
+	if req.UserID.Set {
+		in.UserID = req.UserID.Value
+	}
 	updated, err := s.store.UpdateExtEntry(r.Context(), id, in)
 	if err != nil {
 		writeExtEntryError(w, r, s, "handleUpdateExtEntry", err)
@@ -252,6 +291,7 @@ func (s *Server) handleUpdateExtEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	s.syncAfterExtEntryChange(r.Context(), nil)
 	s.audit(r.Context(), admin.Username, "ext_entry.update", strconv.FormatInt(id, 10), map[string]any{
+		"user_id": updated.UserID,
 		"name":    updated.Name,
 		"host":    updated.Host,
 		"port":    updated.Port,
@@ -293,6 +333,8 @@ func (s *Server) restoreExtEntryFromHistory(ctx context.Context, objectID string
 	restored, recreated, err := s.store.RestoreExtEntryFromSnapshot(ctx, id, snap)
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrExtEntryUserNotFound):
+			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusNotFound, Code: "user_not_found", Message: "关联的用户已不存在，无法恢复"}
 		case errors.Is(err, store.ErrNotFound):
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusNotFound, Code: "not_found", Message: "关联的入站或转发已不存在，无法恢复"}
 		case errors.Is(err, store.ErrExtEntryDuplicate):

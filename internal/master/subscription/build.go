@@ -330,7 +330,21 @@ func ExpandNodes(in ExpandInput) []Node {
 					}
 				}
 				extPort := ee.Port
-				if isRange {
+				if ee.UserID != nil && *ee.UserID > 0 {
+					// 绑定单个用户的外部入口：只输出给该用户，端口直接为 ee.Port，不加偏移；
+					// 若落地入站已改为非端口段协议或该用户当前未分配端口/超出转发跨度，则不输出。
+					if *ee.UserID != in.User.ID || !isRange {
+						continue
+					}
+					pU := in.UserPorts[inb.ID]
+					if pU < rangeStart || pU > rangeEnd {
+						continue
+					}
+					offset := pU - rangeStart
+					if ee.ForwardID != nil && ee.PortSpan > 0 && offset >= ee.PortSpan {
+						continue
+					}
+				} else if isRange {
 					pU := in.UserPorts[inb.ID]
 					if pU < rangeStart || pU > rangeEnd {
 						continue
@@ -620,7 +634,9 @@ func RenderSubNodeNamesWithResolver(sn store.SubNode, directTmpl, relayTmpl stri
 		n.Entry = EntryExternal
 		n.RelayNode = sn.ExtEntryName
 		n.EntryNode = sn.ExtEntryName
-		if sn.MappedPort > 0 {
+		if sn.ExtEntryUserID != nil && *sn.ExtEntryUserID > 0 && sn.ExtEntryPort > 0 {
+			n.Port = sn.ExtEntryPort
+		} else if sn.MappedPort > 0 {
 			n.Port = sn.MappedPort
 		} else if sn.ExtEntryPort > 0 {
 			n.Port = sn.ExtEntryPort
