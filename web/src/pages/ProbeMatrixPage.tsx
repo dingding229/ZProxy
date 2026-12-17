@@ -22,6 +22,16 @@ import {
 import { canonicalizeProbeAddr } from '@/lib/probeTargets'
 import { cn } from '@/lib/utils'
 
+function noResponse(cell: ProbeMatrixCell): boolean {
+  return cell.loss_pct >= 100 || cell.sent === cell.lost
+}
+
+function cellDetail(cell: ProbeMatrixCell | undefined): string {
+  if (!cell || cell.sent === 0) return '暂无数据'
+  if (noResponse(cell)) return '无响应，丢包 100%'
+  return `平均 ${cell.avg_ms.toFixed(1)}ms，最小/最大 ${cell.min_ms.toFixed(1)}/${cell.max_ms.toFixed(1)}ms，抖动 ${cell.jitter_ms.toFixed(1)}ms，丢包 ${cell.loss_pct.toFixed(1)}%`
+}
+
 function cellTone(cell: ProbeMatrixCell | undefined): {
   bg: string
   text: string
@@ -34,7 +44,7 @@ function cellTone(cell: ProbeMatrixCell | undefined): {
       label: '无数据',
     }
   }
-  if (cell.loss_pct >= 100 || cell.sent === cell.lost) {
+  if (noResponse(cell)) {
     return {
       bg: 'bg-destructive-soft hover:bg-destructive/20',
       text: 'text-destructive',
@@ -282,11 +292,7 @@ export function ProbeMatrixPage() {
                                 tone.bg,
                                 tone.text,
                               )}
-                              title={
-                                cell
-                                  ? `${node.name} → ${t.name}：平均 ${cell.avg_ms.toFixed(1)}ms，最小/最大 ${cell.min_ms.toFixed(1)}/${cell.max_ms.toFixed(1)}ms，抖动 ${cell.jitter_ms.toFixed(1)}ms，丢包 ${cell.loss_pct.toFixed(1)}%`
-                                  : `${node.name} → ${t.name}：暂无数据`
-                              }
+                              title={`${node.name} → ${t.name}：${cellDetail(cell)}`}
                             >
                               <span className="tabular-mono truncate text-[12.5px] font-semibold leading-tight">
                                 {tone.label}

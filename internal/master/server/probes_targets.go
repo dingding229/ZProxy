@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -144,7 +145,7 @@ func (s *Server) handleCreateProbeTargetsBatch(w http.ResponseWriter, r *http.Re
 				name = resolvedAddr
 			}
 		}
-		if len(name) > 128 {
+		if utf8.RuneCountInString(name) > 128 {
 			writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("第 %d 行：名称长度不能超过 128 个字符", i+1))
 			return
 		}
@@ -215,7 +216,7 @@ func (s *Server) handleCreateProbeTarget(w http.ResponseWriter, r *http.Request)
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Kind = strings.TrimSpace(req.Kind)
-	if req.Name == "" || len(req.Name) > 128 {
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > 128 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-128 chars)")
 		return
 	}
@@ -307,7 +308,7 @@ func (s *Server) handleUpdateProbeTarget(w http.ResponseWriter, r *http.Request)
 	if req.Name != nil {
 		name = strings.TrimSpace(*req.Name)
 	}
-	if name == "" || len(name) > 128 {
+	if name == "" || utf8.RuneCountInString(name) > 128 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-128 chars)")
 		return
 	}

@@ -27,6 +27,11 @@ export interface ValidateProbeTargetRowsResult {
 
 export const MAX_PROBE_TARGETS = 64
 
+// 与主控 utf8.RuneCountInString 一致，按 Unicode 码点而非 UTF-16 代码单元计数。
+export function probeNameTooLong(name: string): boolean {
+  return Array.from(name).length > 128
+}
+
 /** 校验严格 IPv4（4 段十进制 0–255，不允许前导零如 01.2.3.4，与 Go netip.ParseAddr 一致） */
 export function isValidIPv4(raw: string): boolean {
   const parts = raw.split('.')
@@ -338,7 +343,7 @@ export function validateProbeTargetRows(
     }
 
     const finalName = row.name.trim() || hostRes.canonicalHost
-    if (finalName.length > 128) {
+    if (probeNameTooLong(finalName)) {
       rowErrors[row.id] = '名称长度不能超过 128 个字符'
       continue
     }

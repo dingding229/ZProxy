@@ -287,3 +287,53 @@ func TestProbeTargetsBatchConcurrencyLimit(t *testing.T) {
 		t.Fatalf("expected 63 enabled targets after concurrent batch, got %d", len(enabled))
 	}
 }
+
+func TestProbeTargetNameRuneLimit(t *testing.T) {
+	srv, st, _ := newTestServer(t, nil)
+	cookies := loginV9BCAdmin(t, srv)
+	request := func(method, path string, payload any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		rr := doV9BCJSONReq(t, srv, cookies, method, path, payload)
+		if rr.Code != want {
+			t.Fatalf("%s %s: status %d, want %d: %s", method, path, rr.Code, want, rr.Body.String())
+		}
+		return rr
+	}
+
+	const path = "/api/probe-targets"
+	name := strings.Repeat("测", 128)
+	create := func(name string, want int) *httptest.ResponseRecorder {
+		return request(http.MethodPost, path, map[string]any{
+			"name": name, "kind": "custom", "addr": "example.com:443",
+		}, want)
+	}
+	create(name+"试", http.StatusBadRequest)
+	rr := create(name, http.StatusCreated)
+	var created store.ProbeTarget
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil || created.ID == 0 || created.Name != name {
+		t.Fatalf("create: expected intact 128-character name, got %s", rr.Body.String())
+	}
+
+	batch := func(name string, want int) *httptest.ResponseRecorder {
+		return request(http.MethodPost, path+"/batch", map[string]any{
+			"targets": []map[string]string{{"name": name, "addr": "198.51.100.10:443"}},
+		}, want)
+	}
+	batch(name+"试", http.StatusBadRequest)
+	rr = batch(name, http.StatusCreated)
+	var result struct {
+		Targets []store.ProbeTarget `json:"targets"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &result); err != nil || len(result.Targets) != 1 || result.Targets[0].Name != name {
+		t.Fatalf("batch: expected intact 128-character name, got %s", rr.Body.String())
+	}
+
+	editPath := fmt.Sprintf("%s/%d", path, created.ID)
+	updated := strings.Repeat("试", 128)
+	request(http.MethodPut, editPath, map[string]string{"name": updated}, http.StatusOK)
+	request(http.MethodPut, editPath, map[string]string{"name": updated + "测"}, http.StatusBadRequest)
+	got, err := st.GetProbeTarget(context.Background(), created.ID)
+	if err != nil || got.Name != updated {
+		t.Fatalf("update: expected last valid name to persist, got %q, err=%v", got.Name, err)
+	}
+}

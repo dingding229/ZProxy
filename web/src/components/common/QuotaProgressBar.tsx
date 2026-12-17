@@ -27,9 +27,17 @@ export function QuotaProgressBar({
   className,
 }: QuotaProgressBarProps) {
   if (!quotaBytes || quotaBytes <= 0) {
+    const label = usedBytes > 0 ? `${fmtBytes(usedBytes)} / 不限` : '不限量'
     return (
-      <div className={cn('tabular-mono text-[12px] text-muted-foreground', className)}>
-        {usedBytes > 0 ? `${fmtBytes(usedBytes)} / 不限` : '不限量'}
+      <div
+        className={cn(
+          'tabular-mono text-muted-foreground',
+          compact ? 'min-w-0 truncate text-[11px]' : 'text-[12px]',
+          className,
+        )}
+        title={compact ? label : undefined}
+      >
+        {label}
       </div>
     )
   }

@@ -109,3 +109,16 @@ test('TCPING: validateProbeTargetRows checks per-row errors, in-batch duplicates
     { name: 'IPv6 探测', addr: '[2001:db8::2]:8443' },
   ])
 })
+
+test('TCPing 目标名称按 Unicode 码点限制为 128 个字符', () => {
+  for (const char of ['测', '𠮷']) {
+    const name = char.repeat(128)
+    const row = { id: 'demo', name, host: 'example.com', port: '443' }
+    const valid = validateProbeTargetRows([row], [])
+    assert.equal(valid.valid, true)
+    assert.equal(valid.payload[0].name, name)
+    const invalid = validateProbeTargetRows([{ ...row, name: name + char }], [])
+    assert.equal(invalid.valid, false)
+    assert.match(invalid.rowErrors.demo, /128 个字符/)
+  }
+})

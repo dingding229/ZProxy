@@ -14,6 +14,7 @@ import {
   canonicalizeProbeAddr,
   formatProbeAddr,
   parseProbeTargetPaste,
+  probeNameTooLong,
   splitProbeAddr,
   validateProbeHost,
   validateProbePort,
@@ -239,7 +240,7 @@ export function ProbeTargetDialog({
         return
       }
       const finalName = editName.trim() || hostRes.canonicalHost
-      if (finalName.length > 128) {
+      if (probeNameTooLong(finalName)) {
         setErrMsg('名称长度不能超过 128 个字符')
         return
       }

@@ -2328,6 +2328,7 @@ async function main() {
       await runInteractionCFIPsSettings(authCtx),
       await runInteractionInbDefault(authCtx),
       await runInteractionTcpingBatchAndSelectWidth(authCtx),
+      await runInteractionSmall4(authCtx),
       await runInteractionInbSort(authCtx),
       await runInteractionInbLayout(authCtx),
       await runInteractionPortGap(authCtx),
@@ -10633,3 +10634,70 @@ main().catch((err) => {
   console.error('FATAL:', err)
   process.exit(1)
 })
+
+async function runInteractionSmall4(authCtx) {
+  const name = 'interaction:small4-quota-and-probe-matrix'
+  const page = await authCtx.newPage()
+  const issues = []
+  page.on('pageerror', (err) => issues.push(`pageerror: ${err.message}`))
+  try {
+    const nodes = ['Demo HK', 'Demo SG'].map((label, i) => ({
+      id: i + 1, name: label, address: `198.51.100.${10 + i}`, enabled: true,
+      online: true, last_seen_at: Math.floor(Date.now() / 1000),
+      sysinfo: { os: 'Linux', arch: 'amd64' },
+      status: { cpu_pct: 5, mem_used: 128 * 1024 ** 2, mem_total: 1024 ** 3, proxy_conns: 2 },
+      quota: i === 0 ? { used_bytes: 122 * 1024, quota_bytes: 0 }
+        : { used_bytes: 2 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3 },
+    }))
+    await page.route('**/api/nodes', (route) => route.fulfill({ json: { nodes } }))
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`${BASE_URL}/nodes`)
+      await page.getByText('Demo HK', { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 10000 })
+      await page.evaluate(() => document.fonts.ready)
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) {
+        issues.push(`服务器列表 ${width}px 页面横向溢出`)
+      }
+      if (width === 1440) {
+        const quota = page.locator('table').getByText('122 KiB / 不限', { exact: true })
+        const check = await quota.evaluate((el) => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const wrapper = el.closest('[data-allow-h-scroll]')
+          return range.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth &&
+            getComputedStyle(el).fontSize === '11px' && wrapper.scrollWidth <= wrapper.clientWidth
+        })
+        if (!check) issues.push('不限量流量列换行、截断、字号错误或表格出现横向滚动')
+      }
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `small4-nodes-${width}.png`) })
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const targets = ['Demo HK', 'Demo SG', 'Demo JP'].map((label, i) => ({
+      id: i + 1, name: label, kind: 'custom', addr: `203.0.113.${10 + i}:443`, enabled: true,
+    }))
+    const cells = [
+      { sent: 2, lost: 2, loss_pct: 100 },
+      { sent: 2, lost: 1, loss_pct: 50, min_ms: 12, avg_ms: 12, max_ms: 12 },
+      { sent: 0, lost: 0, loss_pct: 0 },
+    ].map((cell, i) => ({
+      node_id: 1, target_id: i + 1, min_ms: 0, avg_ms: 0, max_ms: 0, jitter_ms: 0, last_ts: 0, ...cell,
+    }))
+    await page.route('**/api/probe-matrix', (route) => route.fulfill({
+      json: { nodes: nodes.slice(0, 1), targets, cells },
+    }))
+    await page.goto(`${BASE_URL}/probes`)
+    for (const [i, detail] of [
+      '无响应，丢包 100%',
+      '平均 12.0ms，最小/最大 12.0/12.0ms，抖动 0.0ms，丢包 50.0%',
+      '暂无数据',
+    ].entries()) {
+      await page.getByTitle(`Demo HK → ${targets[i].name}：${detail}`, { exact: true }).waitFor({ timeout: 10000 })
+    }
+  } catch (err) {
+    issues.push(err.message || String(err))
+  } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
