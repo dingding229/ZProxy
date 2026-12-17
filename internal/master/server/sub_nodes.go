@@ -220,6 +220,15 @@ func (s *Server) handleListUserSubNodes(w http.ResponseWriter, r *http.Request) 
 		s.serverError(w, r, "handleListUserSubNodes", err)
 		return
 	}
+	// 过滤掉绑定给其他用户的外部入口订阅节点
+	filtered := items[:0]
+	for _, it := range items {
+		if it.Kind == store.SubNodeKindExternal && it.ExtEntryUserID != nil && *it.ExtEntryUserID > 0 && *it.ExtEntryUserID != id {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	items = filtered
 	if userPorts, err := s.store.ListUserPortsByUser(r.Context(), id); err == nil && len(userPorts) > 0 {
 		for i := range items {
 			if up, ok := userPorts[items[i].InboundID]; ok && up > 0 {
@@ -230,9 +239,13 @@ func (s *Server) handleListUserSubNodes(w http.ResponseWriter, r *http.Request) 
 						items[i].MappedPort = mapped
 					}
 				} else if items[i].Kind == store.SubNodeKindExternal && items[i].InboundPort > 0 && items[i].InboundPortEnd > items[i].InboundPort && items[i].ExtEntryPort > 0 {
-					mapped := items[i].ExtEntryPort + (up - items[i].InboundPort)
-					if mapped >= 1 && mapped <= 65535 {
-						items[i].MappedPort = mapped
+					if items[i].ExtEntryUserID != nil && *items[i].ExtEntryUserID > 0 {
+						items[i].MappedPort = items[i].ExtEntryPort
+					} else {
+						mapped := items[i].ExtEntryPort + (up - items[i].InboundPort)
+						if mapped >= 1 && mapped <= 65535 {
+							items[i].MappedPort = mapped
+						}
 					}
 				}
 			}

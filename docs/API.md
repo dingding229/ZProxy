@@ -860,3 +860,15 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 - `PUT /api/portal/sub-order`（`withPortalAuth`）：请求体 `{keys: [...]}`（最多 2000 条），校验每个键均属于当前用户且无重复（未知键返回 `400 invalid_key`），保存后订阅输出（URI、Clash/Mihomo/Stash 各代理组、sing-box、Surge/Loon/QX/Egern）均按此顺序输出，新节点按原默认顺序（沿用 `ext_merge_position`）追加至末尾，信息节点不参与排序。
 - `DELETE /api/portal/sub-order`（`withPortalAuth`）：清除自定义排序，恢复默认顺序。
 - 管理端 `GET /api/users/{id}` 新增只读字段 `sub_order_customized: bool`。
+
+---
+
+## 20. 外部入口（EXTENTRY / EXTUSER）
+
+- `GET /api/inbounds/{id}/ext-entries` / `POST /api/inbounds/{id}/ext-entries`：列出/创建指向指定入站的外部入口（管理员）。
+- `GET /api/forwards/{id}/ext-entries` / `POST /api/forwards/{id}/ext-entries`：列出/创建指向指定中转转发的外部入口（管理员）。
+- `PUT /api/ext-entries/{id}` / `DELETE /api/ext-entries/{id}`：更新/删除外部入口（管理员）。
+- 请求字段：`name`、`host`、`port`、`source_ips`、`enabled`、`remark`、`user_id`（可选；创建时省略/`null`/`0` 表示整段，`>0` 表示仅转发该用户的端口；`PUT` 区分省略=保持不变与 `null`/`0`=切回整段）。
+- 响应 `ext_entry` 新增字段：`user_id`（可选）、`user_name`（可选）、`user_port`（该用户在落地入站的当前端口，未分配为 `0`）、`user_port_unassigned`（bool）。绑定用户时 `port_span = 1`、`port_end = port`，`target_listen_port` / `target_public_port` 自动换算为该用户在直接目标上的端口。
+- 校验规则：仅端口段入站（或落地为端口段入站的转发）支持绑定用户（否则 `400`）；用户不存在返回 `404 user_not_found`；用户在该落地入站尚未分配端口返回 `400`（「该用户尚未分配到此入站的端口」）；同一目标+同一 `host` 下整段与单端口或单端口之间端口重叠返回 `409 duplicate_ext_entry`。
+- `GET /api/sub-nodes` 与 `GET /api/users/{id}/sub-nodes` 的订阅节点对象新增 `ext_entry_user_id`、`ext_entry_user_name`；`/api/users/{id}/sub-nodes` 自动过滤绑定给其他用户的外部入口，且绑定用户入口的 `mapped_port` 直接等于 `ext_entry_port`（不加偏移）。

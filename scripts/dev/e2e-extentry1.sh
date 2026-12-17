@@ -325,4 +325,62 @@ AFTER_DEL_BYTES="$(printf '%s' "$AFTER_DEL_BYTES" | tr -d '[:space:]')"
 [ "$AFTER_DEL_BYTES" = "0" ] || fail "extfwduser should be rejected on landing server after deleting relay forward, but got ${AFTER_DEL_BYTES} bytes"
 echo "  删除中转转发后，仅分配该转发外部入口的用户在落地服务器上已被拒绝连接"
 
+echo "[9/9] 验证单用户绑定外部入口（EXTUSER）：仅用户 B 可见、端口不加偏移且经 nftables 真实连通…"
+USER_B_JSON="$(api_req POST "$BASE_URL/api/users" "{\"name\":\"extuserb\"}")"
+read -r USER_B_ID USER_B_SUB_TOKEN < <(printf '%s' "$USER_B_JSON" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+u = d.get("user") or d
+print(u["id"], u["sub_token"])
+')
+api_req POST "$BASE_URL/api/users/$USER_B_ID/plans" "{\"plan_id\":${PLAN_ID}}" >/dev/null
+
+# 等待落地服务器应用包含用户 B 的 Snell 端口分配
+LANDING_REV_B="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$LANDING_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')"
+wait_applied "$LANDING_ID" "$LANDING_REV_B" || fail "landing agent did not apply user B snell port"
+
+USER_B_SNELL_PORT="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/inbounds/$SNELL_INB_ID" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+for up in d.get('user_ports') or []:
+    if up.get('user_id') == $USER_B_ID:
+        print(up.get('port', 0))
+        break
+")"
+[ -n "$USER_B_SNELL_PORT" ] && [ "$USER_B_SNELL_PORT" -ge "$SNELL_START" ] || fail "user B not allocated snell port: $USER_B_SNELL_PORT"
+
+# 仅为用户 B 创建单端口外部入口（外部端口 35001，不同于其落地端口）
+EXT_USER_B_PORT=35001
+EXT_USER_B_JSON="$(api_req POST "$BASE_URL/api/inbounds/$SNELL_INB_ID/ext-entries" "{\"name\":\"Ext-Snell-OnlyB\",\"host\":\"${NFT_IP}\",\"port\":${EXT_USER_B_PORT},\"user_id\":${USER_B_ID},\"enabled\":true}")"
+EXT_USER_B_SN_ID="$(printf '%s' "$EXT_USER_B_JSON" | python3 -c "
+import json, sys
+e = json.load(sys.stdin)['ext_entry']
+assert e['user_id'] == $USER_B_ID, e
+assert e['port_span'] == 1 and e['port_end'] == $EXT_USER_B_PORT, e
+assert e['user_port'] == $USER_B_SNELL_PORT and e['target_listen_port'] == $USER_B_SNELL_PORT, e
+assert e['user_port_unassigned'] is False, e
+print(e['sub_node_id'])
+")" || fail "unexpected single-user ext_entry response: $EXT_USER_B_JSON"
+
+# 将该单用户外部订阅节点加入两人共用的套餐
+api_req PUT "$BASE_URL/api/plans/$PLAN_ID" "{\"name\":\"ExtOnlyPlan\",\"quota_bytes\":0,\"period_kind\":\"none\",\"count_mode\":\"both\",\"multiplier\":1.0,\"duration_days\":0,\"sub_node_ids\":[${EXT_SNELL_SN_ID},${EXT_USER_B_SN_ID}]}" >/dev/null
+
+# 核对订阅：用户 A 看不到 35001，用户 B 看到精确端口 35001（不加偏移）
+SUB_A_SURGE="$(remote "curl -fsS $BASE_URL/sub/${SUB_TOKEN}?target=surge")"
+SUB_B_SURGE="$(remote "curl -fsS $BASE_URL/sub/${USER_B_SUB_TOKEN}?target=surge")"
+if printf '%s' "$SUB_A_SURGE" | grep -q "${NFT_IP}, ${EXT_USER_B_PORT}"; then
+  fail "user A must NOT see user B's bound ext entry port ${EXT_USER_B_PORT}: $SUB_A_SURGE"
+fi
+printf '%s' "$SUB_B_SURGE" | grep -q "${NFT_IP}, ${EXT_USER_B_PORT}" || fail "user B Surge sub missing exact bound port ${EXT_USER_B_PORT}: $SUB_B_SURGE"
+
+# 在无 Agent nftables 容器中增加单端口映射 35001 -> LANDING_IP:USER_B_SNELL_PORT 并真实连通验证
+remote "docker exec $NFT_CTR nft add rule ip zproxy_ext_e2e prerouting tcp dport ${EXT_USER_B_PORT} dnat to ${LANDING_IP}:${USER_B_SNELL_PORT}" || fail "add single-user nft rule"
+remote "docker run --rm --name $CLIENT_CTR --network $DEV_NET $NODE_IMAGE node -e '
+const net = require(\"node:net\");
+const s = net.connect($EXT_USER_B_PORT, \"$NFT_IP\", () => { s.end(); process.exit(0); });
+s.setTimeout(5000, () => { process.exit(1); });
+s.on(\"error\", () => { process.exit(1); });
+'" || fail "TCP connect to user B single-port ext entry ${NFT_IP}:${EXT_USER_B_PORT} -> ${LANDING_IP}:${USER_B_SNELL_PORT} failed"
+echo "  单用户外部入口校验通过：A 不可见，B 订阅精确输出 ${NFT_IP}:${EXT_USER_B_PORT} 并经 nftables 打通落地端口 ${USER_B_SNELL_PORT}"
+
 echo "PASS: e2e-extentry1 全部场景验证通过"
