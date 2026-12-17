@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Dices } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/api/http'
@@ -175,6 +175,7 @@ export interface ForwardRelayCommonFieldsProps {
   onRemarkChange: (v: string) => void
   excludeForwardId?: number
   errors?: Record<string, string>
+  slotBeforeAdvanced?: ReactNode
 }
 
 /**
@@ -215,6 +216,7 @@ export function ForwardRelayCommonFields({
   onRemarkChange,
   excludeForwardId,
   errors = {},
+  slotBeforeAdvanced,
 }: ForwardRelayCommonFieldsProps) {
   const [randomBusy, setRandomBusy] = useState(false)
   const parsedPort = Number(port)
@@ -395,6 +397,8 @@ export function ForwardRelayCommonFields({
           onConnLogChange={onConnLogChange}
         />
       </div>
+
+      {slotBeforeAdvanced}
 
       <div className="sm:col-span-2">
         <details

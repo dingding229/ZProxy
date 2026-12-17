@@ -45,6 +45,12 @@ const rawSubNodeSchema = z.object({
   ext_entry_port_end: z.number().int().optional().default(0),
   ext_entry_enabled: z.boolean().optional().default(false),
   ext_entry_target_forward_id: z.number().int().nullish(),
+  ext_entry_user_id: z
+    .number()
+    .int()
+    .nullish()
+    .transform((v) => (v && v > 0 ? v : null)),
+  ext_entry_user_name: z.string().optional().default(''),
   user_port: z.number().int().optional().default(0),
   mapped_port: z.number().int().optional().default(0),
   plan_ids: z
@@ -90,6 +96,8 @@ export const subNodeSchema = rawSubNodeSchema.transform((v) => ({
   ext_entry_port_end: v.ext_entry_port_end,
   ext_entry_enabled: v.ext_entry_enabled,
   ext_entry_target_forward_id: v.ext_entry_target_forward_id,
+  ext_entry_user_id: v.ext_entry_user_id,
+  ext_entry_user_name: v.ext_entry_user_name,
   user_port: v.user_port,
   mapped_port: v.mapped_port,
   plan_ids: v.plan_ids,

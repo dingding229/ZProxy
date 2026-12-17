@@ -196,21 +196,6 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
 
   const extEntries = extEntriesQ.data ?? []
   const extEntryCount = extEntries.length || ib.ext_entry_count || 0
-  const inboundPortStart =
-    typeof ib.settings.port_range_start === 'number' && ib.settings.port_range_start > 0
-      ? ib.settings.port_range_start
-      : ib.port
-  const inboundPortEnd =
-    typeof ib.settings.port_range_end === 'number' && ib.settings.port_range_end >= inboundPortStart
-      ? ib.settings.port_range_end
-      : inboundPortStart
-  const inboundPortSpan = portRange ? inboundPortEnd - inboundPortStart + 1 : 1
-  const inboundDefaultNetwork =
-    ib.protocol === 'hysteria2'
-      ? 'udp'
-      : ib.protocol === 'snell' || ib.protocol === 'ss2022' || ib.protocol === 'socks5'
-        ? 'tcp+udp'
-        : 'tcp'
 
   const deleteConfirmParts: string[] = []
   if (relays.length > 0) {
@@ -401,22 +386,6 @@ export function InboundDetailPage({ inboundId }: { inboundId: number }) {
       <ExtEntriesCard
         entries={extEntries}
         loading={extEntriesQ.isLoading}
-        target={{
-          kind: 'inbound',
-          id: ib.id,
-          targetNodeName: landingNodeName,
-          targetNodeAddress: landingNode?.address ?? '',
-          targetNodeRelayAddress: landingNode?.relay_address ?? '',
-          targetNodeReportedIPv4: landingNode?.reported_ipv4 ?? '',
-          targetNodeReportedIPv6: landingNode?.reported_ipv6 ?? '',
-          targetListenPort: inboundPortStart,
-          targetPublicPort: ib.public_port,
-          targetNetwork: inboundDefaultNetwork,
-          portSpan: inboundPortSpan,
-          landingNodeName,
-          landingInboundPort: inboundPortStart,
-          landingInboundPortEnd: portRange ? inboundPortEnd : undefined,
-        }}
       />
         </>
       )}

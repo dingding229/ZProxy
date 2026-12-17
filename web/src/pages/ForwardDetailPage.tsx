@@ -3,7 +3,6 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeftRight, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAllConns, useKillNodeConns } from '@/api/conns'
-import { useNodes } from '@/api/nodes'
 import { useForwardExtEntries } from '@/api/extEntries'
 import {
   useDeleteForward,
@@ -55,7 +54,6 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   const fwdQ = useForward(forwardId)
   const fwd = fwdQ.data
-  const nodesQ = useNodes()
   const extEntriesQ = useForwardExtEntries(forwardId, {
     enabled: Boolean(fwd) && detailTab === 'overview',
   })
@@ -463,31 +461,12 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
         onOpenEdit={() => setEditOpen(true)}
       />
 
-      <ExtEntriesCard
-        entries={extEntriesQ.data ?? []}
-        loading={extEntriesQ.isLoading}
-        unsupportedReason={
-          !isRelay ? '普通转发（目标是任意地址、不生成订阅节点）不能添加外部入口。' : undefined
-        }
-        target={{
-          kind: 'forward',
-          id: fwd.id,
-          targetNodeName: fwd.node_name,
-          targetNodeAddress: nodesQ.data?.find((n) => n.id === fwd.node_id)?.address ?? '',
-          targetNodeRelayAddress: nodesQ.data?.find((n) => n.id === fwd.node_id)?.relay_address ?? '',
-          targetNodeReportedIPv4: nodesQ.data?.find((n) => n.id === fwd.node_id)?.reported_ipv4 ?? '',
-          targetNodeReportedIPv6: nodesQ.data?.find((n) => n.id === fwd.node_id)?.reported_ipv6 ?? '',
-          targetListenPort: fwd.port,
-          targetPublicPort: fwd.public_port,
-          targetNetwork: fwd.network,
-          portSpan:
-            fwd.port_end && fwd.port_end > fwd.port ? fwd.port_end - fwd.port + 1 : 1,
-          landingNodeName: fwd.relay_inbound?.node_name ?? fwd.chain?.inbound?.node_name ?? '',
-          landingInboundPort: fwd.relay_inbound?.port ?? fwd.chain?.inbound?.port ?? 0,
-          landingInboundPortEnd: fwd.relay_inbound?.port_end ?? fwd.chain?.inbound?.port_end,
-          chain: fwd.chain?.hops ?? [],
-        }}
-      />
+      {isRelay && (
+        <ExtEntriesCard
+          entries={extEntriesQ.data ?? []}
+          loading={extEntriesQ.isLoading}
+        />
+      )}
 
       <ForwardLiveAndLogsCards
         fwd={fwd}

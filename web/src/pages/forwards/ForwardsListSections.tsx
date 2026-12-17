@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { Globe, Pencil, Trash2 } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward } from '@/api/types'
 import { fmtBytes } from '@/lib/format'
@@ -26,7 +26,6 @@ export function ForwardsRelayList({
   onEnableHealthCheck,
   onEdit,
   onDelete,
-  onAddExtEntry,
 }: {
   filtered: Forward[]
   nodeMap: Map<number, NodeItem>
@@ -36,7 +35,6 @@ export function ForwardsRelayList({
   onEnableHealthCheck: (f: Forward) => void
   onEdit: (f: Forward) => void
   onDelete: (f: Forward) => void
-  onAddExtEntry?: (f: Forward) => void
 }) {
   return (
     <>
@@ -137,17 +135,6 @@ export function ForwardsRelayList({
                       >
                         {f.enabled ? '停用' : '启用'}
                       </Button>
-                      {onAddExtEntry && Boolean(f.relay_inbound_id || f.relay_forward_id || f.relay_inbound) && (
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          title="添加外部入口"
-                          aria-label="添加外部入口"
-                          onClick={() => onAddExtEntry(f)}
-                        >
-                          <Globe className="size-3.5" />
-                        </Button>
-                      )}
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -241,11 +228,6 @@ export function ForwardsRelayList({
               >
                 {f.enabled ? '停用' : '启用'}
               </Button>
-              {onAddExtEntry && Boolean(f.relay_inbound_id || f.relay_forward_id || f.relay_inbound) && (
-                <Button variant="outline" size="xs" onClick={() => onAddExtEntry(f)}>
-                  添加外部入口
-                </Button>
-              )}
               <Button variant="outline" size="xs" onClick={() => onEdit(f)}>
                 <Pencil className="size-3" />
                 编辑

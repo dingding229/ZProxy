@@ -35,6 +35,14 @@ export const extEntrySchema = z.object({
   target_network: z.string().optional().default('tcp'),
   port_span: z.number().int().optional().default(1),
   port_end: z.number().int().optional().default(0),
+  user_id: z
+    .number()
+    .int()
+    .nullish()
+    .transform((v) => (v && v > 0 ? v : null)),
+  user_name: z.string().optional().default(''),
+  user_port: z.number().int().optional().default(0),
+  user_port_unassigned: z.boolean().optional().default(false),
   effective_enabled: z.boolean().optional().default(false),
   chain: z
     .array(forwardChainHopSchema)
@@ -63,6 +71,7 @@ export interface ExtEntryWriteInput {
   name: string
   host: string
   port: number
+  user_id?: number | null
   source_ips?: string
   enabled?: boolean
   remark?: string
@@ -96,12 +105,40 @@ export function useForwardExtEntries(forwardId: number, options?: { enabled?: bo
   })
 }
 
-function invalidateExtEntryRelated(qc: ReturnType<typeof useQueryClient>) {
+export function invalidateExtEntryRelated(qc: ReturnType<typeof useQueryClient>) {
   void qc.invalidateQueries({ queryKey: extEntryKeys.all })
   void qc.invalidateQueries({ queryKey: ['sub-nodes'] })
   void qc.invalidateQueries({ queryKey: ['inbounds'] })
   void qc.invalidateQueries({ queryKey: ['forwards'] })
   void qc.invalidateQueries({ queryKey: ['stats'] })
+}
+
+export async function createInboundExtEntryAPI(inboundId: number, input: ExtEntryWriteInput) {
+  const res = await requestJSON(`api/inbounds/${inboundId}/ext-entries`, extEntrySingleSchema, {
+    method: 'POST',
+    body: input,
+  })
+  return res.ext_entry
+}
+
+export async function createForwardExtEntryAPI(forwardId: number, input: ExtEntryWriteInput) {
+  const res = await requestJSON(`api/forwards/${forwardId}/ext-entries`, extEntrySingleSchema, {
+    method: 'POST',
+    body: input,
+  })
+  return res.ext_entry
+}
+
+export async function updateExtEntryAPI(id: number, input: Partial<ExtEntryWriteInput>) {
+  const res = await requestJSON(`api/ext-entries/${id}`, extEntrySingleSchema, {
+    method: 'PUT',
+    body: input,
+  })
+  return res.ext_entry
+}
+
+export async function deleteExtEntryAPI(id: number) {
+  return requestJSON(`api/ext-entries/${id}`, okSchema, { method: 'DELETE' })
 }
 
 export function useCreateInboundExtEntry(inboundId: number) {

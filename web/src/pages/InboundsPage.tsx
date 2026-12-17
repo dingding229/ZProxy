@@ -26,7 +26,6 @@ import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { ExtEntryFormDialog } from '@/components/extEntries/ExtEntryFormDialog'
 import { InboundsTable, type AggregatedInbound } from './inbounds/InboundsTable'
 
 const InboundFormDialog = lazy(() =>
@@ -60,7 +59,6 @@ export function InboundsPage() {
   const [reorderOpen, setReorderOpen] = useState(false)
   const [reorderNodeId, setReorderNodeId] = useState<number>(0)
   const [deleteTarget, setDeleteTarget] = useState<AggregatedInbound | null>(null)
-  const [extEntryInbound, setExtEntryInbound] = useState<AggregatedInbound | null>(null)
 
   const nodesQ = useNodes()
   const usersQ = useUsers()
@@ -182,7 +180,6 @@ export function InboundsPage() {
       onSelectSort={handleSelectSort}
       onEdit={openEdit}
       onDelete={setDeleteTarget}
-      onAddExtEntry={setExtEntryInbound}
     />
   )
 
@@ -376,58 +373,6 @@ export function InboundsPage() {
         </Suspense>
       )}
 
-      {extEntryInbound && (
-        <ExtEntryFormDialog
-          open={Boolean(extEntryInbound)}
-          onOpenChange={(open) => {
-            if (!open) setExtEntryInbound(null)
-          }}
-          target={{
-            kind: 'inbound',
-            id: extEntryInbound.id,
-            targetNodeName: extEntryInbound.nodeName,
-            targetNodeAddress: nodes.find((n) => n.id === extEntryInbound.node_id)?.address ?? '',
-            targetNodeRelayAddress:
-              nodes.find((n) => n.id === extEntryInbound.node_id)?.relay_address ?? '',
-            targetNodeReportedIPv4:
-              nodes.find((n) => n.id === extEntryInbound.node_id)?.reported_ipv4 ?? '',
-            targetNodeReportedIPv6:
-              nodes.find((n) => n.id === extEntryInbound.node_id)?.reported_ipv6 ?? '',
-            targetListenPort:
-              typeof extEntryInbound.settings.port_range_start === 'number' &&
-              extEntryInbound.settings.port_range_start > 0
-                ? extEntryInbound.settings.port_range_start
-                : extEntryInbound.port,
-            targetPublicPort: extEntryInbound.public_port,
-            targetNetwork:
-              extEntryInbound.protocol === 'hysteria2'
-                ? 'udp'
-                : extEntryInbound.protocol === 'snell' ||
-                    extEntryInbound.protocol === 'ss2022' ||
-                    extEntryInbound.protocol === 'socks5'
-                  ? 'tcp+udp'
-                  : 'tcp',
-            portSpan:
-              typeof extEntryInbound.settings.port_range_start === 'number' &&
-              typeof extEntryInbound.settings.port_range_end === 'number' &&
-              extEntryInbound.settings.port_range_end >= extEntryInbound.settings.port_range_start
-                ? extEntryInbound.settings.port_range_end -
-                  extEntryInbound.settings.port_range_start +
-                  1
-                : 1,
-            landingNodeName: extEntryInbound.nodeName,
-            landingInboundPort:
-              typeof extEntryInbound.settings.port_range_start === 'number' &&
-              extEntryInbound.settings.port_range_start > 0
-                ? extEntryInbound.settings.port_range_start
-                : extEntryInbound.port,
-            landingInboundPortEnd:
-              typeof extEntryInbound.settings.port_range_end === 'number'
-                ? extEntryInbound.settings.port_range_end
-                : undefined,
-          }}
-        />
-      )}
 
       <ConfirmDialog
         open={deleteTarget !== null}

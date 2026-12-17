@@ -10039,13 +10039,13 @@ async function runInteractionExtEntry(authCtx) {
         timeout: 10000,
       })
       .catch(() => {})
-    await page.waitForTimeout(250)
+    await page.waitForTimeout(200)
   }
   try {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(`${BASE_URL}/inbounds`, { waitUntil: 'networkidle', timeout: 30000 })
 
-    // 通过 API 获取一个现有入站与一条中转转发（优先选多跳转发）
+    // 通过 API 获取一个现有单端口入站、一个 Snell 端口段入站、一条中转转发
     const targets = await page.evaluate(async () => {
       const [ir, fr] = await Promise.all([
         fetch('/api/inbounds', { credentials: 'include' }),
@@ -10054,15 +10054,16 @@ async function runInteractionExtEntry(authCtx) {
       const inbs = ir.ok ? (await ir.json()).inbounds || [] : []
       const fwds = fr.ok ? (await fr.json()).forwards || [] : []
       const relayFwds = fwds.filter((f) => f.relay_inbound_id || f.relay_forward_id || f.relay_inbound)
-      const multiHop = relayFwds.find((f) => f.chain && Array.isArray(f.chain.hops) && f.chain.hops.length >= 2)
-      const pickedFwd = multiHop || relayFwds[0] || null
+      const pickedFwd = relayFwds[0] || null
       const landingInbId =
         pickedFwd?.relay_inbound?.id ||
         pickedFwd?.chain?.inbound?.id ||
         pickedFwd?.relay_inbound_id ||
         (inbs[0]?.id ?? 0)
+      const snellInb = inbs.find((x) => x.protocol === 'snell') || null
       return {
         inbId: landingInbId || (inbs[0]?.id ?? 0),
+        snellInbId: snellInb?.id ?? 0,
         fwdId: pickedFwd?.id ?? 0,
       }
     })
@@ -10070,158 +10071,208 @@ async function runInteractionExtEntry(authCtx) {
       throw new Error('未找到可用于测试外部入口的入站')
     }
 
-    // 0. 若存在中转转发，先在转发详情页添加一条指向该中转转发的外部入口并截图
-    let fwdExtId = 0
-    if (targets.fwdId) {
-      await page.goto(`${BASE_URL}/forwards/${targets.fwdId}`, { waitUntil: 'networkidle', timeout: 30000 })
-      await page.getByText('外部入口（', { exact: false }).first().waitFor({ timeout: 15000 })
-      await page.getByRole('button', { name: '添加外部入口' }).click()
-      const fdlg = page.getByRole('dialog')
-      await fdlg.waitFor({ timeout: 10000 })
-      await fdlg.locator('#ext-entry-name').fill('Demo 中转外部入口')
-      await fdlg.locator('#ext-entry-host').fill('203.0.113.9')
-      await fdlg.locator('#ext-entry-port').fill('30009')
-      await fdlg.getByRole('button', { name: '添加外部入口' }).click()
-      await fdlg.waitFor({ state: 'hidden', timeout: 10000 })
-      await page.getByText('203.0.113.9:30009').first().waitFor({ timeout: 10000 })
-      await waitNoToasts()
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-forward-1440.png'), fullPage: true })
-
-      fwdExtId = await page.evaluate(async (fid) => {
-        const r = await fetch(`/api/forwards/${fid}/ext-entries`, { credentials: 'include' })
-        if (!r.ok) return 0
-        const d = await r.json()
-        const hit = (d.ext_entries || []).find((e) => e.host === '203.0.113.9' && e.port === 30009)
-        return hit ? hit.id : 0
-      }, targets.fwdId)
-    }
-
-    // 1. 打开落地入站详情页：若上面建了中转外部入口，断言完整路径「外部 203.0.113.9:30009 → ... 中转:... → ... 落地:...」已展示
+    // 1. 详情页无外部入口时：整张外部入口卡片不显示，也没有「添加外部入口」按钮（1440 + 390 截图）
     await page.goto(`${BASE_URL}/inbounds/${targets.inbId}`, { waitUntil: 'networkidle', timeout: 30000 })
-    await page.getByText('外部入口（', { exact: false }).first().waitFor({ timeout: 15000 })
-    if (targets.fwdId) {
-      const fullPathOk = await page.evaluate(() => {
-        const txt = document.body.innerText || ''
-        return txt.includes('外部 203.0.113.9:30009 →') && txt.includes('中转:') && txt.includes('落地:')
-      })
-      if (!fullPathOk) {
-        issues.push('落地入站详情页未展示指向中转转发的外部入口完整路径')
-      }
+    await page.waitForTimeout(250)
+    if ((await page.locator('[data-testid="ext-entries-readonly-card"]').count()) > 0) {
+      issues.push('入站无外部入口时不应渲染外部入口卡片')
     }
+    if ((await page.getByRole('button', { name: '添加外部入口' }).count()) > 0) {
+      issues.push('入站详情页不应再出现独立的「添加外部入口」按钮')
+    }
+    await waitNoToasts()
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-detail-empty-1440.png'), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(200)
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)) {
+      issues.push('390px 入站详情页（无外部入口）存在横向溢出')
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-detail-empty-390.png'), fullPage: true })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(150)
 
-    // 2. 打开添加外部入口弹窗，先校验非法端口报错（绕过浏览器原生约束提交）
-    await page.getByRole('button', { name: '添加外部入口' }).click()
-    const dlg = page.getByRole('dialog')
-    await dlg.waitFor({ timeout: 10000 })
-    await dlg.locator('#ext-entry-name').fill('Demo 外部入口')
-    await dlg.locator('#ext-entry-host').fill('203.0.113.5')
-    await dlg.locator('#ext-entry-port').fill('70000')
-    await dlg.locator('form').evaluate((f) => {
+    // 2. 编辑入站弹窗内新增外部入口：默认收起 -> 展开 -> +新增一条 -> 校验非法端口 -> 展开转发命令 -> 1440 & 390 截图 -> 底部单按钮保存
+    await page.getByRole('button', { name: '编辑' }).first().click()
+    const inbDlg = page.getByRole('dialog').first()
+    await inbDlg.waitFor({ state: 'visible', timeout: 10000 })
+    const toggleBtn = inbDlg.locator('[data-testid="ext-entries-section-toggle"]')
+    await toggleBtn.waitFor({ state: 'visible', timeout: 8000 })
+    if ((await toggleBtn.getAttribute('aria-expanded')) !== 'false') {
+      issues.push('无外部入口时「外部入口（0）」区块应默认收起')
+    }
+    await toggleBtn.click()
+    await inbDlg.locator('[data-testid="ext-entries-add-btn"]').click()
+
+    const firstRow = inbDlg.locator('[data-ext-entry-row]').first()
+    await firstRow.locator('input[id^="ext-name-"]').fill('Demo 外部入口')
+    await firstRow.locator('input[id^="ext-host-"]').fill('203.0.113.5')
+    await firstRow.locator('input[id^="ext-port-"]').fill('70000')
+    await inbDlg.locator('form').evaluate((f) => {
       f.noValidate = true
     })
-    await dlg.getByRole('button', { name: '添加外部入口' }).click()
-    const portErr = dlg.getByRole('alert')
-    await portErr.waitFor({ timeout: 5000 })
-    const portErrText = (await portErr.textContent()) || ''
-    if (!portErrText.includes('65535')) {
-      issues.push(`非法端口报错内容不符：${portErrText}`)
+    await inbDlg.getByRole('button', { name: '保存并下发' }).click()
+    const portErr = firstRow.locator('[data-ext-entry-error]')
+    await portErr.waitFor({ state: 'visible', timeout: 5000 })
+    if (!((await portErr.textContent()) || '').includes('65535')) {
+      issues.push('非法端口报错未显示在该条外部入口上')
     }
 
-    // 3. 改为合法端口，展开转发命令、校验统一表名并截图弹窗，再复制与提交创建
-    await dlg.locator('#ext-entry-port').fill('30001')
-    await dlg.getByRole('button', { name: /转发命令/ }).click()
-    const preInForm = dlg.locator('pre')
-    await preInForm.waitFor({ timeout: 5000 })
-    const nftScript = (await preInForm.textContent()) || ''
+    await firstRow.locator('input[id^="ext-port-"]').fill('30001')
+    await firstRow.locator('summary', { hasText: '访问路径与转发命令' }).click()
+    const nftScript = (await firstRow.locator('pre').textContent()) || ''
     if (!nftScript.includes('zproxy_ext_30001') || !nftScript.includes('masquerade')) {
-      issues.push('弹窗内 nftables 转发命令缺少统一表名 zproxy_ext_30001 或 masquerade')
+      issues.push('行内 nftables 转发命令缺少 zproxy_ext_30001 或 masquerade')
     }
     await waitNoToasts()
-    await dlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-dialog-cmd-1440.png') })
-    await dlg.getByRole('button', { name: /复制转发命令/ }).click()
-    await dlg.getByRole('button', { name: '添加外部入口' }).click()
-    await dlg.waitFor({ state: 'hidden', timeout: 10000 })
+    await inbDlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-edit-inbound-1440.png') })
 
-    await page.getByText('203.0.113.5:30001').first().waitFor({ timeout: 10000 })
-
-    // 4. 重复 host+port 报错校验
-    await page.getByRole('button', { name: '添加外部入口' }).click()
-    const dupDlg = page.getByRole('dialog')
-    await dupDlg.waitFor({ timeout: 10000 })
-    await dupDlg.locator('#ext-entry-name').fill('Demo 重复入口')
-    await dupDlg.locator('#ext-entry-host').fill('203.0.113.5')
-    await dupDlg.locator('#ext-entry-port').fill('30001')
-    await dupDlg.getByRole('button', { name: '添加外部入口' }).click()
-    const dupErr = dupDlg.getByRole('alert')
-    await dupErr.waitFor({ timeout: 5000 })
-    const dupErrText = (await dupErr.textContent()) || ''
-    if (!dupErrText.includes('已存在')) {
-      issues.push(`重复入口报错内容不符：${dupErrText}`)
-    }
-    await dupDlg.getByRole('button', { name: '取消' }).click()
-    await dupDlg.waitFor({ state: 'hidden', timeout: 5000 })
-
-    // 5. 等待 toast 消失后截 1440 亮/暗与 390 移动端卡片列表
-    await waitNoToasts()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-1440-light.png'), fullPage: true })
-
-    await page.evaluate(() => document.documentElement.classList.add('dark'))
-    await page.waitForTimeout(250)
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-1440-dark.png'), fullPage: true })
-
-    await page.evaluate(() => document.documentElement.classList.remove('dark'))
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.waitForTimeout(250)
-    const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)
-    if (overflow390) {
-      issues.push('390px 宽下入站详情页（含外部入口卡片）存在横向溢出')
-    }
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-390.png'), fullPage: true })
-    await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(200)
+    if (await inbDlg.evaluate((el) => el.scrollWidth > el.clientWidth + 2)) {
+      issues.push('390px 编辑入站弹窗（含外部入口展开）存在横向溢出')
+    }
+    await inbDlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-edit-inbound-390.png') })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(150)
 
-    // 6. 订阅节点页含「外部」标签截图
-    await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'networkidle', timeout: 30000 })
-    await page.getByText('外部', { exact: true }).first().waitFor({ timeout: 10000 })
+    await inbDlg.getByRole('button', { name: '保存并下发' }).click()
+    await inbDlg.waitFor({ state: 'hidden', timeout: 10000 })
+
+    // 3. 详情页有外部入口时：只读卡片显示，仅有「查看转发命令」，没有编辑/停用/删除按钮（1440 + 390 截图）
+    const roCard = page.locator('[data-testid="ext-entries-readonly-card"]')
+    await roCard.waitFor({ state: 'visible', timeout: 10000 })
+    await page.getByText('203.0.113.5:30001').first().waitFor({ timeout: 10000 })
+    if ((await roCard.getByRole('button', { name: /^编辑|^停用|^删除/ }).count()) > 0) {
+      issues.push('详情页只读外部入口卡片不应包含编辑/停用/删除按钮')
+    }
     await waitNoToasts()
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extentry-subnodes-1440.png'), fullPage: true })
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-detail-with-entry-1440.png'), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(200)
+    if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)) {
+      issues.push('390px 入站详情页（含外部入口只读卡片）存在横向溢出')
+    }
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-detail-with-entry-390.png'), fullPage: true })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(150)
 
-    // 7. 返回入站详情页：查看转发命令并复制、编辑、停用、删除
-    await page.goto(`${BASE_URL}/inbounds/${targets.inbId}`, { waitUntil: 'networkidle', timeout: 30000 })
-    await page.getByRole('button', { name: '查看 Demo 外部入口 转发命令' }).click()
-    const cmdDlg = page.getByRole('dialog')
-    await cmdDlg.waitFor({ timeout: 5000 })
-    await cmdDlg.getByRole('button', { name: /复制命令/ }).click()
+    // 查看转发命令弹窗
+    await roCard.getByRole('button', { name: '查看 Demo 外部入口 转发命令' }).first().click()
+    const cmdDlg = page.getByRole('dialog').first()
+    await cmdDlg.waitFor({ state: 'visible', timeout: 5000 })
     await cmdDlg.getByRole('button', { name: '关闭' }).last().click()
     await cmdDlg.waitFor({ state: 'hidden', timeout: 5000 })
 
-    await page.getByRole('button', { name: '编辑 Demo 外部入口' }).click()
-    const editDlg = page.getByRole('dialog')
-    await editDlg.waitFor({ timeout: 5000 })
-    await editDlg.locator('#ext-entry-name').fill('Demo 外部入口-改')
-    await editDlg.locator('#ext-entry-port').fill('30002')
-    await editDlg.getByRole('button', { name: '保存修改' }).click()
-    await editDlg.waitFor({ state: 'hidden', timeout: 10000 })
-    await page.getByText('203.0.113.5:30002').first().waitFor({ timeout: 10000 })
+    // 4. 再次打开编辑入站：外部入口（1）默认展开 -> 标记删除显示划线与「撤销」-> 撤销 -> 再删除并保存清理
+    await page.getByRole('button', { name: '编辑' }).first().click()
+    const editDlg2 = page.getByRole('dialog').first()
+    await editDlg2.waitFor({ state: 'visible', timeout: 10000 })
+    const toggle2 = editDlg2.locator('[data-testid="ext-entries-section-toggle"]')
+    if ((await toggle2.getAttribute('aria-expanded')) !== 'true') {
+      issues.push('已有外部入口时「外部入口（1）」区块应默认展开')
+    }
+    await editDlg2.locator('[data-ext-entry-row] button[title*="删除"]').first().click()
+    const deletedRow = editDlg2.locator('[data-ext-entry-deleted="true"]').first()
+    await deletedRow.waitFor({ state: 'visible', timeout: 5000 })
+    await deletedRow.getByRole('button', { name: '撤销' }).click()
+    await editDlg2.locator('[data-ext-entry-row] button[title*="删除"]').first().click()
+    await editDlg2.getByRole('button', { name: '保存并下发' }).click()
+    await editDlg2.waitFor({ state: 'hidden', timeout: 10000 })
+    await page.waitForTimeout(300)
+    if ((await page.locator('[data-testid="ext-entries-readonly-card"]').count()) > 0) {
+      issues.push('删除全部外部入口后，详情页卡片应隐藏')
+    }
 
-    await page.getByRole('button', { name: '停用 Demo 外部入口-改' }).click()
-    await page.getByText('已停用').first().waitFor({ timeout: 10000 })
+    // 5. 编辑转发弹窗（中转转发）内联外部入口（1440 + 390 截图）
+    if (targets.fwdId) {
+      await page.goto(`${BASE_URL}/forwards/${targets.fwdId}`, { waitUntil: 'networkidle', timeout: 30000 })
+      await page.getByRole('button', { name: '编辑' }).first().click()
+      const fdlg = page.getByRole('dialog').first()
+      await fdlg.waitFor({ state: 'visible', timeout: 10000 })
+      await fdlg.locator('[data-testid="ext-entries-section-toggle"]').click()
+      await fdlg.locator('[data-testid="ext-entries-add-btn"]').click()
+      const fRow = fdlg.locator('[data-ext-entry-row]').first()
+      await fRow.locator('input[id^="ext-name-"]').fill('Demo 中转外部入口')
+      await fRow.locator('input[id^="ext-host-"]').fill('203.0.113.9')
+      await fRow.locator('input[id^="ext-port-"]').fill('30009')
+      await waitNoToasts()
+      await fdlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-edit-forward-1440.png') })
 
-    await page.getByRole('button', { name: '删除 Demo 外部入口-改' }).click()
-    const delDlg = page.getByRole('dialog')
-    await delDlg.waitFor({ timeout: 5000 })
-    await delDlg.getByRole('button', { name: '确认删除' }).click()
-    await delDlg.waitFor({ state: 'hidden', timeout: 10000 })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.waitForTimeout(200)
+      if (await fdlg.evaluate((el) => el.scrollWidth > el.clientWidth + 2)) {
+        issues.push('390px 编辑转发弹窗（含外部入口展开）存在横向溢出')
+      }
+      await fdlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-edit-forward-390.png') })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForTimeout(150)
 
-    // 清理中转外部入口
-    if (fwdExtId > 0) {
-      await page.evaluate(async (eid) => {
-        await fetch(`/api/ext-entries/${eid}`, {
-          method: 'DELETE',
-          credentials: 'include',
-          headers: { 'X-ZProxy-Request': '1' },
-        })
-      }, fwdExtId)
+      await fdlg.getByRole('button', { name: '保存并下发' }).click()
+      await fdlg.waitFor({ state: 'hidden', timeout: 10000 })
+      await page.getByText('203.0.113.9:30009').first().waitFor({ timeout: 10000 })
+
+      // 清理中转外部入口
+      await page.evaluate(async (fid) => {
+        const r = await fetch(`/api/forwards/${fid}/ext-entries`, { credentials: 'include' })
+        if (!r.ok) return
+        const d = await r.json()
+        for (const e of d.ext_entries || []) {
+          await fetch(`/api/ext-entries/${e.id}`, {
+            method: 'DELETE',
+            credentials: 'include',
+            headers: { 'X-ZProxy-Request': '1' },
+          })
+        }
+      }, targets.fwdId)
+    }
+
+    // 6. 端口段入站（Snell）的「指定用户的端口 / 整段端口」前端交互 + user_id 后端联调断言
+    if (targets.snellInbId) {
+      await page.goto(`${BASE_URL}/inbounds/${targets.snellInbId}`, { waitUntil: 'load', timeout: 30000 })
+      await waitForPageReady(page)
+      await page.getByRole('button', { name: '编辑入站' }).first().waitFor({ state: 'visible', timeout: 10000 })
+      await page.getByRole('button', { name: '编辑入站' }).first().click()
+      const sdlg = page.getByRole('dialog').first()
+      await sdlg.waitFor({ state: 'visible', timeout: 10000 })
+      await sdlg.locator('[data-testid="ext-entries-section-toggle"]').click()
+      await sdlg.locator('[data-testid="ext-entries-add-btn"]').click()
+      const sRow = sdlg.locator('[data-ext-entry-row]').first()
+      const userScopeBtn = sRow.locator('[data-ext-scope="user"]')
+      const rangeScopeBtn = sRow.locator('[data-ext-scope="range"]')
+      await userScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
+      await rangeScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
+
+      // 当后端已合并 user_id（EXTUSER_BACKEND_READY=1）且存在已分配用户端口时，提交并断言「仅 用户名」标签
+      if (process.env.EXTUSER_BACKEND_READY === '1' && !(await userScopeBtn.isDisabled())) {
+        await sRow.locator('input[id^="ext-name-"]').fill('Demo 单用户外部入口')
+        await sRow.locator('input[id^="ext-host-"]').fill('203.0.113.15')
+        await sRow.locator('input[id^="ext-port-"]').fill('30015')
+        await sdlg.getByRole('button', { name: '保存并下发' }).click()
+        await sdlg.waitFor({ state: 'hidden', timeout: 10000 })
+        await page.locator('[data-testid="ext-entries-readonly-card"]').getByText(/^仅 /).first().waitFor({ timeout: 10000 })
+        await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'networkidle', timeout: 30000 })
+        await page.getByText(/^仅 /).first().waitFor({ timeout: 10000 })
+        // 清理
+        await page.evaluate(async (iid) => {
+          const r = await fetch(`/api/inbounds/${iid}/ext-entries`, { credentials: 'include' })
+          if (!r.ok) return
+          const d = await r.json()
+          for (const e of d.ext_entries || []) {
+            await fetch(`/api/ext-entries/${e.id}`, {
+              method: 'DELETE',
+              credentials: 'include',
+              headers: { 'X-ZProxy-Request': '1' },
+            })
+          }
+        }, targets.snellInbId)
+      } else {
+        await sdlg.getByRole('button', { name: '取消' }).click()
+        const discardBtn = page.getByRole('button', { name: '放弃修改' })
+        if (await discardBtn.isVisible().catch(() => false)) {
+          await discardBtn.click()
+        }
+        await sdlg.waitFor({ state: 'hidden', timeout: 5000 })
+      }
     }
   } catch (err) {
     issues.push(err.message || String(err))

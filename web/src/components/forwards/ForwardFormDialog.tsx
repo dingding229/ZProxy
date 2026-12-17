@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
-import { useAllInbounds } from '@/api/inbounds'
+import { useUsers } from '@/api/users'
+import { useAllInbounds, useInbound } from '@/api/inbounds'
+import { useForwardExtEntries } from '@/api/extEntries'
 import { useCreateForward, useForwards, useUpdateForward } from '@/api/forwards'
 import { ApiError } from '@/api/http'
 import type { Forward, ForwardNetwork } from '@/api/types'
@@ -20,6 +22,12 @@ import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { ForwardGenericFormFields, type TargetDraft } from './ForwardGenericFormFields'
 import { ForwardRelayFormFields } from './ForwardRelayFormFields'
+import { ExtEntriesInlineSection } from '@/components/extEntries/ExtEntriesInlineSection'
+import {
+  useExtEntriesDraft,
+  type ExtEntryTargetContext,
+  type UserPortOption,
+} from '@/components/extEntries/useExtEntriesDraft'
 
 interface ForwardFormDialogProps {
   open: boolean
@@ -57,6 +65,9 @@ export function ForwardFormDialog({
 
   const isEdit = Boolean(existing)
   const isRelay = Boolean(existing)
+  const canHaveExtEntries = Boolean(
+    isEdit && existing && (existing.relay_inbound_id || existing.relay_forward_id || existing.relay_inbound),
+  )
 
   const allInboundsQ = useAllInbounds(undefined, { enabled: open && isRelay })
   const relayForwardsQ = useForwards(
@@ -264,6 +275,79 @@ export function ForwardFormDialog({
     return getForwardPortSpan(existing)
   }, [isRelay, selectedRelayInbound, selectedRelayUpstream, existing])
 
+  const landingInboundId =
+    selectedRelayInbound?.id ??
+    selectedRelayUpstream?.relay_inbound?.id ??
+    selectedRelayUpstream?.chain?.inbound?.id ??
+    existing?.relay_inbound_id ??
+    existing?.relay_inbound?.id ??
+    existing?.chain?.inbound?.id ??
+    0
+
+  const landingInboundQ = useInbound(
+    open && canHaveExtEntries && relayRangeSpan > 1 && landingInboundId > 0 ? landingInboundId : 0,
+  )
+  const usersQ = useUsers()
+  const extEntriesQ = useForwardExtEntries(existing?.id ?? 0, {
+    enabled: open && canHaveExtEntries && (existing?.id ?? 0) > 0,
+  })
+
+  const extUserPorts = useMemo<UserPortOption[]>(() => {
+    const raw = landingInboundQ.data?.user_ports
+    if (!raw?.length) return []
+    const uMap = new Map((usersQ.data?.users ?? []).map((u) => [u.id, u.name]))
+    return raw.map((item) => ({
+      userId: item.user_id,
+      userName: item.user_name || uMap.get(item.user_id) || `用户 #${item.user_id}`,
+      port: item.port,
+    }))
+  }, [landingInboundQ.data?.user_ports, usersQ.data?.users])
+
+  const extTarget = useMemo<ExtEntryTargetContext>(() => {
+    const fwdNode = existing ? nodeMap.get(existing.node_id) : undefined
+    const parsedListenPort = Number.parseInt(port.trim(), 10) || existing?.port || 0
+    const parsedPubPort = Number.parseInt(publicPort.trim(), 10) || existing?.public_port || 0
+    const landingPortStart =
+      selectedRelayInbound?.port ??
+      existing?.relay_inbound?.port ??
+      existing?.chain?.inbound?.port ??
+      0
+    const landingPortEnd =
+      (selectedRelayInbound ? getInboundPortRange(selectedRelayInbound)?.end : undefined) ??
+      existing?.relay_inbound?.port_end ??
+      existing?.chain?.inbound?.port_end
+    return {
+      kind: 'forward',
+      id: existing?.id ?? 0,
+      targetNodeName: existing?.node_name || fwdNode?.name || '',
+      targetNodeAddress: fwdNode?.address ?? '',
+      targetNodeRelayAddress: fwdNode?.relay_address ?? '',
+      targetNodeReportedIPv4: fwdNode?.reported_ipv4 ?? '',
+      targetNodeReportedIPv6: fwdNode?.reported_ipv6 ?? '',
+      targetListenPort: parsedListenPort,
+      targetPublicPort: parsedPubPort,
+      targetNetwork: network,
+      portSpan: Math.max(1, relayRangeSpan),
+      landingNodeName:
+        selectedRelayInbound?.node_name ??
+        existing?.relay_inbound?.node_name ??
+        existing?.chain?.inbound?.node_name ??
+        '',
+      landingInboundPort: landingPortStart,
+      landingInboundPortEnd: landingPortEnd,
+      chain: existing?.chain?.hops ?? [],
+    }
+  }, [existing, nodeMap, port, publicPort, network, relayRangeSpan, selectedRelayInbound])
+
+  const extDraft = useExtEntriesDraft({
+    open,
+    enabled: canHaveExtEntries && (existing?.id ?? 0) > 0,
+    entries: extEntriesQ.data ?? [],
+    entriesLoaded: extEntriesQ.isSuccess,
+    target: extTarget,
+    userPorts: extUserPorts,
+  })
+
   useEffect(() => {
     if (!open || !isRelay) return
     if (isHysteria2Relay || upstreamNetworkForEdit === 'udp') {
@@ -277,48 +361,53 @@ export function ForwardFormDialog({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    const mainDirty = !isEdit || isDirty
+    const extDirty = canHaveExtEntries && extDraft.isDirty
+
     const nextErrs: Record<string, string> = {}
-
-    if (!isEdit && !Number(nodeId)) {
-      nextErrs.node_id = '请选择所属服务器'
-    }
-    if (!name.trim()) {
-      nextErrs.name = '请输入规则名称'
-    } else if (Array.from(name.trim()).length > 100) {
-      nextErrs.name = '名称不能超过 100 个字符'
-    }
     const portNum = Number(port)
-    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-      nextErrs.port = '端口须为 1–65535 的整数'
-    } else if (relayRangeSpan > 0 && portNum + relayRangeSpan - 1 > 65535) {
-      const maxStart = 65535 - relayRangeSpan + 1
-      nextErrs.port = `起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
-    }
-
     const pubRaw = publicPort.trim()
     const publicPortNum = pubRaw === '' ? 0 : Number(pubRaw)
-    if (!Number.isInteger(publicPortNum) || publicPortNum < 0 || publicPortNum > 65535) {
-      nextErrs.public_port = '对外端口须为 0（同监听端口）或 1–65535 的整数'
-    } else if (publicPortNum > 0 && relayRangeSpan > 1 && publicPortNum + relayRangeSpan - 1 > 65535) {
-      const maxStart = 65535 - relayRangeSpan + 1
-      nextErrs.public_port = `对外起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
-    }
 
-    if (!isRelay) {
-      const cleaned = targets.map((t) => ({
-        addr: t.addr.trim(),
-        weight: Number(t.weight || 1),
-      }))
-      if (cleaned.length === 0 || cleaned.some((t) => !validateHostPort(t.addr))) {
-        nextErrs.targets = '存在无效目标地址：每项须为合法 host:port（端口 1–65535）'
-      } else if (cleaned.some((t) => !Number.isInteger(t.weight) || t.weight < 0 || t.weight > 100)) {
-        nextErrs.targets = '目标权重须为 0–100 的整数'
+    if (mainDirty || !extDirty) {
+      if (!isEdit && !Number(nodeId)) {
+        nextErrs.node_id = '请选择所属服务器'
+      }
+      if (!name.trim()) {
+        nextErrs.name = '请输入规则名称'
+      } else if (Array.from(name.trim()).length > 100) {
+        nextErrs.name = '名称不能超过 100 个字符'
+      }
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        nextErrs.port = '端口须为 1–65535 的整数'
+      } else if (relayRangeSpan > 0 && portNum + relayRangeSpan - 1 > 65535) {
+        const maxStart = 65535 - relayRangeSpan + 1
+        nextErrs.port = `起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
       }
 
-      const idleRaw = udpIdleSec.trim()
-      const idle = idleRaw === '' ? 0 : Number(idleRaw)
-      if (!Number.isInteger(idle) || (idle !== 0 && (idle < 10 || idle > 3600))) {
-        nextErrs.udp_idle_sec = '留空表示默认 60 秒；自定义范围 10–3600 的整数'
+      if (!Number.isInteger(publicPortNum) || publicPortNum < 0 || publicPortNum > 65535) {
+        nextErrs.public_port = '对外端口须为 0（同监听端口）或 1–65535 的整数'
+      } else if (publicPortNum > 0 && relayRangeSpan > 1 && publicPortNum + relayRangeSpan - 1 > 65535) {
+        const maxStart = 65535 - relayRangeSpan + 1
+        nextErrs.public_port = `对外起始端口加上跨度 ${relayRangeSpan} 超出 65535（最大起点 ${maxStart}）`
+      }
+
+      if (!isRelay) {
+        const cleaned = targets.map((t) => ({
+          addr: t.addr.trim(),
+          weight: Number(t.weight || 1),
+        }))
+        if (cleaned.length === 0 || cleaned.some((t) => !validateHostPort(t.addr))) {
+          nextErrs.targets = '存在无效目标地址：每项须为合法 host:port（端口 1–65535）'
+        } else if (cleaned.some((t) => !Number.isInteger(t.weight) || t.weight < 0 || t.weight > 100)) {
+          nextErrs.targets = '目标权重须为 0–100 的整数'
+        }
+
+        const idleRaw = udpIdleSec.trim()
+        const idle = idleRaw === '' ? 0 : Number(idleRaw)
+        if (!Number.isInteger(idle) || (idle !== 0 && (idle < 10 || idle > 3600))) {
+          nextErrs.udp_idle_sec = '留空表示默认 60 秒；自定义范围 10–3600 的整数'
+        }
       }
     }
 
@@ -328,73 +417,98 @@ export function ForwardFormDialog({
     }
     setErrors({})
 
+    if (extDirty && !extDraft.validateAll()) {
+      return
+    }
+
     try {
       if (isEdit && existing) {
-        if (isRelay) {
-          const effNet =
-            isHysteria2Relay || upstreamNetworkForEdit === 'udp'
-              ? 'udp'
-              : upstreamNetworkForEdit === 'tcp'
-                ? 'tcp'
-                : normalizeRelayNetwork(network)
-          if (relayTargetType === 'forward' && relayTargetForwardId <= 0) {
-            toast.error('请选择上游转发规则')
+        let mainSaved = false
+        if (mainDirty) {
+          if (isRelay) {
+            const effNet =
+              isHysteria2Relay || upstreamNetworkForEdit === 'udp'
+                ? 'udp'
+                : upstreamNetworkForEdit === 'tcp'
+                  ? 'tcp'
+                  : normalizeRelayNetwork(network)
+            if (relayTargetType === 'forward' && relayTargetForwardId <= 0) {
+              toast.error('请选择上游转发规则')
+              return
+            }
+            if (relayTargetType === 'inbound' && relayTargetInboundId <= 0) {
+              toast.error('请选择目标落地入站')
+              return
+            }
+            const targetChanged =
+              relayTargetType === 'forward'
+                ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)
+                : relayTargetInboundId > 0 && relayTargetInboundId !== (existing.relay_inbound_id ?? 0)
+            const saved = await updateMut.mutateAsync({
+              name: name.trim(),
+              listen: listen.trim() || '::',
+              send_through: sendThrough.trim(),
+              port: portNum,
+              public_port: publicPortNum,
+              network: effNet,
+              ...(targetChanged
+                ? relayTargetType === 'forward'
+                  ? { relay_forward_id: relayTargetForwardId, relay_inbound_id: null }
+                  : { relay_inbound_id: relayTargetInboundId, relay_forward_id: null }
+                : {}),
+              ...(relayTargetType === 'forward'
+                ? { relay_target_host: relayTargetHost.trim() }
+                : { relay_target_host: '' }),
+              enabled,
+              health_check: healthCheck,
+              conn_log: connLog,
+              remark: remark.trim(),
+            })
+            mainSaved = true
+            rebaseline()
+            if (saved.warnings.length > 0) {
+              toast.warning(saved.warnings.join('；'))
+            }
+          } else {
+            const cleaned = targets.map((t) => ({
+              addr: t.addr.trim(),
+              weight: Number(t.weight || 1),
+            }))
+            const saved = await updateMut.mutateAsync({
+              name: name.trim(),
+              listen: listen.trim() || '::',
+              send_through: sendThrough.trim(),
+              port: portNum,
+              public_port: publicPortNum,
+              network,
+              targets: cleaned,
+              health_check: healthCheck,
+              conn_log: connLog,
+              udp_idle_sec: udpIdleSec.trim() === '' ? 0 : Number(udpIdleSec.trim()),
+              remark: remark.trim(),
+            })
+            mainSaved = true
+            rebaseline()
+            if (saved.warnings.length > 0) {
+              toast.warning(saved.warnings.join('；'))
+            }
+          }
+        }
+
+        if (extDirty) {
+          const extRes = await extDraft.commitPending()
+          if (!extRes.ok) {
+            toast.error('部分外部入口保存失败，请查看标红项')
             return
           }
-          if (relayTargetType === 'inbound' && relayTargetInboundId <= 0) {
-            toast.error('请选择目标落地入站')
-            return
-          }
-          const targetChanged =
-            relayTargetType === 'forward'
-              ? relayTargetForwardId > 0 && relayTargetForwardId !== (existing.relay_forward_id ?? 0)
-              : relayTargetInboundId > 0 && relayTargetInboundId !== (existing.relay_inbound_id ?? 0)
-          const saved = await updateMut.mutateAsync({
-            name: name.trim(),
-            listen: listen.trim() || '::',
-            send_through: sendThrough.trim(),
-            port: portNum,
-            public_port: publicPortNum,
-            network: effNet,
-            ...(targetChanged
-              ? relayTargetType === 'forward'
-                ? { relay_forward_id: relayTargetForwardId, relay_inbound_id: null }
-                : { relay_inbound_id: relayTargetInboundId, relay_forward_id: null }
-              : {}),
-            ...(relayTargetType === 'forward'
-              ? { relay_target_host: relayTargetHost.trim() }
-              : { relay_target_host: '' }),
-            enabled,
-            health_check: healthCheck,
-            conn_log: connLog,
-            remark: remark.trim(),
-          })
-          toast.success('转发已更新并下发')
-          if (saved.warnings.length > 0) {
-            toast.warning(saved.warnings.join('；'))
-          }
-        } else {
-          const cleaned = targets.map((t) => ({
-            addr: t.addr.trim(),
-            weight: Number(t.weight || 1),
-          }))
-          const saved = await updateMut.mutateAsync({
-            name: name.trim(),
-            listen: listen.trim() || '::',
-            send_through: sendThrough.trim(),
-            port: portNum,
-            public_port: publicPortNum,
-            network,
-            targets: cleaned,
-            health_check: healthCheck,
-            conn_log: connLog,
-            udp_idle_sec: udpIdleSec.trim() === '' ? 0 : Number(udpIdleSec.trim()),
-            remark: remark.trim(),
-          })
-          toast.success('转发规则已更新（原地热更新不断连）')
-          if (saved.warnings.length > 0) {
-            toast.warning(saved.warnings.join('；'))
-          }
+        }
+
+        if (mainSaved && extDirty) {
+          toast.success('转发与外部入口已保存并下发')
+        } else if (extDirty) {
+          toast.success('外部入口已保存')
+        } else if (mainSaved) {
+          toast.success(isRelay ? '转发已更新并下发' : '转发规则已更新（原地热更新不断连）')
         }
       } else {
         const cleaned = targets.map((t) => ({
@@ -461,21 +575,23 @@ export function ForwardFormDialog({
       : `编辑通用转发 · ${existing?.name}`
     : '新建通用转发'
 
+  const submittingAny = isSubmitting || extDraft.committing
+
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={isDirty}
-      closeable={!isSubmitting}
+      dirty={isDirty || extDraft.isDirty}
+      closeable={!submittingAny}
       title={title}
       wide
       footer={({ requestClose }) => (
         <>
-          <Button type="button" variant="outline" onClick={requestClose} disabled={isSubmitting}>
+          <Button type="button" variant="outline" onClick={requestClose} disabled={submittingAny}>
             取消
           </Button>
-          <Button variant="default" type="submit" form="forward-form" disabled={isSubmitting}>
-            {isSubmitting ? '提交中…' : isEdit ? '保存并下发' : '创建并下发'}
+          <Button variant="default" type="submit" form="forward-form" disabled={submittingAny}>
+            {submittingAny ? '提交中…' : isEdit ? '保存并下发' : '创建并下发'}
           </Button>
         </>
       )}
@@ -539,6 +655,23 @@ export function ForwardFormDialog({
             remark={remark}
             onRemarkChange={setRemark}
             errors={errors}
+            slotBeforeAdvanced={
+              canHaveExtEntries ? (
+                <ExtEntriesInlineSection
+                  drafts={extDraft.drafts}
+                  initialized={extDraft.initialized}
+                  activeCount={extDraft.activeCount}
+                  loading={extEntriesQ.isLoading}
+                  target={extTarget}
+                  userPorts={extUserPorts}
+                  onAdd={extDraft.addDraft}
+                  onUpdate={extDraft.updateDraft}
+                  onToggleExpand={extDraft.toggleExpand}
+                  onMarkDeleted={extDraft.markDeleted}
+                  onUndoDelete={extDraft.undoDelete}
+                />
+              ) : undefined
+            }
           />
         ) : (
           <ForwardGenericFormFields

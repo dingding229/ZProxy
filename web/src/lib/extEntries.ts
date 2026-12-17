@@ -208,6 +208,9 @@ export interface ExtEntryPathLike {
   host: string
   port: number
   port_span?: number
+  user_id?: number | null
+  user_name?: string
+  user_port?: number
   forward_id?: number | null
   target_node_name?: string
   target_listen_port?: number
@@ -217,21 +220,60 @@ export interface ExtEntryPathLike {
   chain?: Array<{ node_name?: string; port?: number; port_end?: number }>
 }
 
+/** 根据落地入站起始端口与某用户的落地端口，换算到直接目标（入站或中转转发）上的单端口及对外映射端口。 */
+export function computeUserTargetPorts(params: {
+  landingPortStart: number
+  userPort: number
+  directListenPort: number
+  directPublicPort?: number
+}): { offset: number; listenPort: number; publicPort: number } {
+  const offset =
+    params.landingPortStart > 0 && params.userPort >= params.landingPortStart
+      ? params.userPort - params.landingPortStart
+      : 0
+  const listenPort = params.directListenPort > 0 ? params.directListenPort + offset : params.userPort
+  const publicPort =
+    params.directPublicPort && params.directPublicPort > 0
+      ? params.directPublicPort + offset
+      : 0
+  return { offset, listenPort, publicPort }
+}
+
 export function formatExtEntryPath(e: ExtEntryPathLike): string {
-  const span = Math.max(1, e.port_span ?? 1)
+  const isUserBound = Boolean(e.user_id && e.user_id > 0)
+  const span = isUserBound ? 1 : Math.max(1, e.port_span ?? 1)
   const extPart = `外部 ${formatExtHostPort(e.host, e.port, span)}`
+  const userOffset =
+    isUserBound &&
+    e.user_port &&
+    e.user_port > 0 &&
+    e.landing_inbound_port &&
+    e.landing_inbound_port > 0 &&
+    e.user_port >= e.landing_inbound_port
+      ? e.user_port - e.landing_inbound_port
+      : 0
+
   const landingPort =
-    e.landing_inbound_port_end && e.landing_inbound_port && e.landing_inbound_port_end > e.landing_inbound_port
-      ? `${e.landing_inbound_port}-${e.landing_inbound_port_end}`
-      : String(e.landing_inbound_port || e.target_listen_port || '-')
+    isUserBound && e.user_port && e.user_port > 0
+      ? String(e.user_port)
+      : e.landing_inbound_port_end &&
+          e.landing_inbound_port &&
+          e.landing_inbound_port_end > e.landing_inbound_port
+        ? `${e.landing_inbound_port}-${e.landing_inbound_port_end}`
+        : String(e.landing_inbound_port || e.target_listen_port || '-')
 
   if (e.forward_id && e.forward_id > 0) {
     const hops = e.chain && e.chain.length > 0 ? e.chain : []
     const hopParts =
       hops.length > 0
         ? hops.map((h) => {
+            const isRange = Boolean(h.port_end && h.port && h.port_end > h.port)
             const p =
-              h.port_end && h.port && h.port_end > h.port ? `${h.port}-${h.port_end}` : String(h.port || '-')
+              isUserBound && isRange && h.port
+                ? String(h.port + userOffset)
+                : isRange
+                  ? `${h.port}-${h.port_end}`
+                  : String(h.port || '-')
             return `${h.node_name || '中转'} 中转:${p}`
           })
         : [`${e.target_node_name || '中转'} 中转:${formatPortDisplay(e.target_listen_port ?? 0, span)}`]
@@ -239,5 +281,9 @@ export function formatExtEntryPath(e: ExtEntryPathLike): string {
     return `${extPart} → ${hopParts.join(' → ')} → ${landingPart}`
   }
 
-  return `${extPart} → ${e.target_node_name || '本机'} ${formatPortDisplay(e.target_listen_port ?? e.landing_inbound_port ?? 0, span)}`
+  const directPort =
+    isUserBound && e.user_port && e.user_port > 0
+      ? e.user_port
+      : (e.target_listen_port ?? e.landing_inbound_port ?? 0)
+  return `${extPart} → ${e.target_node_name || '本机'} ${formatPortDisplay(directPort, span)}`
 }

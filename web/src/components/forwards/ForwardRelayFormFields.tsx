@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { NodeItem } from '@/api/nodes'
 import type { Forward, ForwardNetwork } from '@/api/types'
@@ -53,6 +54,7 @@ export function ForwardRelayFormFields({
   remark,
   onRemarkChange,
   errors,
+  slotBeforeAdvanced,
 }: {
   existing?: Forward | null
   selectedNode: NodeItem | null
@@ -96,6 +98,7 @@ export function ForwardRelayFormFields({
   remark: string
   onRemarkChange: (v: string) => void
   errors: Record<string, string>
+  slotBeforeAdvanced?: ReactNode
 }) {
   return (
     <>
@@ -188,6 +191,7 @@ export function ForwardRelayFormFields({
         remark={remark}
         onRemarkChange={onRemarkChange}
         errors={errors}
+        slotBeforeAdvanced={slotBeforeAdvanced}
       />
     </>
   )

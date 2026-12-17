@@ -26,7 +26,6 @@ import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { ExtEntryFormDialog } from '@/components/extEntries/ExtEntryFormDialog'
 import { ForwardFormDialog } from '@/components/forwards/ForwardFormDialog'
 import { AddRelayDialog } from '@/components/forwards/AddRelayDialog'
 import { ForwardsRelayList } from './forwards/ForwardsListSections'
@@ -53,7 +52,6 @@ export function ForwardsPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<Forward | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Forward | null>(null)
-  const [extEntryForward, setExtEntryForward] = useState<Forward | null>(null)
   const [enableHealthTarget, setEnableHealthTarget] = useState<Forward | null>(null)
   const [deleteBlocked, setDeleteBlocked] = useState<{
     name: string
@@ -314,7 +312,6 @@ export function ForwardsPage() {
                 onEnableHealthCheck={setEnableHealthTarget}
                 onEdit={setEditTarget}
                 onDelete={setDeleteTarget}
-                onAddExtEntry={setExtEntryForward}
               />
             )}
           </Card>
@@ -347,39 +344,6 @@ export function ForwardsPage() {
         onConfirm={() => void handleConfirmEnableHealth()}
       />
 
-      {extEntryForward && (
-        <ExtEntryFormDialog
-          open={Boolean(extEntryForward)}
-          onOpenChange={(open) => {
-            if (!open) setExtEntryForward(null)
-          }}
-          target={{
-            kind: 'forward',
-            id: extEntryForward.id,
-            targetNodeName: extEntryForward.node_name,
-            targetNodeAddress: nodeMap.get(extEntryForward.node_id)?.address ?? '',
-            targetNodeRelayAddress: nodeMap.get(extEntryForward.node_id)?.relay_address ?? '',
-            targetNodeReportedIPv4: nodeMap.get(extEntryForward.node_id)?.reported_ipv4 ?? '',
-            targetNodeReportedIPv6: nodeMap.get(extEntryForward.node_id)?.reported_ipv6 ?? '',
-            targetListenPort: extEntryForward.port,
-            targetPublicPort: extEntryForward.public_port,
-            targetNetwork: extEntryForward.network,
-            portSpan:
-              extEntryForward.port_end && extEntryForward.port_end > extEntryForward.port
-                ? extEntryForward.port_end - extEntryForward.port + 1
-                : 1,
-            landingNodeName:
-              extEntryForward.relay_inbound?.node_name ??
-              extEntryForward.chain?.inbound?.node_name ??
-              '',
-            landingInboundPort:
-              extEntryForward.relay_inbound?.port ?? extEntryForward.chain?.inbound?.port ?? 0,
-            landingInboundPortEnd:
-              extEntryForward.relay_inbound?.port_end ?? extEntryForward.chain?.inbound?.port_end,
-            chain: extEntryForward.chain?.hops ?? [],
-          }}
-        />
-      )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

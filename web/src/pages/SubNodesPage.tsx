@@ -539,12 +539,19 @@ export function SubNodesPage() {
               </span>
             )}
             {sn.kind === 'external' && (
-              <span className="text-[11.5px] text-muted-foreground">
-                外部 {sn.ext_entry_name || `#${sn.ext_entry_id ?? ''}`}
-                {sn.ext_entry_target_forward_id
-                  ? ` → ${sn.relay_node_name || `服务器 #${sn.relay_node_id}`} 中转 → ${sn.node_name || `服务器 #${sn.node_id}`}`
-                  : ` → ${sn.node_name || `服务器 #${sn.node_id}`}`}
-              </span>
+              <>
+                <span className="text-[11.5px] text-muted-foreground">
+                  外部 {sn.ext_entry_name || `#${sn.ext_entry_id ?? ''}`}
+                  {sn.ext_entry_target_forward_id
+                    ? ` → ${sn.relay_node_name || `服务器 #${sn.relay_node_id}`} 中转 → ${sn.node_name || `服务器 #${sn.node_id}`}`
+                    : ` → ${sn.node_name || `服务器 #${sn.node_id}`}`}
+                </span>
+                {sn.ext_entry_user_id && (
+                  <Badge variant="default" className="text-[10px]">
+                    仅 {sn.ext_entry_user_name || `用户 #${sn.ext_entry_user_id}`}
+                  </Badge>
+                )}
+              </>
             )}
             {(!sn.inbound_enabled ||
               !sn.node_enabled ||

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { getRandomNodePort, useCreateInbound, useInbound, useUpdateInbound } from '@/api/inbounds'
+import { useInboundExtEntries } from '@/api/extEntries'
 import { ApiError } from '@/api/http'
 import { computePortRangeCount, resolveRandomPortNetwork } from '@/lib/inboundOrder'
 import {
@@ -43,6 +44,12 @@ import {
   mapInboundApiError,
   validateAndBuildInboundPayload,
 } from './inboundFormSubmit'
+import { ExtEntriesInlineSection } from '@/components/extEntries/ExtEntriesInlineSection'
+import {
+  useExtEntriesDraft,
+  type ExtEntryTargetContext,
+  type UserPortOption,
+} from '@/components/extEntries/useExtEntriesDraft'
 
 export function InboundFormDialog({
   open,
@@ -167,6 +174,95 @@ export function InboundFormDialog({
       port: item.port,
     }))
   }, [detailQ.data?.user_ports, userNameMap])
+
+  const extUserPorts = useMemo<UserPortOption[]>(() => {
+    const raw = detailQ.data?.user_ports
+    if (!raw?.length) return []
+    return raw.map((item) => ({
+      userId: item.user_id,
+      userName: item.user_name || userNameMap.get(item.user_id) || `用户 #${item.user_id}`,
+      port: item.port,
+    }))
+  }, [detailQ.data?.user_ports, userNameMap])
+
+  const extEntriesQ = useInboundExtEntries(editId ?? 0, {
+    enabled: open && isEdit && (editId ?? 0) > 0,
+  })
+
+  const extTarget = useMemo<ExtEntryTargetContext>(() => {
+    const startRaw = usesPortRange
+      ? protocol === 'snell'
+        ? values.snell.portRangeStart
+        : values.ss2022.portRangeStart
+      : port
+    const endRaw = usesPortRange
+      ? protocol === 'snell'
+        ? values.snell.portRangeEnd
+        : values.ss2022.portRangeEnd
+      : ''
+    const startPort = Number.parseInt(String(startRaw || '').trim(), 10) || detailQ.data?.port || 0
+    const endPort = Number.parseInt(String(endRaw || '').trim(), 10) || 0
+    const span = usesPortRange && endPort >= startPort && startPort > 0 ? endPort - startPort + 1 : 1
+    const pubPort = Number.parseInt(values.publicPort.trim(), 10) || detailQ.data?.public_port || 0
+    return {
+      kind: 'inbound',
+      id: editId ?? 0,
+      targetNodeName: selectedNodeName,
+      targetNodeAddress: selectedNode?.address ?? '',
+      targetNodeRelayAddress: selectedNode?.relay_address ?? '',
+      targetNodeReportedIPv4: selectedNode?.reported_ipv4 ?? '',
+      targetNodeReportedIPv6: selectedNode?.reported_ipv6 ?? '',
+      targetListenPort: startPort,
+      targetPublicPort: pubPort,
+      targetNetwork: resolveRandomPortNetwork(protocol, {
+        udp:
+          protocol === 'ss2022'
+            ? values.ss2022.udp
+            : protocol === 'socks5'
+              ? values.socks5.udp
+              : protocol === 'shadowsocks'
+                ? values.shadowsocks.udp
+                : undefined,
+      }),
+      portSpan: span,
+      landingNodeName: selectedNodeName,
+      landingInboundPort: startPort,
+      landingInboundPortEnd: usesPortRange && endPort > startPort ? endPort : undefined,
+    }
+  }, [
+    usesPortRange,
+    protocol,
+    values,
+    port,
+    detailQ.data,
+    editId,
+    selectedNodeName,
+    selectedNode,
+  ])
+
+  const extDraft = useExtEntriesDraft({
+    open,
+    enabled: isEdit && (editId ?? 0) > 0,
+    entries: extEntriesQ.data ?? [],
+    entriesLoaded: extEntriesQ.isSuccess,
+    target: extTarget,
+    userPorts: extUserPorts,
+  })
+
+  const portRangeChangedWarning = useMemo(() => {
+    if (!isEdit || !usesPortRange || !detailQ.data) return false
+    const orig = buildInboundFormFromDetail(detailQ.data)
+    if (protocol === 'snell') {
+      return (
+        values.snell.portRangeStart !== orig.snell.portRangeStart ||
+        values.snell.portRangeEnd !== orig.snell.portRangeEnd
+      )
+    }
+    return (
+      values.ss2022.portRangeStart !== orig.ss2022.portRangeStart ||
+      values.ss2022.portRangeEnd !== orig.ss2022.portRangeEnd
+    )
+  }, [isEdit, usesPortRange, detailQ.data, protocol, values.snell.portRangeStart, values.snell.portRangeEnd, values.ss2022.portRangeStart, values.ss2022.portRangeEnd])
 
   const handleProtocolChange = (nextProto: ProtocolId) => {
     const resolved = resolveProtocolLayers(nextProto)
@@ -340,24 +436,54 @@ export function InboundFormDialog({
 
   const onSubmit = async (vals: InboundFormValues) => {
     form.clearErrors()
-    const payload = validateAndBuildInboundPayload(vals, {
-      isEdit,
-      hasExistingXhttpSplit: Boolean(detailQ.data?.xhttp_split),
-      setError: form.setError,
-    })
-    if (!payload) return
+    const mainDirty = !isEdit || form.formState.isDirty
+    const extDirty = isEdit && extDraft.isDirty
 
+    let payload: ReturnType<typeof validateAndBuildInboundPayload> = null
+    if (mainDirty || !extDirty) {
+      payload = validateAndBuildInboundPayload(vals, {
+        isEdit,
+        hasExistingXhttpSplit: Boolean(detailQ.data?.xhttp_split),
+        setError: form.setError,
+      })
+      if (!payload) return
+    }
+
+    if (extDirty && !extDraft.validateAll()) {
+      return
+    }
+
+    let mainSaved = false
     try {
-      let saved
       if (isEdit) {
-        saved = await updateMut.mutateAsync(payload)
-        toast.success(`入站「${getInboundDisplayName(saved)}」已更新并下发`)
-      } else {
-        saved = await createMut.mutateAsync(payload)
+        if (mainDirty && payload) {
+          const saved = await updateMut.mutateAsync(payload)
+          mainSaved = true
+          form.reset(vals)
+          if (saved.warnings && saved.warnings.length > 0) {
+            toast.warning(saved.warnings.join('；'), { duration: 8000 })
+          }
+        }
+        if (extDirty) {
+          const extRes = await extDraft.commitPending()
+          if (!extRes.ok) {
+            toast.error('部分外部入口保存失败，请查看标红项')
+            return
+          }
+        }
+        if (mainSaved && extDirty) {
+          toast.success('入站与外部入口已保存并下发')
+        } else if (extDirty) {
+          toast.success('外部入口已保存')
+        } else if (mainSaved) {
+          toast.success('入站已更新并下发')
+        }
+      } else if (payload) {
+        const saved = await createMut.mutateAsync(payload)
         toast.success(`入站「${getInboundDisplayName(saved)}」已创建并下发`)
-      }
-      if (saved.warnings && saved.warnings.length > 0) {
-        toast.warning(saved.warnings.join('；'), { duration: 8000 })
+        if (saved.warnings && saved.warnings.length > 0) {
+          toast.warning(saved.warnings.join('；'), { duration: 8000 })
+        }
       }
       onOpenChange(false)
     } catch (err) {
@@ -370,13 +496,13 @@ export function InboundFormDialog({
     }
   }
 
-  const submitting = createMut.isPending || updateMut.isPending
+  const submitting = createMut.isPending || updateMut.isPending || extDraft.committing
 
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      dirty={form.formState.isDirty}
+      dirty={form.formState.isDirty || extDraft.isDirty}
       closeable={!submitting}
       wide
       title={isEdit ? `编辑入站${detailQ.data ? ` · ${getInboundDisplayName(detailQ.data)}` : ''}` : '新建入站'}
@@ -612,6 +738,23 @@ export function InboundFormDialog({
                 ))}
               </div>
             </div>
+          )}
+
+          {isEdit && (editId ?? 0) > 0 && (
+            <ExtEntriesInlineSection
+              drafts={extDraft.drafts}
+              initialized={extDraft.initialized}
+              activeCount={extDraft.activeCount}
+              loading={extEntriesQ.isLoading}
+              target={extTarget}
+              userPorts={extUserPorts}
+              portRangeChangedWarning={portRangeChangedWarning}
+              onAdd={extDraft.addDraft}
+              onUpdate={extDraft.updateDraft}
+              onToggleExpand={extDraft.toggleExpand}
+              onMarkDeleted={extDraft.markDeleted}
+              onUndoDelete={extDraft.undoDelete}
+            />
           )}
 
           <details
