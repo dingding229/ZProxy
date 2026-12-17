@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/certs"
@@ -164,7 +165,7 @@ func (s *Server) handleUploadCertificate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 64 {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-64 chars)")
 		return
 	}
@@ -218,7 +219,7 @@ func (s *Server) handleSelfSignedCertificate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 64 {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-64 chars)")
 		return
 	}
@@ -277,7 +278,7 @@ func (s *Server) handleACMEIssueCertificate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" || len(name) > 64 {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required (1-64 chars)")
 		return
 	}
@@ -396,7 +397,7 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 	name := existing.Name
 	if req.Name != nil {
 		name = strings.TrimSpace(*req.Name)
-		if name == "" || len(name) > 64 {
+		if name == "" || utf8.RuneCountInString(name) > 64 {
 			writeError(w, http.StatusBadRequest, "bad_request", "name must be 1-64 chars")
 			return
 		}

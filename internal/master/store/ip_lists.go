@@ -704,7 +704,7 @@ func (s *Store) RestoreIPListSnapshot(ctx context.Context, snap IPListSnapshot) 
 
 // UpdateIPListFetchSuccess 更新名单生成/拉取成功后的内容哈希、条数与时间（不产生配置变更历史）。
 func (s *Store) UpdateIPListFetchSuccess(ctx context.Context, id int64, sha string, v4Count, v6Count int, fetchAt int64) error {
-	_, err := s.DB.ExecContext(ctx,
+	res, err := s.DB.ExecContext(ctx,
 		`UPDATE ip_lists
 		    SET sha256 = ?, prefix_count_v4 = ?, prefix_count_v6 = ?,
 		        last_fetch_at = ?, last_success_at = ?, last_error = ''
@@ -713,6 +713,13 @@ func (s *Store) UpdateIPListFetchSuccess(ctx context.Context, id int64, sha stri
 	)
 	if err != nil {
 		return fmt.Errorf("store: update ip_list fetch success %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: count updated ip_list %d rows: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

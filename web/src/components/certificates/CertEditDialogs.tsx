@@ -11,6 +11,7 @@ import {
   useUpdateCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { isValidDisplayName } from '@/lib/displayName'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import type { CertInboundRef, Certificate } from '@/api/types'
 import { ProtocolBadge } from '@/components/ui/badge'
@@ -84,7 +85,7 @@ export function EditCertDialog({
     if (!cert) return
     setErrMsg('')
     const trimmed = name.trim()
-    if (!trimmed || trimmed.length > 64) {
+    if (!isValidDisplayName(trimmed)) {
       setErrMsg('证书名称需为 1–64 个字符')
       return
     }
@@ -141,7 +142,6 @@ export function EditCertDialog({
             id="edit-cert-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            maxLength={64}
           />
         </div>
 

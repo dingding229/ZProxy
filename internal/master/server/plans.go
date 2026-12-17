@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -36,7 +37,7 @@ func (s *Server) registerPlanRoutes(mux *http.ServeMux) {
 
 func validatePlanFields(name string, quotaBytes int64, periodKind string, periodDays, resetDay int, countMode string, multiplier, rateMbps float64, maxConns, durationDays int) (string, string, string) {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 64 {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
 		return "", "bad_request", "name is required (1-64 chars)"
 	}
 	if quotaBytes < 0 || quotaBytes > maxTrafficBytes {

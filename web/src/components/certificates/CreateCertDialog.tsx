@@ -12,6 +12,7 @@ import {
   useUploadCertificate,
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
+import { isValidDisplayName } from '@/lib/displayName'
 import { useModalDirty } from '@/lib/useDirtyForm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -156,7 +157,7 @@ export function CreateCertDialog({
   const handleSubmitUpload = async () => {
     setFormErr('')
     const name = upName.trim()
-    if (!name || name.length > 64) {
+    if (!isValidDisplayName(name)) {
       setFormErr('请输入 1–64 个字符的证书名称')
       return
     }
@@ -181,7 +182,7 @@ export function CreateCertDialog({
   const handleSubmitSelfSigned = async () => {
     setFormErr('')
     const name = ssName.trim()
-    if (!name || name.length > 64) {
+    if (!isValidDisplayName(name)) {
       setFormErr('请输入 1–64 个字符的证书名称')
       return
     }
@@ -208,7 +209,7 @@ export function CreateCertDialog({
   const handleSubmitACME = async () => {
     setFormErr('')
     const name = acmeName.trim()
-    if (!name || name.length > 64) {
+    if (!isValidDisplayName(name)) {
       setFormErr('请输入 1–64 个字符的证书名称')
       return
     }
@@ -341,7 +342,6 @@ export function CreateCertDialog({
                   value={upName}
                   onChange={(e) => setUpName(e.target.value)}
                   placeholder="例如：prod-wildcard-2026"
-                  maxLength={64}
                 />
                 <FieldHint>1–64 个字符，在证书库中唯一标识该证书。</FieldHint>
               </div>
@@ -422,7 +422,6 @@ export function CreateCertDialog({
                   value={ssName}
                   onChange={(e) => setSsName(e.target.value)}
                   placeholder="例如：dev-selfsigned"
-                  maxLength={64}
                 />
               </div>
 
@@ -521,7 +520,6 @@ export function CreateCertDialog({
                   value={acmeName}
                   onChange={(e) => setAcmeName(e.target.value)}
                   placeholder="例如：example-wildcard"
-                  maxLength={64}
                 />
               </div>
 

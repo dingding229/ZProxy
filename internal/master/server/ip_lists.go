@@ -296,6 +296,9 @@ func (s *Server) handleCreateIPList(w http.ResponseWriter, r *http.Request) {
 		}
 		created, err = s.store.CreateIPList(r.Context(), item)
 		s.ipList.gcMu.Unlock()
+		if err != nil {
+			s.ipList.gcFiles(r.Context())
+		}
 	} else {
 		created, err = s.store.CreateIPList(r.Context(), item)
 	}
@@ -446,9 +449,13 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 	var contentChanged bool
 	if rebuilt != nil {
 		s.ipList.gcMu.Lock()
-		_, werr := s.ipList.files.Write(rebuilt.SHA256, rebuilt.Body)
+		_, werr := s.ipList.writeExistingListLocked(r.Context(), id, rebuilt)
 		if werr != nil {
 			s.ipList.gcMu.Unlock()
+			if errors.Is(werr, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "名单不存在")
+				return
+			}
 			s.serverErrorWithCode(w, r, http.StatusInternalServerError, "internal_error", "保存名单文件失败", "handlePatchIPList", werr)
 			return
 		}
@@ -462,14 +469,16 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 			Enabled:      req.Enabled,
 			NodeIDs:      req.NodeIDs,
 		})
-		fetchSaved := false
 		if err == nil && contentChanged {
 			nowUnix := s.ipList.now().Unix()
 			if ferr := s.store.UpdateIPListFetchSuccess(r.Context(), updated.ID, rebuilt.SHA256, len(rebuilt.V4Prefixes), len(rebuilt.V6Prefixes), nowUnix); ferr != nil {
-				s.log.Error("persist rebuilt ip_list sha256 failed, enqueueing background refresh", "id", updated.ID, "err", ferr)
-				s.ipList.EnqueueRefresh(updated.ID)
+				if errors.Is(ferr, store.ErrNotFound) {
+					err = ferr
+				} else {
+					s.log.Error("persist rebuilt ip_list sha256 failed, enqueueing background refresh", "id", updated.ID, "err", ferr)
+					s.ipList.EnqueueRefresh(updated.ID)
+				}
 			} else {
-				fetchSaved = true
 				updated.SHA256 = rebuilt.SHA256
 				updated.PrefixCountV4 = len(rebuilt.V4Prefixes)
 				updated.PrefixCountV6 = len(rebuilt.V6Prefixes)
@@ -479,9 +488,8 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.ipList.gcMu.Unlock()
-		if err == nil && contentChanged && fetchSaved {
-			s.ipList.gcFiles(r.Context())
-		}
+		// 成功时回收旧正文，失败或配置未变时也要回收没有入库的候选正文。
+		s.ipList.gcFiles(r.Context())
 	} else {
 		updated, contentChanged, err = s.store.UpdateIPList(r.Context(), id, store.IPListPatch{
 			Name:         req.Name,
@@ -495,6 +503,10 @@ func (s *Server) handlePatchIPList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "名单不存在")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "conflict", "已存在同名名单")
 			return

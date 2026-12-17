@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -336,7 +337,7 @@ func (m *ipListManager) workerLoop(ctx context.Context) {
 				}
 				break
 			}
-			if _, err := m.RefreshListSync(ctx, id, false); err != nil {
+			if _, err := m.RefreshListSync(ctx, id, false); err != nil && !errors.Is(err, store.ErrNotFound) {
 				m.log.Warn("background ip_list refresh failed", "list_id", id, "err", err)
 			}
 		}
@@ -535,9 +536,12 @@ func (m *ipListManager) RefreshListSync(ctx context.Context, listID int64, manua
 
 	// 写文件 + 写库与 GC 互斥，避免并发 GC 删掉刚写入尚未提交到库的文件
 	m.gcMu.Lock()
-	rewroteFile, werr := m.files.Write(built.SHA256, built.Body)
+	rewroteFile, werr := m.writeExistingListLocked(ctx, cur.ID, built)
 	if werr != nil {
 		m.gcMu.Unlock()
+		if errors.Is(werr, store.ErrNotFound) {
+			return store.IPList{}, werr
+		}
 		_ = m.store.UpdateIPListFetchError(ctx, cur.ID, nowUnix, werr.Error())
 		updated, _ := m.store.GetIPList(ctx, cur.ID)
 		m.enrichASNNames(&updated)
@@ -546,6 +550,7 @@ func (m *ipListManager) RefreshListSync(ctx context.Context, listID int64, manua
 	uerr := m.store.UpdateIPListFetchSuccess(ctx, cur.ID, built.SHA256, len(built.V4Prefixes), len(built.V6Prefixes), nowUnix)
 	m.gcMu.Unlock()
 	if uerr != nil {
+		m.gcFiles(ctx)
 		return store.IPList{}, uerr
 	}
 
@@ -619,14 +624,27 @@ func listAppliesToNode(l store.IPList, nodeID int64) bool {
 	return false
 }
 
+// writeExistingListLocked 要求调用方持有 genMu → gcMu。生成期间名单可能已被删除，
+// 故写文件前在 gcMu 内复查。若复查之后才删库，删除方仍须等 gcMu 释放后才能 GC。
+func (m *ipListManager) writeExistingListLocked(ctx context.Context, id int64, built *iplist.BuiltList) (bool, error) {
+	if _, err := m.store.GetIPList(ctx, id); err != nil {
+		return false, err
+	}
+	return m.files.Write(built.SHA256, built.Body)
+}
+
 func (m *ipListManager) gcFiles(ctx context.Context) {
 	if m == nil || m.store == nil || m.files == nil {
 		return
 	}
 	m.gcMu.Lock()
 	defer m.gcMu.Unlock()
-	active, err := m.store.ListDistinctIPListSHAs(ctx)
+	// 请求取消也可能导致写库失败；独立限时查询所有引用，不能直接删除共享 SHA。
+	gcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	active, err := m.store.ListDistinctIPListSHAs(gcCtx)
 	if err != nil {
+		m.log.Warn("list referenced ip_list files for GC failed", "err", err)
 		return
 	}
 	m.files.GC(active)

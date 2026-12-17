@@ -10,6 +10,7 @@ import {
 } from '@/api/plans'
 import { useSubNodes, type SubNode } from '@/api/subNodes'
 import { ApiError } from '@/api/http'
+import { isValidDisplayName } from '@/lib/displayName'
 import { COUNT_MODE_LABELS, GIB, PERIOD_KIND_LABELS } from '@/lib/plans'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { useModalDirty } from '@/lib/useDirtyForm'
@@ -178,8 +179,8 @@ export function PlanFormDialog({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     const cleanName = name.trim()
-    if (!cleanName) {
-      setErrorMsg('请输入套餐名称')
+    if (!isValidDisplayName(cleanName)) {
+      setErrorMsg(cleanName ? '套餐名称不能超过 64 个字符' : '请输入套餐名称')
       return
     }
     const qGib = Number(quotaGib)

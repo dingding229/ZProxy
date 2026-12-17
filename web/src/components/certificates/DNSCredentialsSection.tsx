@@ -21,6 +21,7 @@ import {
 } from '@/api/certificates'
 import { ApiError } from '@/api/http'
 import type { DNSCredential, VerifyDNSCredentialResponse } from '@/api/types'
+import { isValidDisplayName } from '@/lib/displayName'
 import { fmtTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -88,7 +89,7 @@ export function DNSCredentialsSection() {
   const handleSave = async () => {
     setFormErr('')
     const trimmedName = name.trim()
-    if (!trimmedName || trimmedName.length > 64) {
+    if (!isValidDisplayName(trimmedName)) {
       setFormErr('凭据名称需为 1–64 个字符')
       return
     }
@@ -382,7 +383,6 @@ export function DNSCredentialsSection() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：cf-prod-dns"
-              maxLength={64}
             />
           </div>
 
