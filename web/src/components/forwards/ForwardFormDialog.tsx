@@ -307,13 +307,19 @@ export function ForwardFormDialog({
     const fwdNode = existing ? nodeMap.get(existing.node_id) : undefined
     const parsedListenPort = Number.parseInt(port.trim(), 10) || existing?.port || 0
     const parsedPubPort = Number.parseInt(publicPort.trim(), 10) || existing?.public_port || 0
+    const selectedRange = selectedRelayInbound ? getInboundPortRange(selectedRelayInbound) : null
+    const landingRange = landingInboundQ.data ? getInboundPortRange(landingInboundQ.data) : null
     const landingPortStart =
-      selectedRelayInbound?.port ??
-      existing?.relay_inbound?.port ??
-      existing?.chain?.inbound?.port ??
+      selectedRange?.start ||
+      landingRange?.start ||
+      selectedRelayInbound?.port ||
+      landingInboundQ.data?.port ||
+      existing?.relay_inbound?.port ||
+      existing?.chain?.inbound?.port ||
       0
     const landingPortEnd =
-      (selectedRelayInbound ? getInboundPortRange(selectedRelayInbound)?.end : undefined) ??
+      selectedRange?.end ??
+      landingRange?.end ??
       existing?.relay_inbound?.port_end ??
       existing?.chain?.inbound?.port_end
     return {
@@ -330,14 +336,15 @@ export function ForwardFormDialog({
       portSpan: Math.max(1, relayRangeSpan),
       landingNodeName:
         selectedRelayInbound?.node_name ??
+        landingInboundQ.data?.node_name ??
         existing?.relay_inbound?.node_name ??
         existing?.chain?.inbound?.node_name ??
         '',
-      landingInboundPort: landingPortStart,
+      landingInboundPort: landingPortStart > 0 ? landingPortStart : undefined,
       landingInboundPortEnd: landingPortEnd,
       chain: existing?.chain?.hops ?? [],
     }
-  }, [existing, nodeMap, port, publicPort, network, relayRangeSpan, selectedRelayInbound])
+  }, [existing, nodeMap, port, publicPort, network, relayRangeSpan, selectedRelayInbound, landingInboundQ.data])
 
   const extDraft = useExtEntriesDraft({
     open,
@@ -662,6 +669,8 @@ export function ForwardFormDialog({
                   initialized={extDraft.initialized}
                   activeCount={extDraft.activeCount}
                   loading={extEntriesQ.isLoading}
+                  loadError={extEntriesQ.error}
+                  onRetry={() => void extEntriesQ.refetch()}
                   target={extTarget}
                   userPorts={extUserPorts}
                   onAdd={extDraft.addDraft}

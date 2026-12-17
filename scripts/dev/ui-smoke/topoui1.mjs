@@ -285,6 +285,11 @@ async function runNormalPhase(context) {
   if (/\b0\s*ms\b/.test(fbText)) {
     throw new Error(`probe feedback should display <1 ms instead of 0 ms: ${fbText}`)
   }
+  await page
+    .locator('[data-testid="topology-detail-panel"]')
+    .getByText('手动检测')
+    .first()
+    .waitFor({ state: 'visible', timeout: 8000 })
   const detailAfterProbe = (await page.locator('[data-testid="topology-detail-panel"]').innerText()) || ''
   if (!detailAfterProbe.includes('手动检测')) {
     throw new Error(`detail panel did not update metric_source to 手动检测: ${detailAfterProbe}`)

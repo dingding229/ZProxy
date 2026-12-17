@@ -182,7 +182,8 @@ export function useExtEntriesDraft({
   const addDraft = useCallback(() => {
     seqRef.current += 1
     const canPickUser = target.portSpan > 1 && userPorts.length > 0
-    const firstUser = canPickUser ? userPorts[0] : null
+    // 仅在只有 1 个已分配用户时自动选中；多用户时留空，要求用户显式选择避免转错人
+    const autoUser = canPickUser && userPorts.length === 1 ? userPorts[0] : null
     const nextItem: ExtEntryDraft = {
       localKey: `new-${seqRef.current}`,
       existingId: null,
@@ -190,9 +191,9 @@ export function useExtEntriesDraft({
       host: '',
       portStr: '',
       scope: canPickUser ? 'user' : 'range',
-      userId: firstUser ? firstUser.userId : null,
-      userName: firstUser ? firstUser.userName : '',
-      userPort: firstUser ? firstUser.port : 0,
+      userId: autoUser ? autoUser.userId : null,
+      userName: autoUser ? autoUser.userName : '',
+      userPort: autoUser ? autoUser.port : 0,
       userPortUnassigned: false,
       sourceIPs: '',
       enabled: true,
@@ -300,52 +301,55 @@ export function useExtEntriesDraft({
     let committedCount = 0
     let failedCount = 0
     try {
+      // 固定按「先删除 → 再修改 → 最后新增」顺序提交，避免删除旧入口并同端口新建时先撞 409
       const snapshotList = [...draftsRef.current]
-      for (const item of snapshotList) {
-        // Re-read current item state in case previous iterations mutated draftsRef
-        const cur = draftsRef.current.find((x) => x.localKey === item.localKey)
-        if (!cur) continue
-        if (!isExtEntryDraftModified(cur, isRangeTarget)) continue
+      const deleteKeys = snapshotList
+        .filter((d) => d.deleted && d.existingId !== null)
+        .map((d) => d.localKey)
+      const updateKeys = snapshotList
+        .filter((d) => !d.deleted && d.existingId !== null && isExtEntryDraftModified(d, isRangeTarget))
+        .map((d) => d.localKey)
+      const createKeys = snapshotList
+        .filter((d) => !d.deleted && d.existingId === null)
+        .map((d) => d.localKey)
 
-        if (cur.deleted && cur.existingId !== null) {
-          try {
-            await deleteExtEntryAPI(cur.existingId)
-            committedCount += 1
-            syncDrafts((prev) => prev.filter((x) => x.localKey !== cur.localKey))
-          } catch (err) {
-            failedCount += 1
-            const msg = err instanceof ApiError ? err.message : '删除外部入口失败'
-            syncDrafts((prev) =>
-              prev.map((x) =>
-                x.localKey === cur.localKey ? { ...x, deleted: false, expanded: true, error: msg } : x,
-              ),
-            )
-          }
+      // 1. 删除
+      for (const localKey of deleteKeys) {
+        const cur = draftsRef.current.find((x) => x.localKey === localKey)
+        if (!cur || !cur.deleted || cur.existingId === null) continue
+        try {
+          await deleteExtEntryAPI(cur.existingId)
+          committedCount += 1
+          syncDrafts((prev) => prev.filter((x) => x.localKey !== cur.localKey))
+        } catch (err) {
+          failedCount += 1
+          const msg = err instanceof ApiError ? err.message : '删除外部入口失败'
+          syncDrafts((prev) =>
+            prev.map((x) =>
+              x.localKey === cur.localKey ? { ...x, deleted: false, expanded: true, error: msg } : x,
+            ),
+          )
+        }
+      }
+
+      const buildPayload = (cur: ExtEntryDraft): ExtEntryWriteInput => ({
+        name: cur.name.trim(),
+        host: cur.host.trim(),
+        port: Number.parseInt(cur.portStr.trim(), 10),
+        user_id: isRangeTarget && cur.scope === 'user' ? cur.userId : null,
+        source_ips: cur.sourceIPs.trim(),
+        enabled: cur.enabled,
+        remark: cur.remark.trim(),
+      })
+
+      // 2. 修改
+      for (const localKey of updateKeys) {
+        const cur = draftsRef.current.find((x) => x.localKey === localKey)
+        if (!cur || cur.deleted || cur.existingId === null || !isExtEntryDraftModified(cur, isRangeTarget)) {
           continue
         }
-
-        const payload: ExtEntryWriteInput = {
-          name: cur.name.trim(),
-          host: cur.host.trim(),
-          port: Number.parseInt(cur.portStr.trim(), 10),
-          ...(isRangeTarget && (cur.scope === 'user' || cur.saved?.userId != null)
-            ? { user_id: cur.scope === 'user' ? cur.userId : null }
-            : {}),
-          source_ips: cur.sourceIPs.trim(),
-          enabled: cur.enabled,
-          remark: cur.remark.trim(),
-        }
-
         try {
-          let savedEntry: ExtEntry
-          if (cur.existingId === null) {
-            savedEntry =
-              target.kind === 'inbound'
-                ? await createInboundExtEntryAPI(target.id, payload)
-                : await createForwardExtEntryAPI(target.id, payload)
-          } else {
-            savedEntry = await updateExtEntryAPI(cur.existingId, payload)
-          }
+          const savedEntry = await updateExtEntryAPI(cur.existingId, buildPayload(cur))
           committedCount += 1
           const promoted = entryToDraft(savedEntry)
           syncDrafts((prev) =>
@@ -357,7 +361,36 @@ export function useExtEntriesDraft({
           )
         } catch (err) {
           failedCount += 1
-          const msg = err instanceof ApiError ? err.message : '保存外部入口失败'
+          const msg = err instanceof ApiError ? err.message : '更新外部入口失败'
+          syncDrafts((prev) =>
+            prev.map((x) =>
+              x.localKey === cur.localKey ? { ...x, expanded: true, error: msg } : x,
+            ),
+          )
+        }
+      }
+
+      // 3. 新增
+      for (const localKey of createKeys) {
+        const cur = draftsRef.current.find((x) => x.localKey === localKey)
+        if (!cur || cur.deleted || cur.existingId !== null) continue
+        try {
+          const savedEntry =
+            target.kind === 'inbound'
+              ? await createInboundExtEntryAPI(target.id, buildPayload(cur))
+              : await createForwardExtEntryAPI(target.id, buildPayload(cur))
+          committedCount += 1
+          const promoted = entryToDraft(savedEntry)
+          syncDrafts((prev) =>
+            prev.map((x) =>
+              x.localKey === cur.localKey
+                ? { ...promoted, localKey: cur.localKey, expanded: false }
+                : x,
+            ),
+          )
+        } catch (err) {
+          failedCount += 1
+          const msg = err instanceof ApiError ? err.message : '新增外部入口失败'
           syncDrafts((prev) =>
             prev.map((x) =>
               x.localKey === cur.localKey ? { ...x, expanded: true, error: msg } : x,

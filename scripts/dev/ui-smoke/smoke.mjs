@@ -10030,15 +10030,20 @@ async function runInteractionExtEntry(authCtx) {
   const name = 'interaction:extentry-crud-and-nft-cmd'
   const issues = []
   const page = await authCtx.newPage()
+  page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
+  let step = 'init'
   const waitNoToasts = async () => {
     await page.bringToFront().catch(() => {})
     await page.mouse.move(10, 10).catch(() => {})
     await page.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {})
-    await page
-      .waitForFunction(() => document.querySelectorAll('[data-sonner-toast]').length === 0, null, {
-        timeout: 10000,
-      })
-      .catch(() => {})
+    const deadline = Date.now() + 10000
+    while (Date.now() < deadline) {
+      const cnt = await page
+        .evaluate(() => document.querySelectorAll('[data-sonner-toast]').length)
+        .catch(() => 0)
+      if (cnt === 0) break
+      await page.waitForTimeout(150)
+    }
     await page.waitForTimeout(200)
   }
   try {
@@ -10226,33 +10231,262 @@ async function runInteractionExtEntry(authCtx) {
       }, targets.fwdId)
     }
 
-    // 6. 端口段入站（Snell）的「指定用户的端口 / 整段端口」前端交互 + user_id 后端联调断言
+    // 6. 端口段入站（Snell，2 个用户）：指定用户 B、整段切换、删+同口新建、停用/改备注、撤销删除、保存失败留错、转发端口换算
     if (targets.snellInbId) {
-      await page.goto(`${BASE_URL}/inbounds/${targets.snellInbId}`, { waitUntil: 'load', timeout: 30000 })
-      await waitForPageReady(page)
-      await page.getByRole('button', { name: '编辑入站' }).first().waitFor({ state: 'visible', timeout: 10000 })
-      await page.getByRole('button', { name: '编辑入站' }).first().click()
-      const sdlg = page.getByRole('dialog').first()
-      await sdlg.waitFor({ state: 'visible', timeout: 10000 })
-      await sdlg.locator('[data-testid="ext-entries-section-toggle"]').click()
-      await sdlg.locator('[data-testid="ext-entries-add-btn"]').click()
-      const sRow = sdlg.locator('[data-ext-entry-row]').first()
-      const userScopeBtn = sRow.locator('[data-ext-scope="user"]')
-      const rangeScopeBtn = sRow.locator('[data-ext-scope="range"]')
-      await userScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
-      await rangeScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
+      // 确保 ui-user-2 也绑定了种子套餐，从而 Snell 端口段入站有 >=2 个已分配用户端口
+      const snellInfo = await page.evaluate(async (snellId) => {
+        const hdrs = { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' }
+        const [uRes, pRes, nRes] = await Promise.all([
+          fetch('/api/users', { credentials: 'include' }),
+          fetch('/api/plans', { credentials: 'include' }),
+          fetch('/api/nodes', { credentials: 'include' }),
+        ])
+        const users = uRes.ok ? (await uRes.json()).users || [] : []
+        const plans = pRes.ok ? (await pRes.json()).plans || [] : []
+        const nodes = nRes.ok ? (await nRes.json()).nodes || [] : []
+        const u2 = users.find((u) => u.name === 'ui-user-2') || users[1]
+        const plan = plans[0]
+        if (u2 && plan) {
+          await fetch(`/api/users/${u2.id}/plans`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: hdrs,
+            body: JSON.stringify({ plan_id: plan.id }),
+          }).catch(() => {})
+        }
+        const detailR = await fetch(`/api/inbounds/${snellId}`, { credentials: 'include' })
+        const detail = detailR.ok ? await detailR.json() : {}
+        const userPorts = detail.user_ports || []
+        const relayNode = nodes.find((n) => n.id !== detail.node_id)
+        return {
+          startPort: detail.settings?.port_range_start || detail.port || 30700,
+          userPorts,
+          relayNodeId: relayNode?.id ?? 0,
+        }
+      }, targets.snellInbId)
 
-      // 当后端已合并 user_id（EXTUSER_BACKEND_READY=1）且存在已分配用户端口时，提交并断言「仅 用户名」标签
-      if (process.env.EXTUSER_BACKEND_READY === '1' && !(await userScopeBtn.isDisabled())) {
+      if (snellInfo.userPorts.length < 2) {
+        issues.push(`Snell 端口段入站已分配用户端口不足 2 个（实际 ${snellInfo.userPorts.length}）`)
+      } else {
+        const userB = snellInfo.userPorts[1]
+        const userBName = userB.user_name || `用户 #${userB.user_id}`
+
+        step = 'snell-open-edit'
+        await page.goto(`${BASE_URL}/inbounds/${targets.snellInbId}`, { waitUntil: 'networkidle', timeout: 30000 })
+        await waitForPageReady(page)
+        await page.getByRole('button', { name: '编辑入站' }).first().waitFor({ state: 'visible', timeout: 10000 })
+        await page.getByRole('button', { name: '编辑入站' }).first().click()
+        const sdlg = page.getByRole('dialog').first()
+        await sdlg.waitFor({ state: 'visible', timeout: 10000 })
+        step = 'snell-add-user-b'
+        await sdlg.locator('[data-testid="ext-entries-section-toggle"]').click()
+        await sdlg.locator('[data-testid="ext-entries-add-btn"]').click()
+
+        const sRow = sdlg.locator('[data-ext-entry-row]').first()
+        const userScopeBtn = sRow.locator('[data-ext-scope="user"]')
+        const rangeScopeBtn = sRow.locator('[data-ext-scope="range"]')
+        await userScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
+        await rangeScopeBtn.waitFor({ state: 'visible', timeout: 5000 })
+
+        // 多用户时默认不选，占位「请选择用户」，直接保存应校验拦截
+        const userSelBtn = sRow.locator('button[aria-haspopup="listbox"]').first()
+        if (!((await userSelBtn.textContent()) || '').includes('请选择用户')) {
+          issues.push(`多用户时未默认显示占位「请选择用户」，实际：${await userSelBtn.textContent()}`)
+        }
         await sRow.locator('input[id^="ext-name-"]').fill('Demo 单用户外部入口')
         await sRow.locator('input[id^="ext-host-"]').fill('203.0.113.15')
         await sRow.locator('input[id^="ext-port-"]').fill('30015')
         await sdlg.getByRole('button', { name: '保存并下发' }).click()
+        await sRow.locator('[data-ext-entry-error]').waitFor({ state: 'visible', timeout: 5000 })
+
+        // 选择用户 B -> 截 1440 与 390 -> 保存
+        await userSelBtn.click()
+        const lb = page.locator('body > [role="listbox"]').first()
+        await lb.waitFor({ state: 'visible', timeout: 5000 })
+        await lb.locator('[role="option"]', { hasText: userBName }).first().click()
+        await lb.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+        await waitNoToasts()
+        await sdlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-snell-user-1440.png') })
+
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(200)
+        // 390px 下行标题地址端口不截断（无 ... 且包含完整端口）
+        const epText390 = (await sRow.locator('[data-ext-entry-endpoint]').textContent()) || ''
+        if (!epText390.includes('203.0.113.15:30015')) {
+          issues.push(`390px 下外部入口行标题地址端口不完整：${epText390}`)
+        }
+        await sdlg.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-snell-user-390.png') })
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await page.waitForTimeout(150)
+
+        await sdlg.getByRole('button', { name: '保存并下发' }).click()
         await sdlg.waitFor({ state: 'hidden', timeout: 10000 })
-        await page.locator('[data-testid="ext-entries-readonly-card"]').getByText(/^仅 /).first().waitFor({ timeout: 10000 })
-        await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'networkidle', timeout: 30000 })
-        await page.getByText(/^仅 /).first().waitFor({ timeout: 10000 })
-        // 清理
+
+        // 刷新页面后仍是用户 B
+        await page.reload({ waitUntil: 'load', timeout: 30000 })
+        await waitForPageReady(page)
+        const cardAfterReload = page.locator('[data-testid="ext-entries-readonly-card"]')
+        await cardAfterReload.waitFor({ state: 'visible', timeout: 10000 })
+        await cardAfterReload.getByText(`仅 ${userBName}`, { exact: false }).first().waitFor({ timeout: 10000 })
+
+        // 订阅节点页显示「仅 用户名」标签（1440 + 390 截图）
+        await page.goto(`${BASE_URL}/sub-nodes`, { waitUntil: 'load', timeout: 30000 })
+        await waitForPageReady(page)
+        await page.getByText(`仅 ${userBName}`, { exact: false }).first().waitFor({ timeout: 10000 })
+        await waitNoToasts()
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-subnodes-user-1440.png'), fullPage: true })
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(200)
+        await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-subnodes-user-390.png'), fullPage: true })
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await page.waitForTimeout(150)
+
+        // 返回 Snell 详情：切回「整段端口」（1440 + 390 截图）-> 保存
+        step = 'snell-switch-range'
+        await page.goto(`${BASE_URL}/inbounds/${targets.snellInbId}`, { waitUntil: 'networkidle', timeout: 30000 })
+        await waitForPageReady(page)
+        await page.getByRole('button', { name: '编辑入站' }).first().click()
+        const sdlg2 = page.getByRole('dialog').first()
+        await sdlg2.waitFor({ state: 'visible', timeout: 10000 })
+        const row2 = sdlg2.locator('[data-ext-entry-row]').first()
+        await row2.locator('button').first().click()
+        await row2.locator('[data-ext-scope="range"]').click()
+        await waitNoToasts()
+        await sdlg2.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-snell-range-1440.png') })
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.waitForTimeout(200)
+        await sdlg2.screenshot({ path: path.join(SCREENSHOT_DIR, 'extuser-snell-range-390.png') })
+        await page.setViewportSize({ width: 1440, height: 900 })
+        await page.waitForTimeout(150)
+        await sdlg2.getByRole('button', { name: '保存并下发' }).click()
+        await sdlg2.waitFor({ state: 'hidden', timeout: 10000 })
+        await page.getByText('203.0.113.15:30015-30020').first().waitFor({ timeout: 10000 })
+
+        // 删除旧入口并同时新增同地址同端口（验证先删后增不撞 409）
+        step = 'snell-delete-and-recreate'
+        await page.getByRole('button', { name: '编辑入站' }).first().click()
+        const sdlg3 = page.getByRole('dialog').first()
+        await sdlg3.waitFor({ state: 'visible', timeout: 10000 })
+        await sdlg3.locator('[data-ext-entry-row] button[title*="删除"]').first().click()
+        await sdlg3.locator('[data-ext-entry-deleted="true"]').first().waitFor({ state: 'visible', timeout: 5000 })
+        await sdlg3.locator('[data-testid="ext-entries-add-btn"]').click()
+        const newRow3 = sdlg3.locator('[data-ext-entry-row]:not([data-ext-entry-deleted])').first()
+        await newRow3.locator('[data-ext-scope="range"]').click()
+        await newRow3.locator('input[id^="ext-name-"]').fill('Demo 同口重建入口')
+        await newRow3.locator('input[id^="ext-host-"]').fill('203.0.113.15')
+        await newRow3.locator('input[id^="ext-port-"]').fill('30015')
+        await sdlg3.getByRole('button', { name: '保存并下发' }).click()
+        await sdlg3.waitFor({ state: 'hidden', timeout: 10000 })
+        await page.getByText('Demo 同口重建入口').first().waitFor({ timeout: 10000 })
+
+        // 停用 + 改备注 -> 保存；再测试撤销删除与保存失败（重复端口）错误留在该条且弹窗不关
+        step = 'snell-disable-remark'
+        await page.getByRole('button', { name: '编辑入站' }).first().click()
+        const sdlg4 = page.getByRole('dialog').first()
+        await sdlg4.waitFor({ state: 'visible', timeout: 10000 })
+        const row4 = sdlg4.locator('[data-ext-entry-row]').first()
+        await row4.locator('button').first().click()
+        await row4.locator('button[role="switch"]').first().click()
+        await row4.locator('input[id^="ext-remark-"]').fill('Demo 备注更新')
+        await sdlg4.getByRole('button', { name: '保存并下发' }).click()
+        await sdlg4.waitFor({ state: 'hidden', timeout: 10000 })
+        const card4 = page.locator('[data-testid="ext-entries-readonly-card"]')
+        await card4.getByText('已停用').first().waitFor({ timeout: 10000 })
+        await card4.getByText('Demo 备注更新').first().waitFor({ timeout: 10000 })
+
+        step = 'snell-undo-and-409'
+        await page.getByRole('button', { name: '编辑入站' }).first().click()
+        const sdlg5 = page.getByRole('dialog').first()
+        await sdlg5.waitFor({ state: 'visible', timeout: 10000 })
+        // 撤销删除
+        await sdlg5.locator('[data-ext-entry-row] button[title*="删除"]').first().click()
+        await sdlg5.locator('[data-ext-entry-deleted="true"] button', { hasText: '撤销' }).first().click()
+        // 新增一条重复端口触发后端 409，验证错误显示在该条且弹窗不关
+        await sdlg5.locator('[data-testid="ext-entries-add-btn"]').click()
+        const dupRow = sdlg5.locator('[data-ext-entry-row]').nth(1)
+        await dupRow.locator('[data-ext-scope="range"]').click()
+        await dupRow.locator('input[id^="ext-name-"]').fill('Demo 重复冲突')
+        await dupRow.locator('input[id^="ext-host-"]').fill('203.0.113.15')
+        await dupRow.locator('input[id^="ext-port-"]').fill('30015')
+        await sdlg5.getByRole('button', { name: '保存并下发' }).click()
+        await dupRow.locator('[data-ext-entry-error]').waitFor({ state: 'visible', timeout: 8000 })
+        if (!(await sdlg5.isVisible())) {
+          issues.push('外部入口保存失败后弹窗不应关闭')
+        }
+        await sdlg5.getByRole('button', { name: '取消' }).click()
+        const discardBtn = page.getByRole('button', { name: '放弃修改' })
+        if (await discardBtn.isVisible().catch(() => false)) {
+          await discardBtn.click()
+        }
+        await sdlg5.waitFor({ state: 'hidden', timeout: 5000 })
+
+        // 7. 经转发的端口段入口：选用户 B 后 nftables 命令中目标端口按偏移换算
+        if (snellInfo.relayNodeId > 0) {
+          const tmpFwdId = await page.evaluate(
+            async ({ relayNodeId, snellId }) => {
+              const r = await fetch('/api/forwards', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-ZProxy-Request': '1' },
+                body: JSON.stringify({
+                  node_id: relayNodeId,
+                  relay_inbound_id: snellId,
+                  name: 'ui-extuser-snell-relay',
+                  listen: '::',
+                  port: 32120,
+                  network: 'tcp+udp',
+                }),
+              })
+              if (!r.ok) return 0
+              const d = await r.json()
+              return d.id || 0
+            },
+            { relayNodeId: snellInfo.relayNodeId, snellId: targets.snellInbId },
+          )
+
+          if (tmpFwdId > 0) {
+            try {
+              step = 'snell-relay-offset'
+              await page.goto(`${BASE_URL}/forwards/${tmpFwdId}`, { waitUntil: 'networkidle', timeout: 30000 })
+              await waitForPageReady(page)
+              await page.getByRole('button', { name: '编辑' }).first().click()
+              const fsdlg = page.getByRole('dialog').first()
+              await fsdlg.waitFor({ state: 'visible', timeout: 10000 })
+              await fsdlg.locator('[data-testid="ext-entries-section-toggle"]').click()
+              await fsdlg.locator('[data-testid="ext-entries-add-btn"]').click()
+              const fsRow = fsdlg.locator('[data-ext-entry-row]').first()
+              await fsRow.locator('input[id^="ext-name-"]').fill('Demo 中转单用户')
+              await fsRow.locator('input[id^="ext-host-"]').fill('203.0.113.19')
+              await fsRow.locator('input[id^="ext-port-"]').fill('30019')
+              const fUserSel = fsRow.locator('button[aria-haspopup="listbox"]').first()
+              await fUserSel.click()
+              const flb = page.locator('body > [role="listbox"]').first()
+              await flb.waitFor({ state: 'visible', timeout: 5000 })
+              await flb.locator('[role="option"]', { hasText: userBName }).first().click()
+              await flb.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {})
+              await fsRow.locator('summary', { hasText: '访问路径与转发命令' }).click()
+              const expectedRelayPort = 32120 + (userB.port - snellInfo.startPort)
+              const fNft = (await fsRow.locator('pre').textContent()) || ''
+              if (!fNft.includes(`:${expectedRelayPort}`)) {
+                issues.push(`中转外部入口选用户后命令未按偏移换算目标端口 :${expectedRelayPort}，实际：${fNft}`)
+              }
+              await fsdlg.getByRole('button', { name: '取消' }).click()
+              const dBtn = page.getByRole('button', { name: '放弃修改' })
+              if (await dBtn.isVisible().catch(() => false)) await dBtn.click()
+              await fsdlg.waitFor({ state: 'hidden', timeout: 5000 })
+            } finally {
+              await page.evaluate(async (fid) => {
+                await fetch(`/api/forwards/${fid}`, {
+                  method: 'DELETE',
+                  credentials: 'include',
+                  headers: { 'X-ZProxy-Request': '1' },
+                })
+              }, tmpFwdId)
+            }
+          }
+        }
+
+        // 清理 Snell 入站测试外部入口
         await page.evaluate(async (iid) => {
           const r = await fetch(`/api/inbounds/${iid}/ext-entries`, { credentials: 'include' })
           if (!r.ok) return
@@ -10265,17 +10499,10 @@ async function runInteractionExtEntry(authCtx) {
             })
           }
         }, targets.snellInbId)
-      } else {
-        await sdlg.getByRole('button', { name: '取消' }).click()
-        const discardBtn = page.getByRole('button', { name: '放弃修改' })
-        if (await discardBtn.isVisible().catch(() => false)) {
-          await discardBtn.click()
-        }
-        await sdlg.waitFor({ state: 'hidden', timeout: 5000 })
       }
     }
   } catch (err) {
-    issues.push(err.message || String(err))
+    issues.push(`[${step}] ${err.message || String(err)}`)
   } finally {
     await page.close()
   }

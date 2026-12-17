@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { ApiError } from '@/api/http'
 import {
   buildNftablesForwardScript,
   computeUserTargetPorts,
@@ -39,6 +40,8 @@ interface ExtEntriesInlineSectionProps {
   initialized?: boolean
   activeCount: number
   loading: boolean
+  loadError?: unknown
+  onRetry?: () => void
   target: ExtEntryTargetContext
   userPorts: UserPortOption[]
   portRangeChangedWarning?: boolean
@@ -222,45 +225,52 @@ function ExtEntryDraftRow({
       )}
     >
       {/* Compact Row Header */}
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+      <div className="flex items-start justify-between gap-2 px-2.5 py-1.5 sm:items-center">
         <button
           type="button"
           onClick={onToggleExpand}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[12.5px] cursor-pointer"
+          className="flex min-w-0 flex-1 items-start gap-1.5 text-left text-[12.5px] cursor-pointer sm:items-center"
         >
           {draft.expanded ? (
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+            <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0" />
           ) : (
-            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+            <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0" />
           )}
-          <StatusDot variant={draft.enabled ? 'success' : 'muted'} />
-          <span className="truncate font-medium text-foreground">
-            {draft.name.trim() || '新外部入口'}
-          </span>
-          {draft.host.trim() && (
-            <span className="tabular-mono truncate text-[11.5px] text-muted-foreground">
-              {formatExtHostPort(draft.host, validPort ? parsedPort : 0, effectiveSpan)}
-            </span>
-          )}
-          {isUserBound && resolvedUserName && (
-            <Badge variant="default" className="shrink-0 px-1.5 py-0 text-[10px]">
-              仅 {resolvedUserName}
-            </Badge>
-          )}
-          {showUnassignedWarn && (
-            <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
-              用户端口未分配
-            </Badge>
-          )}
-          {draft.existingId === null ? (
-            <Badge variant="teal" className="shrink-0 px-1.5 py-0 text-[10px]">
-              待新增
-            </Badge>
-          ) : modified ? (
-            <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
-              已修改
-            </Badge>
-          ) : null}
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <StatusDot variant={draft.enabled ? 'success' : 'muted'} />
+              <span className="truncate font-medium text-foreground">
+                {draft.name.trim() || '新外部入口'}
+              </span>
+              {isUserBound && resolvedUserName && (
+                <Badge variant="default" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  仅 {resolvedUserName}
+                </Badge>
+              )}
+              {showUnassignedWarn && (
+                <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  用户端口未分配
+                </Badge>
+              )}
+              {draft.existingId === null ? (
+                <Badge variant="teal" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  待新增
+                </Badge>
+              ) : modified ? (
+                <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
+                  已修改
+                </Badge>
+              ) : null}
+            </div>
+            {draft.host.trim() && (
+              <span
+                data-ext-entry-endpoint
+                className="tabular-mono break-all text-[11.5px] text-muted-foreground"
+              >
+                {formatExtHostPort(draft.host, validPort ? parsedPort : 0, effectiveSpan)}
+              </span>
+            )}
+          </div>
         </button>
 
         <Button
@@ -352,12 +362,16 @@ function ExtEntryDraftRow({
                     disabled={userPorts.length === 0}
                     data-ext-scope="user"
                     onClick={() => {
-                      const first = userPorts[0]
+                      const single = userPorts.length === 1 ? userPorts[0] : null
+                      const existingSelected = draft.userId
+                        ? userPorts.find((u) => u.userId === draft.userId) ?? null
+                        : null
+                      const picked = existingSelected ?? single
                       onUpdate({
                         scope: 'user',
-                        userId: draft.userId ?? first?.userId ?? null,
-                        userName: first?.userName ?? draft.userName,
-                        userPort: first?.port ?? draft.userPort,
+                        userId: picked ? picked.userId : null,
+                        userName: picked ? picked.userName : '',
+                        userPort: picked ? picked.port : 0,
                       })
                     }}
                     className={cn(
@@ -405,6 +419,7 @@ function ExtEntryDraftRow({
                     目标用户（用户名 → 落地端口）
                   </Label>
                   <Select
+                    id={`ext-user-${draft.localKey}`}
                     value={draft.userId ? String(draft.userId) : ''}
                     onChange={(v) => {
                       const uid = Number(v)
@@ -417,7 +432,9 @@ function ExtEntryDraftRow({
                       })
                     }}
                     options={userOptions}
-                    placeholder="选择用户端口"
+                    placeholder="请选择用户"
+                    searchable
+                    searchPlaceholder="搜索用户名或端口…"
                     className="w-full"
                   />
                 </div>
@@ -528,6 +545,8 @@ export function ExtEntriesInlineSection({
   initialized = true,
   activeCount,
   loading,
+  loadError,
+  onRetry,
   target,
   userPorts,
   portRangeChangedWarning,
@@ -541,6 +560,10 @@ export function ExtEntriesInlineSection({
   const autoInitializedRef = useState(() => ({ done: false }))[0]
 
   useEffect(() => {
+    if (loadError) {
+      setSectionOpen(true)
+      return
+    }
     if (loading || !initialized) {
       autoInitializedRef.done = false
       return
@@ -549,13 +572,23 @@ export function ExtEntriesInlineSection({
       autoInitializedRef.done = true
       setSectionOpen(drafts.length > 0)
     }
-  }, [loading, initialized, drafts.length, autoInitializedRef])
+  }, [loading, initialized, loadError, drafts.length, autoInitializedRef])
 
   useEffect(() => {
     if (drafts.some((d) => Boolean(d.error))) {
       setSectionOpen(true)
     }
   }, [drafts])
+
+  const loadErrMsg =
+    loadError instanceof ApiError
+      ? loadError.message
+      : loadError instanceof Error
+        ? loadError.message
+        : loadError
+          ? '加载外部入口列表失败'
+          : ''
+  const addDisabled = loading || !initialized || Boolean(loadError)
 
   return (
     <div
@@ -591,7 +624,20 @@ export function ExtEntriesInlineSection({
             </div>
           )}
 
-          {loading ? (
+          {loadErrMsg ? (
+            <div
+              role="alert"
+              data-testid="ext-entries-load-error"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-destructive-border bg-destructive-soft px-2.5 py-2 text-[12px] text-destructive"
+            >
+              <span>加载外部入口失败：{loadErrMsg}</span>
+              {onRetry && (
+                <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+                  重试
+                </Button>
+              )}
+            </div>
+          ) : loading || !initialized ? (
             <Skeleton className="h-10 w-full" />
           ) : drafts.length === 0 ? (
             <p className="text-[12px] text-muted-foreground">
@@ -619,6 +665,7 @@ export function ExtEntriesInlineSection({
               type="button"
               variant="ghost"
               size="xs"
+              disabled={addDisabled}
               data-testid="ext-entries-add-btn"
               onClick={() => {
                 setSectionOpen(true)

@@ -746,6 +746,8 @@ export function InboundFormDialog({
               initialized={extDraft.initialized}
               activeCount={extDraft.activeCount}
               loading={extEntriesQ.isLoading}
+              loadError={extEntriesQ.error}
+              onRetry={() => void extEntriesQ.refetch()}
               target={extTarget}
               userPorts={extUserPorts}
               portRangeChangedWarning={portRangeChangedWarning}
