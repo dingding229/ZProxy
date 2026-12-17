@@ -12,6 +12,8 @@ export const connInfoSchema = z.object({
   start: z.number().int(),
   up: z.number().int(),
   down: z.number().int(),
+  upstream_local: z.string().optional(),
+  merge_reason: z.string().optional(),
   is_forward: z.boolean().optional(),
   forward_id: z.number().int().optional(),
   forward_name: z.string().optional(),
@@ -22,6 +24,10 @@ export type ConnInfo = z.infer<typeof connInfoSchema>
 
 export const aggregatedConnSchema = connInfoSchema.extend({
   node_id: z.number().int(),
+  via: z.array(z.object({
+    node_id: z.number().int(), id: z.string(), node_name: z.string(),
+    forward_id: z.number().int(), forward_name: z.string(),
+  })).optional(),
 })
 export type AggregatedConn = z.infer<typeof aggregatedConnSchema>
 

@@ -399,15 +399,16 @@ func (c *Client) handleConnList(sessCtx context.Context, wg *sync.WaitGroup, env
 				resp.Conns = make([]wire.ConnInfo, 0, len(tracked))
 				for _, ci := range tracked {
 					resp.Conns = append(resp.Conns, wire.ConnInfo{
-						ID:          ci.ID,
-						UserID:      ci.UserID,
-						InboundTag:  ci.InboundTag,
-						Network:     ci.Network,
-						Source:      ci.Source,
-						Destination: ci.Destination,
-						Start:       ci.Start,
-						Up:          ci.Up,
-						Down:        ci.Down,
+						ID:            ci.ID,
+						UpstreamLocal: ci.UpstreamLocal,
+						UserID:        ci.UserID,
+						InboundTag:    ci.InboundTag,
+						Network:       ci.Network,
+						Source:        ci.Source,
+						Destination:   ci.Destination,
+						Start:         ci.Start,
+						Up:            ci.Up,
+						Down:          ci.Down,
 					})
 				}
 			}

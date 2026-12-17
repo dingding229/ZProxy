@@ -547,6 +547,16 @@ func TestUDPSessionConcurrencyReapAndLimit(t *testing.T) {
 	}
 	wg.Wait()
 
+	rows := tr.List(0)
+	if len(rows) != 3 {
+		t.Fatalf("UDP snapshot count: %d", len(rows))
+	}
+	for _, row := range rows {
+		if addr, err := net.ResolveUDPAddr("udp", row.UpstreamLocal); err != nil || addr.Port == 0 || !addr.IP.IsLoopback() {
+			t.Fatal("missing UDP upstream socket address")
+		}
+	}
+
 	// 第 4 个新来源超出上限 3，应被丢弃并计数
 	c4, err := net.DialUDP("udp4", nil, fwdAddr)
 	if err != nil {

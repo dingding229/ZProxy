@@ -284,6 +284,7 @@ remote "docker run -d --name $CLIENT_CTR --network $DEV_NET $NODE_IMAGE node -e 
 const net = require(\"node:net\");
 const sock = net.connect($ENTRY_FWD_PORT, \"$ENTRY_IP\", () => {
   // SOCKS5 greeting: ver=5, 1 method: user/pass (0x02)
+  require(\"node:fs\").writeFileSync(\"/tmp/client-source\", sock.localAddress + \":\" + sock.localPort);
   sock.write(Buffer.from([0x05, 0x01, 0x02]));
 });
 let step = 0;
@@ -364,10 +365,35 @@ assert len(detail['connections']) >= 1, detail['connections']
 print("  [OK] topology / sources (unique 2-hop) / destinations / link detail verified")
 PYEOF
 
+# CONNUI: use the live client's socket endpoint, not just the container IP.
+check_connui() {
+  local client="$1" user="$2" hops="$3" query="$4"
+  remote "curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns$query' | docker exec -i $client node -e '
+    const assert = require(\"node:assert/strict\");
+    const rows = JSON.parse(require(\"node:fs\").readFileSync(0)).conns;
+    assert.equal(rows.length, 1);
+    const c = rows[0];
+    assert.equal(c.source, require(\"node:fs\").readFileSync(\"/tmp/client-source\", \"utf8\"));
+    assert.equal(c.user_id, $user);
+    assert.equal(c.node_id, $LAND_ID);
+    assert.ok(c.up > 0 && c.down > 0);
+    assert.deepEqual(c.via.map(h => h.node_id), [$ENTRY_ID,$RELAY_ID].slice(-$hops));
+    assert.deepEqual(c.via.map(h => h.forward_id), [$ENTRY_FWD_ID,$RELAY_FWD_ID].slice(-$hops));
+    for (const hop of [...c.via,c]) {
+      assert.match(hop.id, /^c-[0-9]+$/);
+      console.log(hop.node_id, hop.id);
+    }
+  '"
+}
+check_connui "$CLIENT_CTR" "$USER_ID" 2 '' >/dev/null
+check_connui "$CLIENT_CTR" "$USER_ID" 2 "?node_id=$ENTRY_ID&user_id=$USER_ID" >/dev/null
+echo '  [OK] CONNUI two-hop path and filtered source'
+
 # 再并发启动第二个用户直接从 Relay -> Landing 进入，校验两种来源并存时 ambiguous=true 且 first_server_id=relay_id
 remote "docker run -d --name $CLIENT2_CTR --network $DEV_NET $NODE_IMAGE node -e '
 const net = require(\"node:net\");
 const sock = net.connect($RELAY_FWD_PORT, \"$RELAY_IP\", () => {
+  require(\"node:fs\").writeFileSync(\"/tmp/client-source\", sock.localAddress + \":\" + sock.localPort);
   sock.write(Buffer.from([0x05, 0x01, 0x02]));
 });
 let step = 0;
@@ -407,6 +433,22 @@ for uid in (u1_id, u2_id):
     assert rt['ambiguous'] is True and rt['first_server_id'] == relay_id and rt['landing_server_id'] == land_id and rt['link_ids'] == [], (uid, rt)
 print("  [OK] coexisting Entry->Relay and direct Relay->Landing accurately reported as ambiguous=true")
 PYEOF
+# Leave the second TCP client running while killing its relay and landing sockets.
+remote "docker rm -f $CLIENT_CTR >/dev/null"
+sleep 2
+KILL_ROWS="$(check_connui "$CLIENT2_CTR" "$USER2_ID" 1 '')"
+while read -r nid cid; do
+  remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+    -d '{\"ids\":[\"$cid\"]}' $BASE_URL/api/nodes/$nid/conns/kill >/dev/null"
+done <<< "$KILL_ROWS"
+sleep 1
+for nid in "$RELAY_ID" "$LAND_ID"; do
+  remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$nid/conns | docker exec -i $CLIENT2_CTR node -e '
+    const rows = JSON.parse(require(\"node:fs\").readFileSync(0)).conns;
+    require(\"node:assert/strict\").equal(rows.length, 0);
+  '"
+done
+echo '  [OK] CONNUI single relay: one live row, real source, traffic and both sockets gone'
 remote "docker rm -f $CLIENT2_CTR $CLIENT_CTR >/dev/null 2>&1 || true"
 
 # 启动两个经外部入口访问的真实 SOCKS5 客户端：

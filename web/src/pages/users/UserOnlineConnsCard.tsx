@@ -1,3 +1,6 @@
+import { ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
+import { forwardHint } from '@/lib/connDisplay'
+import { useNodes } from '@/api/nodes'
 import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { AlertTriangle, RefreshCw, Server, Unplug } from 'lucide-react'
@@ -5,8 +8,7 @@ import { EMPTY_CONN_DEST_HINT, useAllConns } from '@/api/conns'
 import { useForwards } from '@/api/forwards'
 import { useAllInbounds } from '@/api/inbounds'
 import type { AggregatedConn, UserDetail } from '@/api/types'
-import { fmtBytes, fmtDuration } from '@/lib/format'
-import { FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
+import { fmtBytes } from '@/lib/format'
 import { getInboundDisplayName } from '@/lib/protocols'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -14,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
-import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { EllipsisCell, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { IpWithGeo } from '@/components/IpWithGeo'
 
 export function UserOnlineNodesCard({
@@ -72,8 +74,14 @@ export function UserOnlineConnsCard({
   nodeNameMap: Map<number, string>
   onKillConn: (conn: AggregatedConn) => void
 }) {
+  const nodesQ = useNodes()
   const connsQ = useAllConns({ user_id: userId }, { enabled: true })
   const inboundsQ = useAllInbounds()
+  const onlineByNode = useMemo(() => new Map(nodesQ.data?.map(n => [n.id, n.online])), [nodesQ.data])
+  const inboundByTag = useMemo(
+    () => new Map(inboundsQ.data?.inbounds.map(ib => [`${ib.node_id}:${ib.tag}`, ib])),
+    [inboundsQ.data],
+  )
   const forwardsQ = useForwards()
   const inboundLabelMap = useMemo(() => {
     const m = new Map<string, string>()
@@ -148,26 +156,24 @@ export function UserOnlineConnsCard({
         </CardContent>
       ) : (
         <>
-          <div className="hidden md:block">
-            <Table>
+            <ConnTable>
               <TableHeader>
                 <TableRow>
                   <TableHead>服务器 / 入站</TableHead>
-                  <TableHead>传输</TableHead>
+                  <TableHead className="w-[68px]">传输</TableHead>
                   <TableHead>来源地址</TableHead>
-                  <TableHead>目标地址</TableHead>
-                  <TableHead className="text-right">已传输流量</TableHead>
-                  <TableHead className="text-right">持续时长</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
+                  <TableHead title={EMPTY_CONN_DEST_HINT}>目标地址</TableHead>
+                  <TableHead className="w-[112px] text-right">已传输流量</TableHead>
+                  <TableHead className="hidden w-[90px] text-right @[900px]:table-cell">持续时长</TableHead>
+                  <TableHead className="w-[96px] text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {pagedConns.map((c) => {
-                  const dur = c.start > 0 ? Math.max(0, nowSec - c.start) : 0
                   return (
                     <TableRow key={`${c.node_id}-${c.id}`}>
                       <TableCell className="whitespace-nowrap">
-                        <div className="font-medium text-foreground">
+                        <div title={nodeNameMap.get(c.node_id)} className="truncate font-medium text-foreground">
                           {nodeNameMap.get(c.node_id) ?? `服务器 #${c.node_id}`}
                         </div>
                         <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -175,55 +181,45 @@ export function UserOnlineConnsCard({
                             <>
                               {c.forward_id && !c.forward_deleted ? (
                                 <Link
+                                  title={c.forward_name}
                                   to="/forwards/$forwardId"
                                   params={{ forwardId: String(c.forward_id) }}
-                                  className="text-primary-ink hover:underline"
+                                  className="truncate text-primary-ink hover:underline"
                                 >
                                   {c.forward_name || `转发 #${c.forward_id}`}
                                 </Link>
                               ) : (
                                 <span>已删除的转发</span>
                               )}
-                              <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                              <Tooltip content={forwardHint(c)} side="top">
                                 <Badge variant="info" className="cursor-help text-[10px]">
                                   转发
                                 </Badge>
                               </Tooltip>
                             </>
                           ) : (
-                            inboundLabelMap.get(`${c.node_id}:${c.inbound_tag}`) ?? c.inbound_tag
+                            <EllipsisCell text={inboundLabelMap.get(`${c.node_id}:${c.inbound_tag}`) ?? c.inbound_tag} />
                           )}
                         </div>
+                        <ConnPath conn={c} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
                         <Badge variant="default" className="tabular-mono">
                           {c.network.toUpperCase()}
                         </Badge>
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-[12px] text-muted-foreground">
+                      <TableCell title={c.source} className="tabular-mono truncate text-[12px] text-muted-foreground">
                         {c.source}
                       </TableCell>
                       <TableCell>
-                        {c.destination ? (
-                          <EllipsisCell
-                            text={c.destination}
-                            className="tabular-mono max-w-[240px] text-[12px] text-foreground"
-                          />
-                        ) : (
-                          <span
-                            className="cursor-help text-muted-foreground"
-                            title={EMPTY_CONN_DEST_HINT}
-                          >
-                            —
-                          </span>
-                        )}
+                        <ConnDestination
+                          conn={c}
+                          node={c.node_id}
+                          online={onlineByNode.get(c.node_id)}
+                          inbound={inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)}
+                        />
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
-                        ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] text-muted-foreground">
-                        {fmtDuration(dur)}
-                      </TableCell>
+                      <ConnTraffic conn={c} now={nowSec} />
                       <TableCell className="whitespace-nowrap text-right">
                         <Button
                           variant="destructive-outline"
@@ -238,8 +234,7 @@ export function UserOnlineConnsCard({
                   )
                 })}
               </TableBody>
-            </Table>
-          </div>
+            </ConnTable>
 
           <div className="flex flex-col gap-2.5 p-3 md:hidden">
             {pagedConns.map((c) => (
@@ -249,11 +244,12 @@ export function UserOnlineConnsCard({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex min-w-0 items-center gap-1 truncate text-[12px] font-semibold text-foreground">
-                    <span>{nodeNameMap.get(c.node_id) ?? `#${c.node_id}`} /</span>
+                    <span className="truncate">{nodeNameMap.get(c.node_id) ?? `#${c.node_id}`} /</span>
                     {c.is_forward ? (
                       <>
                         {c.forward_id && !c.forward_deleted ? (
                           <Link
+                            title={c.forward_name}
                             to="/forwards/$forwardId"
                             params={{ forwardId: String(c.forward_id) }}
                             className="truncate text-primary-ink hover:underline"
@@ -263,9 +259,9 @@ export function UserOnlineConnsCard({
                         ) : (
                           <span className="text-muted-foreground">已删除的转发</span>
                         )}
-                        <Badge variant="info" className="shrink-0 text-[10px]">
-                          转发
-                        </Badge>
+                        <Tooltip content={forwardHint(c)}>
+                          <Badge variant="info" className="shrink-0 text-[10px]">转发</Badge>
+                        </Tooltip>
                       </>
                     ) : (
                       <span className="truncate">
@@ -275,18 +271,13 @@ export function UserOnlineConnsCard({
                   </span>
                   <Badge variant="default">{c.network.toUpperCase()}</Badge>
                 </div>
-                {c.destination ? (
-                  <div className="tabular-mono truncate text-[12px] text-foreground" title={c.destination}>
-                    {c.destination}
-                  </div>
-                ) : (
-                  <div
-                    className="cursor-help text-[12px] text-muted-foreground"
-                    title={EMPTY_CONN_DEST_HINT}
-                  >
-                    —
-                  </div>
-                )}
+                <ConnPath conn={c} />
+                <ConnDestination
+                  conn={c}
+                  node={c.node_id}
+                  online={onlineByNode.get(c.node_id)}
+                  inbound={inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)}
+                />
                 <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                   <span>
                     ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}

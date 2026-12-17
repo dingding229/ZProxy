@@ -543,8 +543,16 @@ async function runInteractionSnellEmptyDestination(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   const mockConnId = 'snell-tcp-30700-198.51.100.1-54321'
-  const expectedHint = 'Snell 连接不提供实时目标，可在访问记录查看'
+  const expectedHint = 'Snell 连接不提供实时目标，可在访问记录查看；点击「最近目标」查看该用户在本入站的记录，不能对应到单条连接'
+  let requests = 0
   try {
+    await page.route('**/api/users/*/access?**', async route => {
+      requests++
+      const node_id = SEED_IDS.node_id ?? 1
+      if (Number(new URL(route.request().url()).searchParams.get('node_id')) !== node_id) issues.push('wrong node filter')
+      const entry = { node_id, time: Math.floor(Date.now() / 1000), inbound: 'ui-snell', destination: 'recent.example.com:443' }
+      await route.fulfill({ json: { entries: [entry, entry, { ...entry, inbound: 'other', destination: 'other.example.com' }] } })
+    })
     await page.route('**/api/conns*', async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue()
@@ -556,6 +564,8 @@ async function runInteractionSnellEmptyDestination(context) {
         body: JSON.stringify({
           conns: [
             {
+              via: [{ node_id: 7, id: 'demo', forward_id: 11, node_name: 'Demo GZ', forward_name: 'Demo GZ' },
+                { node_id: 8, id: 'demo', forward_id: 12, node_name: 'Demo IX', forward_name: 'Demo IX' }],
               id: mockConnId,
               node_id: SEED_IDS.node_id ?? 1,
               user_id: SEED_IDS.user_id ?? 1,
@@ -566,6 +576,11 @@ async function runInteractionSnellEmptyDestination(context) {
               start: Math.floor(Date.now() / 1000) - 290,
               up: 22_425_600_000,
               down: 237_568_000_000,
+            },
+            {
+              id: 'demo-forward', node_id: SEED_IDS.node_id ?? 1, user_id: 0, inbound_tag: 'fwd-42', is_forward: true,
+              forward_id: 42, forward_name: 'Demo HK '.repeat(30), network: 'tcp', source: '[2001:db8:abcd:1234:abcd:1234:abcd:1234]:45000',
+              destination: 'very-long.'.repeat(12) + 'example.com:443', start: Math.floor(Date.now() / 1000) - 54321, up: 12, down: 90,
             },
           ],
           partial_nodes: [],
@@ -585,9 +600,38 @@ async function runInteractionSnellEmptyDestination(context) {
       issues.push(`expected Snell protocol badge in row, got "${rowText.replace(/\s+/g, ' ')}"`)
     }
 
-    // 2. 空目标显示「—」并带悬停提示
-    const emptyDest = row.locator(`span[title="${expectedHint}"]`, { hasText: '—' }).first()
-    await emptyDest.waitFor({ state: 'visible', timeout: 5000 })
+    // 2. 空目标必须是可交互的最近目标按钮，表头保留提示。
+    await page.locator(`th [aria-label="${expectedHint}"]`).waitFor({ state: 'visible' })
+    await row.getByText('经 Demo GZ → Demo IX').waitFor({ state: 'visible' })
+    const recent = row.getByRole('button', { name: '最近目标' })
+    await recent.waitFor({ state: 'visible', timeout: 5000 })
+    if (requests !== 0) issues.push('access was prefetched')
+    await recent.press('Enter')
+    const modal = page.getByRole('dialog')
+    await modal.getByText('recent.example.com:443').waitFor({ state: 'visible', timeout: 5000 })
+    if (await modal.getByText('other.example.com').count() || await modal.getByText('2', { exact: true }).count() !== 1) issues.push('bad grouping')
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'connui-dialog.jpg'), quality: 65 })
+    await page.waitForTimeout(5200)
+    await page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'hidden', timeout: 3000 })
+    for (const width of [1024, 1440, 1920, 390, 1280]) {
+      await page.setViewportSize({ width, height: 850 })
+      await page.waitForTimeout(250)
+      const buttons = page.getByRole('button', { name: '断开', exact: true })
+      if (await buttons.count() !== 2 || !await buttons.evaluateAll(items => items.every(el => {
+        const r = el.getBoundingClientRect()
+        const box = el.closest('td')?.getBoundingClientRect()
+        return r.width > 30 && r.left >= 0 && r.right <= innerWidth && (!box || (r.left >= box.left && r.right <= box.right)) &&
+          document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('[data-allow-h-scroll]')].every(x => x.scrollWidth <= x.clientWidth + 1)
+      }))) issues.push(`clipped action or horizontal overflow at ${width}`)
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `connui-${width}.jpg`), quality: 65 })
+      if (width === 390) {
+        await page.getByRole('button', { name: '最近目标' }).click()
+        await modal.getByText('recent.example.com:443').waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+      }
+    }
+    if (requests !== 1) issues.push(`expected one access request, got ${requests}`)
 
     // 3. NF1: 1280px 宽度下含较大字节数时 td 不溢出（已传输流量与时长列不重叠）
     const tdOverflows = await page.evaluate(() => {
@@ -606,6 +650,18 @@ async function runInteractionSnellEmptyDestination(context) {
       issues.push(`td-overflow(1280px): ${ov}`)
     }
 
+    const toggle = page.getByRole('checkbox', { name: '隐藏未合并的转发' })
+    await toggle.click()
+    await page.getByText('显示 1 条', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })
+    await row.getByText('经 Demo GZ → Demo IX').waitFor({ state: 'visible', timeout: 5000 })
+    const killed = []
+    await page.route('**/api/nodes/*/conns/kill', async route => {
+      const id = Number(new URL(route.request().url()).pathname.split('/').at(-3))
+      killed.push([id, route.request().postDataJSON().ids])
+      if (id === 8) await route.fulfill({ status: 409, json: { error: 'offline' } })
+      else await route.fulfill({ json: { ok: true } })
+    })
+
     // 4. 点击「断开」后确认框文案不含空括号「（）」
     await row.getByRole('button', { name: '断开' }).click()
     const dialog = page.getByRole('dialog').first()
@@ -617,6 +673,12 @@ async function runInteractionSnellEmptyDestination(context) {
     if (dialogText.includes('（）') || dialogText.includes('()')) {
       issues.push(`kill confirm dialog contains empty parentheses: "${dialogText}"`)
     }
+    await dialog.getByRole('button', { name: '断开连接', exact: true }).click()
+    await page.getByText('部分服务器发送失败', { exact: false }).first().waitFor({ state: 'visible', timeout: 5000 })
+    for (const [id, conn] of [[7, 'demo'], [8, 'demo'], [SEED_IDS.node_id ?? 1, mockConnId]]) {
+      if (!killed.some(([node, ids]) => node === id && ids.length === 1 && ids[0] === conn)) issues.push(`missing disconnect for ${id}`)
+    }
+    if (killed.length !== 3) issues.push('expected one request per server')
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {
@@ -9462,11 +9524,11 @@ async function runInteractionInbSort(authCtx) {
     await page.waitForTimeout(300)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'inbsort-390.png') })
 
-    // 6. 实时连接页「隐藏转发连接」开关与 URL 同步（INBSORT-E）
+    // 6. 实时连接页「隐藏未合并的转发」开关与 URL 同步（INBSORT-E）
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(`${BASE_URL}/connections`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(page)
-    const hideFwdCheckbox = page.getByRole('checkbox', { name: '隐藏转发连接' })
+    const hideFwdCheckbox = page.getByRole('checkbox', { name: '隐藏未合并的转发' })
     await hideFwdCheckbox.waitFor({ state: 'visible', timeout: 8000 })
     await hideFwdCheckbox.click()
     if (!page.url().includes('hide_fwd=1')) {

@@ -1,3 +1,5 @@
+import { ConnDestination, ConnTable, ConnTraffic } from '@/components/ConnDisplay'
+import { forwardHint } from '@/lib/connDisplay'
 import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
 import { Info } from 'lucide-react'
@@ -6,8 +8,8 @@ import type { Forward, Inbound } from '@/api/types'
 import { useForwards } from '@/api/forwards'
 import { EMPTY_CONN_DEST_HINT, useNodeConns } from '@/api/conns'
 import { useUsers } from '@/api/users'
-import { fmtBytes, fmtDuration } from '@/lib/format'
-import { formatConnUserDisplay, FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
+import { fmtBytes } from '@/lib/format'
+import { formatConnUserDisplay } from '@/lib/inboundOrder'
 import {
   formatInboundListen,
   getInboundDisplayName,
@@ -18,7 +20,7 @@ import {
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip } from '@/components/ui/tooltip'
 import { NodeForwardsCards } from './NodeForwardsCards'
 
@@ -80,6 +82,7 @@ export function NodeInboundsTab({
     }
     return m
   }, [inbounds, nodeFwds])
+  const inboundByTag = useMemo(() => new Map(inbounds.map(ib => [ib.tag, ib])), [inbounds])
   const conns = connsQ.data?.conns ?? []
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -233,39 +236,39 @@ export function NodeInboundsTab({
           </CardContent>
         ) : (
           <>
-            <div className="hidden md:block">
-              <Table>
+              <ConnTable>
                 <TableHeader>
                   <TableRow>
                     <TableHead>用户</TableHead>
                     <TableHead>入站</TableHead>
-                    <TableHead>目标地址</TableHead>
-                    <TableHead className="text-right">已传输流量</TableHead>
-                    <TableHead className="text-right">时长</TableHead>
-                    <TableHead className="text-right">操作</TableHead>
+                    <TableHead title={EMPTY_CONN_DEST_HINT}>目标地址</TableHead>
+                    <TableHead className="w-[112px] text-right">已传输流量</TableHead>
+                    <TableHead className="hidden w-[90px] text-right @[900px]:table-cell">时长</TableHead>
+                    <TableHead className="w-[96px] text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {conns.map((c) => (
                     <TableRow key={c.id}>
-                      <TableCell className="whitespace-nowrap font-semibold">
+                      <TableCell title={formatConnUserDisplay(c, userNameMap)} className="truncate font-semibold">
                         {formatConnUserDisplay(c, userNameMap)}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell title={c.forward_name || connInboundLabelMap.get(c.inbound_tag) || c.inbound_tag} className="truncate">
                         {c.is_forward ? (
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             {c.forward_id && !c.forward_deleted ? (
                               <Link
+                                title={c.forward_name}
                                 to="/forwards/$forwardId"
                                 params={{ forwardId: String(c.forward_id) }}
-                                className="font-medium text-primary-ink hover:underline"
+                                className="truncate font-medium text-primary-ink hover:underline"
                               >
                                 {c.forward_name || `转发 #${c.forward_id}`}
                               </Link>
                             ) : (
                               <span className="text-muted-foreground">已删除的转发</span>
                             )}
-                            <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                            <Tooltip content={forwardHint(c, true)} side="top">
                               <Badge variant="info" className="cursor-help text-[10.5px]">
                                 转发
                               </Badge>
@@ -276,23 +279,14 @@ export function NodeInboundsTab({
                         )}
                       </TableCell>
                       <TableCell>
-                        {c.destination ? (
-                          <EllipsisCell text={c.destination} className="tabular-mono" />
-                        ) : (
-                          <span
-                            className="cursor-help text-muted-foreground"
-                            title={EMPTY_CONN_DEST_HINT}
-                          >
-                            —
-                          </span>
-                        )}
+                        <ConnDestination
+                          conn={c}
+                          node={node.id}
+                          online={node.online}
+                          inbound={inboundByTag.get(c.inbound_tag)}
+                        />
                       </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right">
-                        ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}
-                      </TableCell>
-                      <TableCell className="tabular-mono whitespace-nowrap text-right">
-                        {fmtDuration(Math.max(0, nowSec - c.start))}
-                      </TableCell>
+                      <ConnTraffic conn={c} now={nowSec} />
                       <TableCell className="whitespace-nowrap text-right">
                         <Button
                           variant="destructive-outline"
@@ -305,17 +299,17 @@ export function NodeInboundsTab({
                     </TableRow>
                   ))}
                 </TableBody>
-              </Table>
-            </div>
+              </ConnTable>
             <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
               {conns.map((c) => (
                 <div key={c.id} className="flex flex-col gap-1.5 rounded-[10px] border border-border p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <strong className="text-[13px]">{formatConnUserDisplay(c, userNameMap)}</strong>
+                    <strong className="min-w-0 truncate text-[13px]">{formatConnUserDisplay(c, userNameMap)}</strong>
                     {c.is_forward ? (
-                      <span className="inline-flex items-center gap-1 text-[12px]">
+                      <span className="inline-flex min-w-0 items-center gap-1 text-[12px]">
                         {c.forward_id && !c.forward_deleted ? (
                           <Link
+                            title={c.forward_name}
                             to="/forwards/$forwardId"
                             params={{ forwardId: String(c.forward_id) }}
                             className="truncate font-medium text-primary-ink hover:underline"
@@ -325,7 +319,7 @@ export function NodeInboundsTab({
                         ) : (
                           <span className="text-muted-foreground">已删除的转发</span>
                         )}
-                        <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                        <Tooltip content={forwardHint(c, true)} side="top">
                           <Badge variant="info" className="cursor-help text-[10px]">
                             转发
                           </Badge>
@@ -337,18 +331,12 @@ export function NodeInboundsTab({
                       </span>
                     )}
                   </div>
-                  {c.destination ? (
-                    <div className="tabular-mono truncate text-[12px]" title={c.destination}>
-                      {c.destination}
-                    </div>
-                  ) : (
-                    <div
-                      className="cursor-help text-[12px] text-muted-foreground"
-                      title={EMPTY_CONN_DEST_HINT}
-                    >
-                      —
-                    </div>
-                  )}
+                  <ConnDestination
+                    conn={c}
+                    node={node.id}
+                    online={node.online}
+                    inbound={inboundByTag.get(c.inbound_tag)}
+                  />
                   <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                     <span>
                       ↑ {fmtBytes(c.up)} · ↓ {fmtBytes(c.down)}

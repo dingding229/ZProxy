@@ -498,10 +498,17 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/conns` | 汇总全部在线节点的活跃连接列表（支持 `?node_id=&user_id=`）。 |
+| `GET /api/conns` | 汇总在线服务器的活跃连接，精确匹配的中转链路只显示一行（支持 `?node_id=&user_id=`）。 |
 | `GET /api/stats/overview` | 仪表盘总览（在线节点数、用户数、今日/本月流量、实时总速率；含 `yesterday_same_time`、`last_month_same_time` 同期对比与 `today_peak_bps` 今日峰值速率）。 |
 | `GET /api/stats/sub-nodes` | 订阅节点维度去重流量排行：`?range=today\|7d\|month`。中转节点扣除指向自身的下跳中转流量，直连节点扣除直接指向该入站的中转流量（结果截断为 ≥0）；发生扣减的条目以 `estimated: true` 标记，有用量的已隐藏/已停用节点亦会返回并标记 `visible`/`disabled`。 |
 | `GET /api/stats/traffic` | 通用流量时间序列查询：`?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day`。 |
+
+**实时连接的路径与断开**
+
+- `GET /api/conns` 返回 `{conns, partial_nodes}`。落地行的 `node_id`、`id`、`user_id`、`inbound_tag`、`network`、`destination`、`up`、`down` 保持落地值，`source` 和 `start` 来自最前面已确认的一跳。可选 `via` 按入口到落地的顺序列出折叠的中转，不重复包含落地。例如 `"via":[{"node_id":2,"id":"c-7","node_name":"Demo GZ","forward_id":8,"forward_name":"Demo HK"}]`。`node_id` 筛选匹配路径中任一服务器，`user_id` 匹配落地用户；未合并的独占端口转发仍支持原 `resolved_user_id` 筛选。相关服务器离线或超时时可能只返回部分路径，查询失败的服务器见 `partial_nodes`。
+- Agent `conn.list` 的转发行可附 `upstream_local`（下一跳套接字的本地 `IP:端口`，IPv6 带方括号）。主控核对实际选中目标、配置、服务器、入站或转发标签、端口段偏移、网络、对端源端口和已知出口 IP，双向唯一才合并。未合并转发行的可选 `merge_reason`：`legacy` 缺少套接字信息，`ambiguous` 匹配冲突，`unmatched` 未确认到落地的路径。`GET /api/nodes/{id}/conns` 始终只列本机连接。Linux 转发 TCP 字节数可用 TCP_INFO 补足尚未累计的部分，仅用于展示，不参与计费。
+- 断开合并行时，将顶层与 `via` 的 `(node_id, id)` 按服务器分组去重，并发调用 `POST /api/nodes/{id}/conns/kill`（`{"ids":["c-7"]}`）。每台独立返回下发结果，成功代表已发出指令，不是对端已关闭的确认。单台失败不撤销其他请求。
+- Snell 的空 `destination` 不推断目标。点击「最近目标」时请求 `GET /api/users/{id}/access?node_id=2&group_by=none&limit=1000`，客户端按 `inbound` 精确过滤，在这批记录中按目标去重、统计次数，按最近时间倒序取前 10 个。按用户和服务器缓存 30 秒，不随连接轮询刷新。
 
 ### 12.2 多维度流量明细 `/api/traffic/*`
 

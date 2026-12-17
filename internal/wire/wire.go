@@ -600,15 +600,16 @@ type ConnList struct {
 }
 
 type ConnInfo struct {
-	ID          string `json:"id"`
-	UserID      int64  `json:"user_id"`
-	InboundTag  string `json:"inbound_tag"`
-	Network     string `json:"network"` // tcp|udp
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	Start       int64  `json:"start"`
-	Up          uint64 `json:"up"`
-	Down        uint64 `json:"down"`
+	ID            string `json:"id"`
+	UserID        int64  `json:"user_id"`
+	InboundTag    string `json:"inbound_tag"`
+	Network       string `json:"network"` // tcp|udp
+	Source        string `json:"source"`
+	Destination   string `json:"destination"`
+	Start         int64  `json:"start"`
+	Up            uint64 `json:"up"`
+	Down          uint64 `json:"down"`
+	UpstreamLocal string `json:"upstream_local,omitempty"`
 }
 
 type ConnListResp struct {

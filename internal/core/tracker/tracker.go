@@ -18,18 +18,19 @@ const (
 )
 
 type Info struct {
-	ID          string
-	UserID      int64
-	InboundTag  string
-	Network     string
-	Source      string
-	Destination string
-	DestIP      string
-	RuleID      int64
-	Action      string
-	Start       int64
-	Up          uint64
-	Down        uint64
+	UpstreamLocal string
+	ID            string
+	UserID        int64
+	InboundTag    string
+	Network       string
+	Source        string
+	Destination   string
+	DestIP        string
+	RuleID        int64
+	Action        string
+	Start         int64
+	Up            uint64
+	Down          uint64
 }
 
 type OnlineUser struct {
@@ -39,6 +40,7 @@ type OnlineUser struct {
 }
 
 type Entry struct {
+	live       func(*Info)
 	ID         string
 	UserID     int64
 	InboundTag string
@@ -208,16 +210,22 @@ func (t *Tracker) SetOnClose(fn func(Info)) {
 }
 
 func (t *Tracker) Register(meta core.Metadata, closeFn func() error) *Entry {
-	return t.register(meta, closeFn, false)
+	return t.register(meta, closeFn, false, nil)
 }
 
 // RegisterPending 在拨号前登记占位连接：可被 Kill* 命中以取消拨号并关闭入站连接，
 // 在调用 Activate 之前不计入在线统计、连接列表或访问日志。
 func (t *Tracker) RegisterPending(meta core.Metadata, closeFn func() error) *Entry {
-	return t.register(meta, closeFn, true)
+	return t.register(meta, closeFn, true, nil)
 }
 
-func (t *Tracker) register(meta core.Metadata, closeFn func() error, pending bool) *Entry {
+// RegisterForward publishes socket metadata atomically with the connection.
+// live only updates List snapshots, never counters or the onClose record.
+func (t *Tracker) RegisterForward(meta core.Metadata, live func(*Info), closeFn func() error) *Entry {
+	return t.register(meta, closeFn, false, live)
+}
+
+func (t *Tracker) register(meta core.Metadata, closeFn func() error, pending bool, live func(*Info)) *Entry {
 	id := "c-" + strconv.FormatUint(t.seq.Add(1), 10)
 	var srcIP netip.Addr
 	if meta.Source.IsValid() {
@@ -233,6 +241,7 @@ func (t *Tracker) register(meta core.Metadata, closeFn func() error, pending boo
 		dest:           meta.Destination,
 		Start:          time.Now().Unix(),
 		pending:        pending,
+		live:           live,
 		closeFn:        closeFn,
 	}
 	t.mu.Lock()
@@ -312,6 +321,11 @@ func (t *Tracker) List(userID int64) []Info {
 		initCap = 64
 	}
 	out := make([]Info, 0, initCap)
+	type sample struct {
+		index int
+		read  func(*Info)
+	}
+	var samples []sample
 	for _, e := range t.conns {
 		if e.pending {
 			continue
@@ -319,9 +333,16 @@ func (t *Tracker) List(userID int64) []Info {
 		if userID != 0 && e.UserID != userID {
 			continue
 		}
+		if e.live != nil {
+			samples = append(samples, sample{len(out), e.live})
+		}
 		out = append(out, e.snapshotInfo())
 	}
 	t.mu.RUnlock()
+	// Never hold the tracker lock across socket syscalls.
+	for _, sample := range samples {
+		sample.read(&out[sample.index])
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start != out[j].Start {
 			return out[i].Start < out[j].Start

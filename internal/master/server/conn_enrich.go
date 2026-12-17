@@ -147,27 +147,34 @@ func (s *Server) enrichConnections(ctx context.Context, nodeIDs []int64, conns [
 	}
 
 	for i, c := range conns {
-		fid, offset, hasOffset, ok := parseForwardConnTag(c.InboundTag)
-		if !ok {
-			continue
+		var nid int64
+		if i < len(nodeIDs) {
+			nid = nodeIDs[i]
 		}
-		e := connEnrichment{
-			IsForward: true,
-			ForwardID: fid,
-		}
-		fwd, exists := fwdByID[fid]
-		if !exists || (i < len(nodeIDs) && nodeIDs[i] > 0 && fwd.NodeID != nodeIDs[i]) {
-			e.ForwardDeleted = true
-			out[i] = e
-			continue
-		}
-		e.ForwardName = fwd.Name
-		if hasOffset {
-			if landingID := resolveForwardLandingInboundID(fwd, fwdByID); landingID > 0 {
-				e.ResolvedUserID = resolveUserByOffset(landingID, offset)
-			}
-		}
-		out[i] = e
+		out[i] = enrichConn(nid, c, fwdByID, resolveUserByOffset)
 	}
 	return out
+}
+
+func enrichConn(nodeID int64, c wire.ConnInfo, fwdByID map[int64]store.Forward, resolveUserByOffset func(int64, int) int64) connEnrichment {
+	fid, offset, hasOffset, ok := parseForwardConnTag(c.InboundTag)
+	if !ok {
+		return connEnrichment{}
+	}
+	e := connEnrichment{
+		IsForward: true,
+		ForwardID: fid,
+	}
+	fwd, exists := fwdByID[fid]
+	if !exists || (nodeID > 0 && fwd.NodeID != nodeID) {
+		e.ForwardDeleted = true
+		return e
+	}
+	e.ForwardName = fwd.Name
+	if hasOffset {
+		if landingID := resolveForwardLandingInboundID(fwd, fwdByID); landingID > 0 {
+			e.ResolvedUserID = resolveUserByOffset(landingID, offset)
+		}
+	}
+	return e
 }

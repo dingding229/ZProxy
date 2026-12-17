@@ -218,11 +218,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
   const handleKillConn = async () => {
     if (!killingConn) return
     try {
-      await killConnMut.mutateAsync({
-        nodeId: killingConn.node_id,
-        req: { ids: [killingConn.id] },
-      })
-      toast.success('已断开所选连接')
+      await killConnMut.mutateAsync({ row: killingConn, names: nodeNameMap })
       setKillingConn(null)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '断开连接失败')
@@ -416,7 +412,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
         title="断开此连接"
         description={
           killingConn
-            ? `确定断开连接 ${killingConn.destination || killingConn.id}（来源 ${killingConn.source}）吗？`
+            ? `确定断开连接 ${killingConn.destination || killingConn.id}（来源 ${killingConn.source}）${killingConn.via?.length ? '及沿途转发' : ''}吗？`
             : ''
         }
         confirmLabel="确认断开"

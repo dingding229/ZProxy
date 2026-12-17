@@ -141,13 +141,13 @@ func (r *ruleRunner) handleTCPConn(ctx context.Context, clientConn *net.TCPConn)
 	var entry *tracker.Entry
 	if r.tracker != nil {
 		dst := parseCoreDestination(selectedTarget)
-		entry = r.tracker.Register(core.Metadata{
+		entry = r.tracker.RegisterForward(core.Metadata{
 			Inbound:     r.tag,
 			Network:     "tcp",
 			UserID:      0,
 			Source:      srcAP,
 			Destination: dst,
-		}, func() error {
+		}, liveSnapshot(upConn), func() error {
 			_ = clientConn.Close()
 			_ = upConn.Close()
 			return nil

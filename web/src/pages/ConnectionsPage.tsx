@@ -1,3 +1,5 @@
+import { ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
+import { forwardHint, pathLabel } from '@/lib/connDisplay'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -6,11 +8,11 @@ import { toast } from 'sonner'
 import { useNodes } from '@/api/nodes'
 import { useUsers } from '@/api/users'
 import { useAllInbounds } from '@/api/inbounds'
-import { connKeys, EMPTY_CONN_DEST_HINT, killNodeConns, useAllConns } from '@/api/conns'
+import { connKeys, EMPTY_CONN_DEST_HINT, killPaths, useAllConns } from '@/api/conns'
 import { ApiError } from '@/api/http'
 import type { AggregatedConn } from '@/api/types'
-import { fmtBytes, fmtDuration } from '@/lib/format'
-import { formatConnUserDisplay, FORWARD_CONN_TOOLTIP } from '@/lib/inboundOrder'
+import { fmtBytes } from '@/lib/format'
+import { formatConnUserDisplay } from '@/lib/inboundOrder'
 import { extractIPHost } from '@/lib/ipBlockUtils'
 import { getInboundDisplayName, getProtocolMeta } from '@/lib/protocols'
 import { Button } from '@/components/ui/button'
@@ -19,7 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Badge, ProtocolBadge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
-import { EllipsisCell, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SlowLoadHint } from '@/components/ui/slow-load-hint'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -59,6 +61,11 @@ export function ConnectionsPage() {
   const nodesQ = useNodes()
   const usersQ = useUsers()
   const inboundsQ = useAllInbounds()
+  const onlineByNode = useMemo(() => new Map(nodesQ.data?.map(n => [n.id, n.online])), [nodesQ.data])
+  const inboundByTag = useMemo(
+    () => new Map(inboundsQ.data?.inbounds.map(ib => [`${ib.node_id}:${ib.tag}`, ib])),
+    [inboundsQ.data],
+  )
 
   const nodes = useMemo(() => nodesQ.data ?? [], [nodesQ.data])
   const onlineNodes = useMemo(() => nodes.filter((n) => n.online), [nodes])
@@ -79,17 +86,6 @@ export function ConnectionsPage() {
       setFilterUser('all')
     }
   }, [filterUser, users, usersQ.data, setFilterUser])
-
-  const inboundMetaMap = useMemo(() => {
-    const m = new Map<string, { protocol: string; name: string }>()
-    for (const ib of inboundsQ.data?.inbounds ?? []) {
-      m.set(`${ib.node_id}:${ib.tag}`, {
-        protocol: ib.protocol,
-        name: getInboundDisplayName(ib),
-      })
-    }
-    return m
-  }, [inboundsQ.data?.inbounds])
 
   const nodeNameMap = useMemo(() => {
     const m = new Map<number, string>()
@@ -123,7 +119,7 @@ export function ConnectionsPage() {
   const allConns = useMemo<DisplayConn[]>(() => {
     const list = connsQ.data?.conns ?? []
     return list.map((c) => {
-      const meta = c.is_forward ? undefined : inboundMetaMap.get(`${c.node_id}:${c.inbound_tag}`)
+      const meta = c.is_forward ? undefined : inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)
       const protocol = c.is_forward
         ? undefined
         : meta?.protocol ?? (c.id.startsWith('snell-') ? 'snell' : undefined)
@@ -131,7 +127,7 @@ export function ConnectionsPage() {
         ? c.forward_deleted
           ? '已删除的转发'
           : c.forward_name || `转发 #${c.forward_id ?? ''}`
-        : meta?.name ?? c.inbound_tag
+        : meta ? getInboundDisplayName(meta) : c.inbound_tag
       return {
         ...c,
         nodeName: nodeNameMap.get(c.node_id) ?? `服务器 #${c.node_id}`,
@@ -140,7 +136,7 @@ export function ConnectionsPage() {
         key: `${c.node_id}:${c.id}`,
       }
     })
-  }, [connsQ.data?.conns, nodeNameMap, inboundMetaMap])
+  }, [connsQ.data?.conns, nodeNameMap, inboundByTag])
 
   const filtered = useMemo(() => {
     const base = hideFwd ? allConns.filter((c) => !c.is_forward) : allConns
@@ -149,7 +145,7 @@ export function ConnectionsPage() {
     return base.filter((c) => {
       const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : c.is_forward ? '转发' : ''
       const userLabel = formatConnUserDisplay(c, userNameMap)
-      return `${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.forward_name ?? ''} ${c.nodeName} ${userLabel} ${c.protocol ?? ''} ${protoLabel}`
+      return `${pathLabel(c)} ${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.forward_name ?? ''} ${c.nodeName} ${userLabel} ${c.protocol ?? ''} ${protoLabel}`
         .toLowerCase()
         .includes(q)
     })
@@ -202,7 +198,7 @@ export function ConnectionsPage() {
     const destPart = conn.destination ? `（${conn.destination}）` : ''
     setConfirmKill({
       title: '断开实时连接',
-      desc: `确定强制断开服务器「${conn.nodeName}」上的连接 ${conn.id}${destPart}吗？`,
+      desc: `确定强制断开服务器「${conn.nodeName}」上的连接 ${conn.id}${destPart}${conn.via?.length ? `及沿途 ${conn.via.length} 跳转发` : ''}吗？`,
       targets: [conn],
     })
   }
@@ -212,7 +208,7 @@ export function ConnectionsPage() {
     if (!targets.length) return
     setConfirmKill({
       title: '批量断开连接',
-      desc: `确定强制断开当前筛选下选中的 ${targets.length} 条在线连接吗？`,
+      desc: `确定强制断开当前筛选下选中的 ${targets.length} 条在线连接及其沿途转发吗？`,
       targets,
     })
   }
@@ -221,53 +217,15 @@ export function ConnectionsPage() {
     if (!confirmKill) return
     setKilling(true)
     try {
-      const byNode = new Map<number, string[]>()
-      for (const t of confirmKill.targets) {
-        const list = byNode.get(t.node_id) ?? []
-        list.push(t.id)
-        byNode.set(t.node_id, list)
-      }
-      const entries = Array.from(byNode.entries())
-      const settled = await Promise.allSettled(
-        entries.map(([nid, ids]) => killNodeConns(nid, { ids })),
-      )
-      const succeededNodeIds = new Set<number>()
-      let succeededCount = 0
-      let failedCount = 0
-      let firstErrMsg = ''
-      settled.forEach((result, idx) => {
-        const [nid, ids] = entries[idx]
-        if (result.status === 'fulfilled') {
-          succeededNodeIds.add(nid)
-          succeededCount += ids.length
-        } else {
-          failedCount += ids.length
-          if (!firstErrMsg) {
-            firstErrMsg =
-              result.reason instanceof ApiError ? result.reason.message : '断开连接失败'
-          }
-        }
+      const result = await killPaths(confirmKill.targets, nodeNameMap)
+      setSelected(prev => {
+        const next = new Set(prev)
+        for (const t of result.complete) next.delete(t.key)
+        return next
       })
-      if (succeededNodeIds.size > 0) {
-        setSelected((prev) => {
-          const next = new Set(prev)
-          for (const t of confirmKill.targets) {
-            if (succeededNodeIds.has(t.node_id)) next.delete(t.key)
-          }
-          return next
-        })
-      }
       void qc.invalidateQueries({ queryKey: connKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
-      if (failedCount === 0) {
-        toast.success(`已断开 ${succeededCount} 条连接`)
-        setConfirmKill(null)
-      } else if (succeededCount > 0) {
-        toast.warning(`已断开 ${succeededCount} 条连接，${failedCount} 条失败：${firstErrMsg}`)
-        setConfirmKill(null)
-      } else {
-        toast.error(firstErrMsg || '断开连接失败')
-      }
+      setConfirmKill(null)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '断开连接失败')
     } finally {
@@ -334,7 +292,7 @@ export function ConnectionsPage() {
             <div className="flex items-center gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-4 py-2.5 text-[13px] text-warning">
               <AlertTriangle className="size-4 shrink-0" />
               <span>
-                {partialNodeNames.length} 台服务器响应较慢，暂未包含：{partialNodeNames.join('、')}（下一轮刷新将自动补上）
+                {partialNodeNames.length} 台服务器离线或未响应，暂未包含：{partialNodeNames.join('、')}（下一轮刷新时重试）
               </span>
             </div>
           )}
@@ -372,11 +330,11 @@ export function ConnectionsPage() {
               />
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-card px-2.5 py-1.5 text-[12px] text-foreground-secondary hover:bg-accent/50">
                 <Checkbox
-                  ariaLabel="隐藏转发连接"
+                  ariaLabel="隐藏未合并的转发"
                   checked={hideFwd}
                   onChange={(checked) => setHideFwdParam(checked ? '1' : '0')}
                 />
-                <span>隐藏转发连接</span>
+                <span>隐藏未合并的转发</span>
               </label>
             </div>
             <span className="tabular-mono text-[12px] text-muted-foreground">
@@ -412,21 +370,20 @@ export function ConnectionsPage() {
             </CardContent>
           ) : (
             <>
-              <div className="hidden md:block">
-                <Table>
+                <ConnTable>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-9" title="全选当前筛选的全部连接">
+                      <TableHead className="w-[40px]" title="全选当前筛选的全部连接">
                         <Checkbox
                           ariaLabel="全选当前筛选的全部连接"
                           checked={allVisibleSelected}
                           onChange={toggleAllVisible}
                         />
                       </TableHead>
-                      <TableHead className="w-[14%]">用户 / 服务器</TableHead>
-                      <TableHead className="w-[19%]">入站 / 协议</TableHead>
-                      <TableHead className="w-[18%]">来源地址</TableHead>
-                      <TableHead className="w-[18%]">
+                      <TableHead>用户 / 服务器</TableHead>
+                      <TableHead>入站 / 协议</TableHead>
+                      <TableHead>来源地址</TableHead>
+                      <TableHead>
                         <span className="inline-flex items-center gap-1">
                           <span>目标地址</span>
                           <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
@@ -440,9 +397,9 @@ export function ConnectionsPage() {
                           </Tooltip>
                         </span>
                       </TableHead>
-                      <TableHead className="w-[12%] whitespace-nowrap text-right">已传输流量</TableHead>
-                      <TableHead className="w-[9%] whitespace-nowrap text-right">时长</TableHead>
-                      <TableHead className="w-[8%] whitespace-nowrap text-right">操作</TableHead>
+                      <TableHead className="w-[112px] whitespace-nowrap text-right">已传输流量</TableHead>
+                      <TableHead className="hidden w-[90px] @[900px]:table-cell whitespace-nowrap text-right">时长</TableHead>
+                      <TableHead className="w-[76px] whitespace-nowrap text-right">操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -456,10 +413,10 @@ export function ConnectionsPage() {
                           />
                         </TableCell>
                         <TableCell>
-                          <div className="truncate font-semibold text-foreground">
+                          <div title={formatConnUserDisplay(c, userNameMap)} className="truncate font-semibold text-foreground">
                             {formatConnUserDisplay(c, userNameMap)}
                           </div>
-                          <div className="truncate text-[11px] text-muted-foreground">{c.nodeName}</div>
+                          <div title={c.nodeName} className="truncate text-[11px] text-muted-foreground">{c.nodeName}</div>
                         </TableCell>
                         <TableCell>
                           <div
@@ -478,9 +435,10 @@ export function ConnectionsPage() {
                               c.inboundName
                             )}
                           </div>
+                          <ConnPath conn={c} />
                           <div className="mt-0.5 flex flex-wrap items-center gap-1">
                             {c.is_forward ? (
-                              <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                              <Tooltip content={forwardHint(c)} side="top">
                                 <Badge variant="info" className="cursor-help text-[11px]">
                                   转发
                                 </Badge>
@@ -493,7 +451,7 @@ export function ConnectionsPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-col items-start gap-1">
-                            <IpWithGeo ip={c.source} />
+                            <IpWithGeo ip={c.source} className="w-full" />
                             {extractIPHost(c.source) && (
                               <button
                                 type="button"
@@ -507,27 +465,14 @@ export function ConnectionsPage() {
                           </div>
                         </TableCell>
                         <TableCell>
-                          {c.destination ? (
-                            <EllipsisCell text={c.destination} className="tabular-mono" />
-                          ) : (
-                            <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
-                              <span
-                                tabIndex={0}
-                                title={EMPTY_CONN_DEST_HINT}
-                                className="inline-flex cursor-help items-center gap-1 border-b border-dotted border-muted-foreground/60 text-muted-foreground"
-                              >
-                                —
-                              </span>
-                            </Tooltip>
-                          )}
+                          <ConnDestination
+                            conn={c}
+                            node={c.node_id}
+                            online={onlineByNode.get(c.node_id)}
+                            inbound={inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)}
+                          />
                         </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px] leading-snug">
-                          <div className="text-[var(--chart-up)]">↑ {fmtBytes(c.up)}</div>
-                          <div className="text-[var(--chart-down)]">↓ {fmtBytes(c.down)}</div>
-                        </TableCell>
-                        <TableCell className="tabular-mono whitespace-nowrap text-right text-[12px]">
-                          {fmtDuration(Math.max(0, nowSec - c.start))}
-                        </TableCell>
+                        <ConnTraffic conn={c} now={nowSec} />
                         <TableCell className="whitespace-nowrap text-right">
                           <Button
                             variant="destructive-outline"
@@ -540,8 +485,7 @@ export function ConnectionsPage() {
                       </TableRow>
                     ))}
                   </TableBody>
-                </Table>
-              </div>
+                </ConnTable>
 
               <div className="flex flex-col gap-2.5 p-3.5 md:hidden">
                 {paged.map((c) => (
@@ -552,7 +496,7 @@ export function ConnectionsPage() {
                       </strong>
                       <div className="flex shrink-0 items-center gap-1">
                         {c.is_forward ? (
-                          <Tooltip content={FORWARD_CONN_TOOLTIP} side="top">
+                          <Tooltip content={forwardHint(c)} side="top">
                             <Badge variant="info" className="cursor-help text-[11px]">
                               转发
                             </Badge>
@@ -575,21 +519,13 @@ export function ConnectionsPage() {
                         )}
                       </div>
                     </div>
-                    {c.destination ? (
-                      <div className="tabular-mono truncate text-[12px]" title={c.destination}>
-                        {c.destination}
-                      </div>
-                    ) : (
-                      <Tooltip content={EMPTY_CONN_DEST_HINT} side="top">
-                        <span
-                          tabIndex={0}
-                          className="inline-flex cursor-help items-center gap-1 text-[12px] text-muted-foreground"
-                        >
-                          <span className="border-b border-dotted border-muted-foreground/60">—</span>
-                          <span className="text-[11px] opacity-80">（Snell 可在访问记录查看）</span>
-                        </span>
-                      </Tooltip>
-                    )}
+                    <ConnPath conn={c} />
+                    <ConnDestination
+                      conn={c}
+                      node={c.node_id}
+                      online={onlineByNode.get(c.node_id)}
+                      inbound={inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)}
+                    />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
                       <IpWithGeo ip={c.source} inline />
                       {extractIPHost(c.source) && (

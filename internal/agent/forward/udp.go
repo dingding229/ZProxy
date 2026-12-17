@@ -279,13 +279,13 @@ func (r *ruleRunner) getOrCreateUDPSession(ctx context.Context, clientAddr netip
 		return nil
 	}
 	if r.tracker != nil {
-		sess.entry = r.tracker.Register(core.Metadata{
+		sess.entry = r.tracker.RegisterForward(core.Metadata{
 			Inbound:     r.tag,
 			Network:     "udp",
 			UserID:      0,
 			Source:      clientAddr,
 			Destination: parseCoreDestination(target),
-		}, func() error {
+		}, liveSnapshot(upConn), func() error {
 			sess.close()
 			return nil
 		})

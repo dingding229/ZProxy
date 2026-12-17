@@ -1,3 +1,5 @@
+import { disconnectRows } from '@/lib/connDisplay'
+import { toast } from 'sonner'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { requestJSON } from '@/api/http'
 import {
@@ -5,12 +7,13 @@ import {
   nodeConnsResponseSchema,
   okResponseSchema,
   type AllConnsResponse,
+  type AggregatedConn,
   type KillConnsRequest,
   type NodeConnsResponse,
   type OkResponse,
 } from '@/api/types'
 
-export const EMPTY_CONN_DEST_HINT = 'Snell 连接不提供实时目标，可在访问记录查看'
+export const EMPTY_CONN_DEST_HINT = 'Snell 连接不提供实时目标，可在访问记录查看；点击「最近目标」查看该用户在本入站的记录，不能对应到单条连接'
 
 export interface ListAllConnsParams {
   node_id?: number
@@ -99,12 +102,21 @@ export function useKillNodeConns(nodeId: number) {
 export function useKillConn() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ nodeId, req }: { nodeId: number; req: KillConnsRequest }) =>
-      killNodeConns(nodeId, req),
+    mutationFn: ({ row, names }: { row: AggregatedConn; names: Map<number, string> }) => killPaths([row], names),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: connKeys.all })
       void qc.invalidateQueries({ queryKey: ['users'] })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
     },
   })
+}
+
+export async function killPaths<T extends AggregatedConn>(rows: T[], names: Map<number, string>) {
+  const result = await disconnectRows(rows, (id, ids) => killNodeConns(id, { ids }))
+  const { nodes, failed, complete } = result
+  const description = nodes.map(id => `${names.get(id) ?? `服务器 #${id}`}：${failed.has(id) ? '发送失败' : '已发送'}`).join('；')
+  if (!failed.size) toast.success(`已发送 ${rows.length} 条连接的断开请求`, { description })
+  else if (failed.size === nodes.length) toast.error('断开请求全部失败', { description })
+  else toast.warning(`部分服务器发送失败，${complete.length}/${rows.length} 条连接已完整下发`, { description })
+  return result
 }

@@ -347,7 +347,9 @@ func (s *Server) connListTimeouts(aggregate bool) (perNode, total time.Duration)
 }
 
 type aggregatedConnDTO struct {
-	NodeID int64 `json:"node_id"`
+	Via         []connHop `json:"via,omitempty"`
+	MergeReason string    `json:"merge_reason,omitempty"`
+	NodeID      int64     `json:"node_id"`
 	wire.ConnInfo
 	connEnrichment
 }
@@ -378,6 +380,10 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		nodeID = v
 	}
 
+	routes, routeErr := s.loadConnRoutes(r.Context())
+	if routeErr != nil && r.Context().Err() == nil {
+		s.log.Warn("conn.list route lookup failed", "err", routeErr)
+	}
 	var targetNodes []int64
 	partialNodes := make([]int64, 0)
 	if nodeID > 0 {
@@ -391,6 +397,16 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.hub.Online(nodeID) {
 			targetNodes = []int64{nodeID}
+			for id := range routes.related(nodeID) {
+				if id == nodeID {
+					continue
+				}
+				if s.hub.Online(id) {
+					targetNodes = append(targetNodes, id)
+				} else {
+					partialNodes = append(partialNodes, id)
+				}
+			}
 		} else {
 			partialNodes = append(partialNodes, nodeID)
 		}
@@ -398,7 +414,7 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		targetNodes = s.hub.OnlineNodeIDs()
 	}
 
-	perNodeTimeout, totalTimeout := s.connListTimeouts(nodeID == 0)
+	perNodeTimeout, totalTimeout := s.connListTimeouts(nodeID == 0 || len(targetNodes) > 1)
 	totalCtx, totalCancel := context.WithTimeout(r.Context(), totalTimeout)
 	defer totalCancel()
 
@@ -450,20 +466,27 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 
 	// 批量补齐转发连接只读元信息（forward_id / forward_name / resolved_user_id）
 	if len(conns) > 0 {
-		nids := make([]int64, len(conns))
-		rawConns := make([]wire.ConnInfo, len(conns))
-		for i := range conns {
-			nids[i] = conns[i].NodeID
-			rawConns[i] = conns[i].ConnInfo
+		if routes != nil {
+			for i, c := range conns {
+				conns[i].connEnrichment = enrichConn(c.NodeID, c.ConnInfo, routes.forwards, routes.userByOffset)
+			}
+		} else {
+			nids := make([]int64, len(conns))
+			rawConns := make([]wire.ConnInfo, len(conns))
+			for i := range conns {
+				nids[i] = conns[i].NodeID
+				rawConns[i] = conns[i].ConnInfo
+			}
+			enriched := s.enrichConnections(r.Context(), nids, rawConns)
+			for i := range conns {
+				conns[i].connEnrichment = enriched[i]
+			}
 		}
-		enriched := s.enrichConnections(r.Context(), nids, rawConns)
-		for i := range conns {
-			conns[i].connEnrichment = enriched[i]
-		}
-		if userID > 0 {
+		conns = routes.merge(conns)
+		if userID > 0 || nodeID > 0 {
 			filtered := conns[:0]
 			for _, c := range conns {
-				if c.UserID == userID || c.ResolvedUserID == userID {
+				if c.onNode(nodeID) && (userID == 0 || c.UserID == userID || c.ResolvedUserID == userID) {
 					filtered = append(filtered, c)
 				}
 			}

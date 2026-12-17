@@ -383,4 +383,54 @@ s.on(\"error\", () => { process.exit(1); });
 '" || fail "TCP connect to user B single-port ext entry ${NFT_IP}:${EXT_USER_B_PORT} -> ${LANDING_IP}:${USER_B_SNELL_PORT} failed"
 echo "  单用户外部入口校验通过：A 不可见，B 订阅精确输出 ${NFT_IP}:${EXT_USER_B_PORT} 并经 nftables 打通落地端口 ${USER_B_SNELL_PORT}"
 
+# CONNFIX: 保持真实 TCP 连接，不发送 Snell 握手，不依赖第三方客户端。
+SNELL_RELAY_BASE=21000
+SNELL_RELAY_PORT=$((SNELL_RELAY_BASE + USER_B_SNELL_PORT - SNELL_START))
+SNELL_RELAY_ID="$(api_req POST "$BASE_URL/api/forwards" "{\"name\":\"Demo HK Snell\",\"node_id\":$RELAY_ID,\"relay_inbound_id\":$SNELL_INB_ID,\"port\":$SNELL_RELAY_BASE,\"network\":\"tcp\",\"enabled\":true}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+SNELL_RELAY_REV="$(api_req GET "$BASE_URL/api/nodes/$RELAY_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')"
+wait_applied "$RELAY_ID" "$SNELL_RELAY_REV" || fail "Snell relay not applied"
+
+# 建连、采样与断开在一次 SSH 中完成，避免未认证连接先超时。断言在客户端容器内执行。
+remote "set -eu
+  docker run -d --name $CLIENT_CTR --network $DEV_NET $NODE_IMAGE node -e '
+    const fs = require(\"node:fs\");
+    const sock = require(\"node:net\").connect($SNELL_RELAY_PORT, \"$RELAY_IP\", () => {
+      fs.writeFileSync(\"/tmp/source\", sock.localAddress + \":\" + sock.localPort);
+    });
+    sock.on(\"close\", () => fs.writeFileSync(\"/tmp/closed\", \"1\"));
+    sock.on(\"error\", err => console.error(err.code));
+    setTimeout(() => process.exit(1), 30000);
+  ' >/dev/null
+  docker exec $CLIENT_CTR sh -ec 'for i in 1 2 3 4 5 6 7 8 9 10; do test -s /tmp/source && exit 0; sleep 0.2; done; exit 1'
+  sleep 0.3
+  curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/conns | docker exec -i $CLIENT_CTR node -e '
+    const fs = require(\"node:fs\");
+    const assert = require(\"node:assert/strict\");
+    const rows = JSON.parse(fs.readFileSync(0)).conns;
+    assert.equal(rows.length, 1, \"Snell expected one merged row\");
+    const c = rows[0];
+    assert.ok(!fs.existsSync(\"/tmp/closed\"), \"Snell TCP closed before snapshot\");
+    assert.equal(c.source, fs.readFileSync(\"/tmp/source\", \"utf8\"));
+    assert.equal(c.node_id, $LANDING_ID);
+    assert.equal(c.user_id, $USER_B_ID);
+    assert.equal(c.inbound_tag, \"snell-jp\");
+    assert.ok(c.id.startsWith(\"snell-tcp-$USER_B_SNELL_PORT-\"));
+    assert.equal(c.via?.length, 1);
+    assert.equal(c.via[0].node_id, $RELAY_ID);
+    assert.equal(c.via[0].forward_id, $SNELL_RELAY_ID);
+    for (const h of [...c.via,c]) fs.writeFileSync(\"/tmp/kill-\" + h.node_id, JSON.stringify({ids:[h.id]}));
+  '
+  for nid in $RELAY_ID $LANDING_ID; do
+    docker exec $CLIENT_CTR cat /tmp/kill-\$nid | curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' --data-binary @- $BASE_URL/api/nodes/\$nid/conns/kill >/dev/null
+  done
+  sleep 1
+  docker exec $CLIENT_CTR test -f /tmp/closed
+  for nid in $RELAY_ID $LANDING_ID; do
+    curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/\$nid/conns | docker exec -i $CLIENT_CTR node -e '
+      const rows = JSON.parse(require(\"node:fs\").readFileSync(0)).conns;
+      require(\"node:assert/strict\").equal(rows.length, 0, \"Snell socket still present\");
+    '
+  done"
+echo "  [OK] CONNFIX Snell TCP: one merged row, client source, landing user and tag, one relay, both ends gone"
+
 echo "PASS: e2e-extentry1 全部场景验证通过"

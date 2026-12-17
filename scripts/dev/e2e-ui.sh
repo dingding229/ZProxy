@@ -153,7 +153,7 @@ api('POST', f'/api/nodes/{nid1}/inbounds', {
     'settings': {'cert_pem': cert_pem, 'key_pem': key_pem},
 })
 api('POST', f'/api/nodes/{nid1}/inbounds', {
-    'tag': 'ui-snell', 'protocol': 'snell', 'listen': '::', 'port': 30700,
+    'tag': 'ui-snell', 'protocol': 'snell', 'access_log': True, 'listen': '::', 'port': 30700,
     'settings': {'version': 6, 'mode': 'default', 'port_range_start': 30700, 'port_range_end': 30705},
 })
 

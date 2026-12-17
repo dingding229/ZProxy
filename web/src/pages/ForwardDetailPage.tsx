@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeftRight, Pencil, Power, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useAllConns, useKillNodeConns } from '@/api/conns'
+import { useNodeConns, useKillNodeConns } from '@/api/conns'
 import { useForwardExtEntries } from '@/api/extEntries'
 import {
   useDeleteForward,
@@ -92,8 +92,8 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
     { enabled: Boolean(fwd) && isOverviewTab },
   )
 
-  const connsQ = useAllConns(
-    { node_id: fwd?.node_id },
+  const connsQ = useNodeConns(
+    fwd?.node_id ?? 0, undefined,
     { enabled: Boolean(fwd && fwd.status !== 'offline') && isOverviewTab, refetchInterval: 5_000 },
   )
   const setEnabledMut = useSetForwardEnabled()
@@ -122,7 +122,7 @@ export function ForwardDetailPage({ forwardId }: { forwardId: number }) {
 
   const liveConns = useMemo(() => {
     if (!fwd) return []
-    return (connsQ.data?.conns ?? []).filter((c) => matchesForwardDetailConn(c, fwd))
+    return (connsQ.data?.conns ?? []).map(c => ({ ...c, node_id: fwd.node_id })).filter((c) => matchesForwardDetailConn(c, fwd))
   }, [connsQ.data?.conns, fwd])
 
   if (fwdQ.isLoading) {
