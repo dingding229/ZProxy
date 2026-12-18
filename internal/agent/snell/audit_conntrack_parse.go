@@ -93,16 +93,78 @@ func parseNLAttrs(b []byte, fn func(t uint16, v []byte)) {
 // ParseConntrackPayloadMarked 先单层快扫顶级属性中的 ctaMark：
 // 若 mark == 0（非审计流量）则直接丢弃，跳过所有嵌套 tuple/counter 解析（PREAUDIT-agent #17）。
 func ParseConntrackPayloadMarked(msgType uint8, payload []byte) (ConntrackEvent, bool) {
-	var mark uint32
+	return parseAuditEvent(msgType, payload, nil)
+}
+
+func parseAuditEvent(msgType uint8, payload []byte, sources *auditSources) (ConntrackEvent, bool) {
+	var mark, status uint32
+	var reply []byte
 	parseNLAttrs(payload, func(t uint16, v []byte) {
-		if t == ctaMark && len(v) == 4 {
-			mark = binary.BigEndian.Uint32(v)
+		switch t {
+		case ctaMark:
+			if len(v) == 4 {
+				mark = binary.BigEndian.Uint32(v)
+			}
+		case ctaStatus:
+			if len(v) == 4 {
+				status = binary.BigEndian.Uint32(v)
+			}
+		case ctaTupleReply:
+			reply = v
 		}
 	})
+	if sources != nil && msgType == ipctnlMsgCTNew && status&ipsAssured != 0 && mark&auditMarkMask != AuditMarkPrefix {
+		sources.observe(reply)
+	}
 	if mark == 0 {
 		return ConntrackEvent{}, false
 	}
 	return ParseConntrackPayload(msgType, payload), true
+}
+
+func parseCTTuple(v []byte, ev *ConntrackEvent) {
+	parseNLAttrs(v, func(t2 uint16, v2 []byte) {
+		switch t2 {
+		case ctaTupleIP:
+			parseNLAttrs(v2, func(t3 uint16, v3 []byte) {
+				switch t3 {
+				case ctaIPv4Src:
+					if len(v3) == 4 {
+						ev.SrcIP = netip.AddrFrom4([4]byte(v3))
+					}
+				case ctaIPv4Dst:
+					if len(v3) == 4 {
+						ev.DstIP = netip.AddrFrom4([4]byte(v3))
+					}
+				case ctaIPv6Src:
+					if len(v3) == 16 {
+						ev.SrcIP = netip.AddrFrom16([16]byte(v3)).Unmap()
+					}
+				case ctaIPv6Dst:
+					if len(v3) == 16 {
+						ev.DstIP = netip.AddrFrom16([16]byte(v3)).Unmap()
+					}
+				}
+			})
+		case ctaTupleProto:
+			parseNLAttrs(v2, func(t3 uint16, v3 []byte) {
+				switch t3 {
+				case ctaProtoNum:
+					if len(v3) >= 1 {
+						ev.Proto = v3[0]
+					}
+				case ctaProtoSrcPort:
+					if len(v3) == 2 {
+						ev.SrcPort = binary.BigEndian.Uint16(v3)
+					}
+				case ctaProtoDstPort:
+					if len(v3) == 2 {
+						ev.DstPort = binary.BigEndian.Uint16(v3)
+					}
+				}
+			})
+		}
+	})
 }
 
 // ParseConntrackPayload 解析单个 ctnetlink 消息体（跳过 nlmsghdr 16B 与 nfgenmsg 4B 后的属性段）。
@@ -119,48 +181,7 @@ func ParseConntrackPayload(msgType uint8, payload []byte) ConntrackEvent {
 				ev.ID = binary.BigEndian.Uint32(v)
 			}
 		case ctaTupleOrig:
-			parseNLAttrs(v, func(t2 uint16, v2 []byte) {
-				switch t2 {
-				case ctaTupleIP:
-					parseNLAttrs(v2, func(t3 uint16, v3 []byte) {
-						switch t3 {
-						case ctaIPv4Src:
-							if len(v3) == 4 {
-								ev.SrcIP = netip.AddrFrom4([4]byte(v3))
-							}
-						case ctaIPv4Dst:
-							if len(v3) == 4 {
-								ev.DstIP = netip.AddrFrom4([4]byte(v3))
-							}
-						case ctaIPv6Src:
-							if len(v3) == 16 {
-								ev.SrcIP = netip.AddrFrom16([16]byte(v3)).Unmap()
-							}
-						case ctaIPv6Dst:
-							if len(v3) == 16 {
-								ev.DstIP = netip.AddrFrom16([16]byte(v3)).Unmap()
-							}
-						}
-					})
-				case ctaTupleProto:
-					parseNLAttrs(v2, func(t3 uint16, v3 []byte) {
-						switch t3 {
-						case ctaProtoNum:
-							if len(v3) >= 1 {
-								ev.Proto = v3[0]
-							}
-						case ctaProtoSrcPort:
-							if len(v3) == 2 {
-								ev.SrcPort = binary.BigEndian.Uint16(v3)
-							}
-						case ctaProtoDstPort:
-							if len(v3) == 2 {
-								ev.DstPort = binary.BigEndian.Uint16(v3)
-							}
-						}
-					})
-				}
-			})
+			parseCTTuple(v, &ev)
 		case ctaProtoInfo:
 			parseNLAttrs(v, func(t2 uint16, v2 []byte) {
 				if t2 == ctaProtoInfoTCP {

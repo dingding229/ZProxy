@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	netlinkNetfilter         = 12
-	nfnlGrpConntrackNew      = 1
-	nfnlGrpConntrackUpdate   = 2
-	nfnlGrpConntrackDestroy  = 3
-	conntrackSocketBufSize   = 8 * 1024 * 1024
+	netlinkNetfilter        = 12
+	nfnlGrpConntrackNew     = 1
+	nfnlGrpConntrackUpdate  = 2
+	nfnlGrpConntrackDestroy = 3
+	conntrackSocketBufSize  = 8 * 1024 * 1024
 )
 
 type conntrackMonitor struct {
@@ -65,7 +65,7 @@ func readSysctlDurationSec(path string, def time.Duration) time.Duration {
 	return time.Duration(v) * time.Second
 }
 
-func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger) (*conntrackMonitor, error) {
+func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger, sources *auditSources) (*conntrackMonitor, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -108,7 +108,7 @@ func startConntrackMonitor(onComplete func(CompletedFlow), log *slog.Logger) (*c
 		acctEnabled: acctOK,
 		tsEnabled:   tsOK,
 	}
-	go m.loop(ctx)
+	go m.loop(ctx, sources)
 	return m, nil
 }
 
@@ -165,7 +165,7 @@ func (m *conntrackMonitor) Close() {
 	<-m.done
 }
 
-func (m *conntrackMonitor) loop(ctx context.Context) {
+func (m *conntrackMonitor) loop(ctx context.Context, sources *auditSources) {
 	defer close(m.done)
 	defer func() { _ = syscall.Close(m.fd) }()
 	buf := make([]byte, 256*1024)
@@ -207,7 +207,7 @@ func (m *conntrackMonitor) loop(ctx context.Context) {
 			}
 			if (nlType >> 8) == nfnlSubsysCTNetlink {
 				msgType := uint8(nlType & 0xff)
-				if ev, ok := ParseConntrackPayloadMarked(msgType, data[20:nlLen]); ok {
+				if ev, ok := parseAuditEvent(msgType, data[20:nlLen], sources); ok {
 					m.tracker.HandleEvent(ev)
 				}
 			}

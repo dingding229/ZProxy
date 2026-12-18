@@ -96,6 +96,7 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 				Tag:    dp.key.tag,
 				UserID: dp.key.userID,
 				Slot:   dp.auditSlot,
+				Port:   dp.port,
 			})
 		}
 	}

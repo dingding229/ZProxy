@@ -29,7 +29,6 @@ type sourceIPRecord struct {
 
 type snellSourceSnapshot struct {
 	sampledAt time.Time
-	window    time.Duration
 	byKey     map[procKey][]sourceIPRecord
 }
 
@@ -104,34 +103,18 @@ func (m *Manager) updateSourceSnapshot(conns []wire.ConnInfo, now time.Time) {
 
 	m.sourceSnap.Store(&snellSourceSnapshot{
 		sampledAt: now,
-		window:    win,
 		byKey:     byKey,
 	})
 }
 
-// LookupUniqueSourceIP 从最近一次只读采样快照中查询 (tag, userID) 的唯一客户端 IP（不带端口）。
+// LookupUniqueSourceIP 从入站事件和只读采样快照中查询 (tag, userID) 的唯一客户端 IP（不带端口）。
 // 无阻塞、无系统调用；仅当快照有效且最近窗口/连接存续期内只出现过单一客户端 IP 时返回该 IP，否则返回空串（不猜测）。
 func (m *Manager) LookupUniqueSourceIP(tag string, userID int64, flowStart time.Time) string {
 	if m == nil || tag == "" || userID <= 0 {
 		return ""
 	}
-	snap := m.sourceSnap.Load()
-	if snap == nil || snap.sampledAt.IsZero() {
-		return ""
-	}
 	now := m.now()
-	maxStale := m.connCacheMaxStale
-	if maxStale <= 0 {
-		maxStale = defaultConnCacheMaxStale
-	}
-	if now.Sub(snap.sampledAt) > maxStale {
-		return ""
-	}
-	recs := snap.byKey[procKey{tag: tag, userID: userID}]
-	if len(recs) == 0 {
-		return ""
-	}
-	win := snap.window
+	win := m.sourceWindow
 	if win <= 0 {
 		win = defaultSourceWindow
 	}
@@ -139,7 +122,29 @@ func (m *Manager) LookupUniqueSourceIP(tag string, userID int64, flowStart time.
 	if !flowStart.IsZero() && flowStart.Before(cutoff) {
 		cutoff = flowStart
 	}
+	key := procKey{tag: tag, userID: userID}
 	var unique string
+	if m.audit != nil {
+		if seen := m.audit.sources.lookup(key); seen != nil && !seen.latest.lastSeen.Before(cutoff) {
+			if !seen.previous.lastSeen.Before(cutoff) {
+				return ""
+			}
+			unique = seen.latest.ip
+		}
+	}
+	snap := m.sourceSnap.Load()
+	if snap == nil || snap.sampledAt.IsZero() {
+		return unique
+	}
+	maxStale := m.connCacheMaxStale
+	if maxStale <= 0 {
+		maxStale = defaultConnCacheMaxStale
+	}
+	// 过期快照不能单独提供来源，但窗口内的不同 IP 仍可否决事件归属。
+	if unique == "" && now.Sub(snap.sampledAt) > maxStale {
+		return ""
+	}
+	recs := snap.byKey[key]
 	for _, r := range recs {
 		if r.lastSeen.Before(cutoff) {
 			continue

@@ -20,6 +20,7 @@ type auditUserBinding struct {
 	Tag    string
 	UserID int64
 	Slot   AuditSlot
+	Port   int
 	Gen    uint64 // 绑定代次，用户重建或槽位切换时递增（NS04）
 }
 
@@ -52,6 +53,7 @@ type AuditController struct {
 	rawRules          wire.AccessRulesApply
 	accessRules       atomic.Pointer[router.CompiledAccessRules]
 	onRuleHit         atomic.Pointer[func(wire.AccessRuleHit)]
+	sources           auditSources
 	sourceLookup      atomic.Pointer[func(tag string, userID int64, flowStart time.Time) string]
 	bindingGenSeq     atomic.Uint64
 	policyGen         atomic.Uint64
@@ -214,6 +216,7 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 			removedProxies = append(removedProxies, p)
 			delete(c.dnsProxies, slot)
 		}
+		c.sources.Store(nil)
 		c.bindings = make(map[uint32]auditUserBinding)
 		c.ctMon = nil
 		c.sniffer = nil
@@ -319,7 +322,7 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 
 	// 4. 确保 conntrack 监听已启动
 	if c.ctMon == nil {
-		mon, err := startConntrackMonitor(c.handleCompletedFlow, c.log)
+		mon, err := startConntrackMonitor(c.handleCompletedFlow, c.log, &c.sources)
 		if err != nil {
 			msg := "snell audit conntrack monitor failed: " + err.Error()
 			if c.lastCTFailMsg != msg {
@@ -377,6 +380,7 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		ctMon.EnsureSysctls()
 	}
 
+	sourceIndex := c.sources.prepare(want, c.log)
 	// 原子提交新 bindings 与新 DNS 代理，并摘除旧资源
 	var removedProxies []*UserDNSProxy
 	var revokedUserIDs []int64
@@ -400,6 +404,7 @@ func (c *AuditController) Sync(ctx context.Context, active []auditUserBinding) [
 		c.dnsProxies[slot] = p
 	}
 	c.bindings = want
+	c.sources.Store(sourceIndex)
 	c.hadAuditNFT = true
 	c.idleReconciled = true
 	if needAny {
@@ -520,6 +525,7 @@ func (c *AuditController) Detach() {
 	c.ctMon = nil
 	oldSniffer := c.sniffer
 	c.sniffer = nil
+	c.sources.Store(nil)
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
 
@@ -557,6 +563,7 @@ func (c *AuditController) Close() {
 	c.sniffer = nil
 	hadNFT := c.hadAuditNFT
 	c.hadAuditNFT = false
+	c.sources.Store(nil)
 	c.bindings = make(map[uint32]auditUserBinding)
 	c.mu.Unlock()
 

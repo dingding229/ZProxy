@@ -9,7 +9,7 @@ import (
 
 type conntrackMonitor struct{}
 
-func startConntrackMonitor(_ func(CompletedFlow), _ *slog.Logger) (*conntrackMonitor, error) {
+func startConntrackMonitor(_ func(CompletedFlow), _ *slog.Logger, _ *auditSources) (*conntrackMonitor, error) {
 	return nil, fmt.Errorf("snell audit conntrack is only supported on Linux")
 }
 
