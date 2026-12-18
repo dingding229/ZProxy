@@ -5,12 +5,13 @@ import { toast } from 'sonner'
 import {
   formatUpgradeError,
   isNodeUpgradable,
-  isUpgradeInProgress,
+  type NodeItem,
   useAgentReleases,
   useBatchUpgradeNodes,
   useCheckAgentReleases,
   useNodes,
 } from '@/api/nodes'
+import { selectableUpgrade, upgradeDisplay } from '@/lib/upgradeState'
 import { ApiError } from '@/api/http'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtBytes, fmtPct, fmtRate, fmtTime } from '@/lib/format'
@@ -122,14 +123,27 @@ export function NodesPage() {
   const onlineCount = nodeCounts.online
   const offlineCount = nodeCounts.offline
   const pendingCount = nodeCounts.pending
-  const upgradableNodes = useMemo(
-    () => nodes.filter((n) => isNodeUpgradable(n) && !isUpgradeInProgress(n.upgrade_state)),
-    [nodes],
-  )
-  const allBehindNodes = useMemo(
-    () => nodes.filter((n) => n.upgrade_available),
-    [nodes],
-  )
+  const [queue, setQueue] = useState(new Map<number, number>())
+  const states = useMemo(() => new Map(nodes.map((n) => [n.id,
+    upgradeDisplay(n, effectiveVersion, queue.get(n.id), batchUpgrade.isPending || n.batchActive),
+  ])), [nodes, effectiveVersion, queue, batchUpgrade.isPending])
+  const selectable = (n: NodeItem) => selectableUpgrade(states.get(n.id)!)
+  const upgradableNodes = nodes.filter((n) => isNodeUpgradable(n) && selectable(n))
+  const allBehindNodes = nodes.filter((n) => n.upgrade_available && states.get(n.id) !== 'latest')
+
+  const startBatch = async (nodeIDs: number[]) => {
+    const before = new Map(nodes.filter((n) => n.online).map((n) => [n.id, n.upgrade_id ?? 0]))
+    const baseline = (ids: number[]) => new Map(ids.map((id) => [id, before.get(id) ?? 0]))
+    setQueue(baseline(nodeIDs.filter((id) => before.has(id))))
+    try {
+      const res = await batchUpgrade.mutateAsync({ nodeIDs, version: effectiveVersion })
+      setQueue(baseline(res.node_ids))
+      return res
+    } catch (err) {
+      setQueue(new Map())
+      throw err
+    }
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -143,15 +157,16 @@ export function NodesPage() {
     })
   }, [nodes, search, statusFilter])
 
-  const nodeIdSet = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes])
+  const nodeIdSet = useMemo(() => new Set(nodes.filter((n) => selectableUpgrade(states.get(n.id)!)).map((n) => n.id)), [nodes, states])
   const validSelectedIds = useMemo(
     () => selectedIds.filter((id) => nodeIdSet.has(id)),
     [selectedIds, nodeIdSet],
   )
   const selectedSet = useMemo(() => new Set(validSelectedIds), [validSelectedIds])
 
+  const selectableFiltered = filtered.filter(selectable)
   const allFilteredSelected =
-    filtered.length > 0 && filtered.every((n) => selectedSet.has(n.id))
+    selectableFiltered.length > 0 && selectableFiltered.every((n) => selectedSet.has(n.id))
 
   const selectedOfflineCount = useMemo(
     () => nodes.filter((n) => selectedSet.has(n.id) && !n.online).length,
@@ -165,7 +180,7 @@ export function NodesPage() {
   }
 
   const toggleSelectAllFiltered = () => {
-    const filteredIds = filtered.map((n) => n.id)
+    const filteredIds = selectableFiltered.map((n) => n.id)
     if (allFilteredSelected) {
       const drop = new Set(filteredIds)
       setSelectedIds((prev) => prev.filter((id) => !drop.has(id)))
@@ -181,10 +196,7 @@ export function NodesPage() {
   const handleBatchUpgrade = async () => {
     if (validSelectedIds.length === 0 || !effectiveVersion) return
     try {
-      const res = await batchUpgrade.mutateAsync({
-        nodeIDs: validSelectedIds,
-        version: effectiveVersion,
-      })
+      const res = await startBatch(validSelectedIds)
       toast.success(`已向 ${res.node_ids.length} 台服务器下发批量升级任务（目标 ${res.target_version}）`)
       setSelectedIds([])
       setConfirmBatchUpgradeOpen(false)
@@ -295,6 +307,7 @@ export function NodesPage() {
                 <Button
                   variant="default"
                   size="xs"
+                  disabled={batchUpgrade.isPending}
                   onClick={() => setBatchDialogOpen(true)}
                 >
                   <ArrowUpCircle className="size-3.5" />
@@ -311,7 +324,7 @@ export function NodesPage() {
             </div>
           </div>
 
-          {validSelectedIds.length > 0 && (
+          {(validSelectedIds.length > 0 || (selectedIds.length > 0 && targetVersion)) && (
             <div className="flex flex-col gap-2 border-b border-primary-border bg-primary-soft px-4 py-3 md:px-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-primary-ink">
@@ -336,7 +349,7 @@ export function NodesPage() {
                   <Button
                     variant="default"
                     size="sm"
-                    disabled={!effectiveVersion || batchUpgrade.isPending}
+                    disabled={!validSelectedIds.length || !effectiveVersion || batchUpgrade.isPending}
                     onClick={() => setConfirmBatchUpgradeOpen(true)}
                   >
                     {batchUpgrade.isPending ? (
@@ -370,6 +383,7 @@ export function NodesPage() {
                   <TableHead className="w-[36px] pr-0">
                     <Checkbox
                       ariaLabel="全选当前列表服务器"
+                      disabled={!selectableFiltered.length || batchUpgrade.isPending}
                       checked={allFilteredSelected}
                       onChange={toggleSelectAllFiltered}
                     />
@@ -395,9 +409,7 @@ export function NodesPage() {
                   filtered.map((n) => {
                     const st = n.status
                     const revOk = n.applied_rev === n.revision
-                    const upgrading = isUpgradeInProgress(n.upgrade_state)
-                    const showUpgradeState =
-                      upgrading || n.upgrade_state === 'failed' || n.upgrade_state === 'rolled_back'
+                    const state = states.get(n.id)!
                     return (
                       <TableRow
                         key={n.id}
@@ -407,6 +419,7 @@ export function NodesPage() {
                         <TableCell className="pr-0" onClick={(e) => e.stopPropagation()}>
                           <Checkbox
                             ariaLabel={`选择服务器 ${n.name}`}
+                            disabled={!selectable(n) || batchUpgrade.isPending}
                             checked={selectedSet.has(n.id)}
                             onChange={() => toggleSelect(n.id)}
                           />
@@ -501,14 +514,7 @@ export function NodesPage() {
                             <span className="truncate">
                               {n.agent_version || '—'} · {n.sysinfo?.arch || '—'}
                             </span>
-                            {(n.upgrade_available || isNodeUpgradable(n)) && !upgrading ? (
-                              <Badge variant="info" className="px-1.5 py-0 text-[10px]">
-                                可升级
-                              </Badge>
-                            ) : null}
-                            {showUpgradeState ? (
-                              <UpgradeStateBadge state={n.upgrade_state} />
-                            ) : null}
+                            {state !== 'available' || n.upgrade_available ? <UpgradeStateBadge state={state} /> : null}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -566,6 +572,8 @@ export function NodesPage() {
           </div>
 
           <NodesMobileList
+            states={states}
+            busy={batchUpgrade.isPending}
             filtered={filtered}
             selectedSet={selectedSet}
             toggleSelect={toggleSelect}
@@ -579,6 +587,9 @@ export function NodesPage() {
         open={batchDialogOpen}
         onOpenChange={setBatchDialogOpen}
         nodes={nodes}
+        states={states}
+        startBatch={startBatch}
+        busy={batchUpgrade.isPending}
         targetVersion={effectiveVersion}
       />
       <ConfirmDialog

@@ -1,3 +1,4 @@
+import { atUpgradeTarget } from '@/lib/upgradeState'
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Server } from 'lucide-react'
@@ -223,7 +224,7 @@ export function NodeDetailPage({
   const hb = statusQ.data?.heartbeat ?? node.status
   const cfgRes = statusQ.data?.config_result
   const inbounds = inboundsQ.data?.inbounds ?? []
-  const upgradable = Boolean(latestUpgradeVersion) && isNodeUpgradable(node)
+  const upgradable = Boolean(latestUpgradeVersion) && !atUpgradeTarget(node, latestUpgradeVersion) && isNodeUpgradable(node)
   const upgradeBusy = isUpgradeInProgress(node.upgrade_state) || triggerUpgrade.isPending
 
   const handleHeaderUpgrade = async () => {

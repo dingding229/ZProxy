@@ -41,7 +41,7 @@ export const nodeKeys = {
 
 export const nodesApi = {
   listNodes(signal?: AbortSignal) {
-    return request<{ nodes: NodeItem[] }>('api/nodes', { signal })
+    return request<{ nodes: NodeItem[]; batch_upgrade_active?: boolean }>('api/nodes', { signal })
   },
   getNode(id: number, signal?: AbortSignal) {
     return request<NodeItem>(`api/nodes/${id}`, { signal })
@@ -173,7 +173,10 @@ export const nodesApi = {
 export function useNodes() {
   return useQuery({
     queryKey: nodeKeys.all,
-    queryFn: async ({ signal }) => (await nodesApi.listNodes(signal)).nodes ?? [],
+    queryFn: async ({ signal }) => {
+      const res = await nodesApi.listNodes(signal)
+      return (res.nodes ?? []).map((node) => ({ ...node, batchActive: res.batch_upgrade_active }))
+    },
     refetchInterval: (query) => {
       const list = query.state.data
       if (Array.isArray(list) && list.some((n) => isUpgradeInProgress(n.upgrade_state))) {
@@ -222,8 +225,10 @@ export function useNodeUpgrade(id: number) {
 export function useTriggerNodeUpgrade(id: number) {
   const qc = useQueryClient()
   return useMutation({
+    mutationKey: nodeKeys.upgrade(id),
     mutationFn: (version: string) => nodesApi.triggerNodeUpgrade(id, version),
-    onSuccess: () => {
+    onSuccess: (upgrade) => {
+      qc.setQueryData<NodeUpgradeResponse>(nodeKeys.upgrade(id), { upgrade })
       void qc.invalidateQueries({ queryKey: nodeKeys.upgrade(id) })
       void qc.invalidateQueries({ queryKey: nodeKeys.detail(id) })
       void qc.invalidateQueries({ queryKey: nodeKeys.all })
@@ -252,8 +257,8 @@ export function useBatchUpgradeNodes() {
     mutationFn: ({ nodeIDs, version }: { nodeIDs: number[]; version?: string }) =>
       nodesApi.batchUpgradeNodes(nodeIDs, version),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: nodeKeys.all })
       void qc.invalidateQueries({ queryKey: ['audit-logs'] })
+      return qc.invalidateQueries({ queryKey: nodeKeys.all })
     },
   })
 }

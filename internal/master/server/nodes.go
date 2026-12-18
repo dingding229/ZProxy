@@ -19,6 +19,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleListNodes", err)
 		return
 	}
+	batchActive := s.upgradeInFlight.Load()
 	extras, anyWarp, _ := s.store.ListNodeListExtras(ctx)
 	var warpByNode map[int64][]store.WarpAccount
 	var outboundNames map[int64]string
@@ -49,6 +50,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		if ex.UpgradeState != "" {
 			dto.UpgradeState = ex.UpgradeState
+			dto.UpgradeTargetVersion = ex.UpgradeTargetVersion
+			dto.UpgradeID = ex.UpgradeID
 		}
 		if quotaErr == nil {
 			if qsum, ok := quotaMap[n.ID]; ok {
@@ -70,7 +73,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, dto)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": out, "batch_upgrade_active": batchActive})
 }
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +221,8 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if u, err := s.store.GetLatestAgentUpgrade(r.Context(), id); err == nil {
 		dto.UpgradeState = u.State
+		dto.UpgradeTargetVersion = u.TargetVersion
+		dto.UpgradeID = u.ID
 	}
 	loc := s.store.LoadTimezone(r.Context())
 	now := store.Now()

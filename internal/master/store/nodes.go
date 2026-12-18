@@ -104,11 +104,13 @@ func scanNode(scan func(dest ...any) error) (Node, error) {
 
 // NodeListExtra 汇总 GET /api/nodes 列表所需的单节点聚合元数据，避免 4 次独立查库。
 type NodeListExtra struct {
-	ForwardCount      int
-	UpgradeState      string
-	PortGuard         string
-	WarpCount         int
-	SnellInboundCount int
+	ForwardCount         int
+	UpgradeState         string
+	UpgradeTargetVersion string
+	UpgradeID            int64
+	PortGuard            string
+	WarpCount            int
+	SnellInboundCount    int
 }
 
 // ListNodeListExtras 单次查询返回全部节点的转发数、最新升级状态、端口防护落盘状态、WARP 账号数及启用的 Snell 入站数。
@@ -116,11 +118,14 @@ func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT n.id,
 		       (SELECT COUNT(*) FROM forwards f WHERE f.node_id = n.id) AS forward_count,
-		       COALESCE((SELECT a.state FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1), '') AS upgrade_state,
+		       COALESCE(u.state, ''), COALESCE(u.target_version, ''), COALESCE(u.id, 0),
 		       COALESCE((SELECT pg.last_state FROM node_port_guard pg WHERE pg.node_id = n.id), '') AS pg_state,
 		       (SELECT COUNT(*) FROM warp_accounts w WHERE w.node_id = n.id) AS warp_count,
 		       (SELECT COUNT(*) FROM inbounds i WHERE i.node_id = n.id AND i.protocol = 'snell' AND i.enabled = 1) AS snell_inbound_count
-		  FROM nodes n`)
+		  FROM nodes n
+		  LEFT JOIN agent_upgrades u ON u.id = (
+		      SELECT a.id FROM agent_upgrades a WHERE a.node_id = n.id ORDER BY a.id DESC LIMIT 1
+		  )`)
 	if err != nil {
 		return nil, false, fmt.Errorf("store: list node list extras: %w", err)
 	}
@@ -131,7 +136,7 @@ func (s *Store) ListNodeListExtras(ctx context.Context) (map[int64]NodeListExtra
 	for rows.Next() {
 		var nid int64
 		var ex NodeListExtra
-		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.PortGuard, &ex.WarpCount, &ex.SnellInboundCount); err != nil {
+		if err := rows.Scan(&nid, &ex.ForwardCount, &ex.UpgradeState, &ex.UpgradeTargetVersion, &ex.UpgradeID, &ex.PortGuard, &ex.WarpCount, &ex.SnellInboundCount); err != nil {
 			return nil, false, fmt.Errorf("store: scan node list extras: %w", err)
 		}
 		if ex.WarpCount > 0 {

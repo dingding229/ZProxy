@@ -40,6 +40,8 @@ type nodeDTO struct {
 	AgentVersion                  string                  `json:"agent_version"`
 	UpgradeAvailable              bool                    `json:"upgrade_available"`
 	UpgradeState                  string                  `json:"upgrade_state,omitempty"`
+	UpgradeTargetVersion          string                  `json:"upgrade_target_version,omitempty"`
+	UpgradeID                     int64                   `json:"upgrade_id,omitempty"`
 	SysInfo                       json.RawMessage         `json:"sysinfo"`
 	LastSeenAt                    int64                   `json:"last_seen_at"`
 	Revision                      int64                   `json:"revision"`

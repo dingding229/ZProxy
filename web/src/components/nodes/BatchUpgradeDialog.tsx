@@ -3,13 +3,11 @@ import { ArrowUpCircle, CheckCircle2, Loader2, WifiOff } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   formatUpgradeError,
-  isUpgradeInProgress,
+  type BatchUpgradeResponse,
+  type BatchUpgradeSkippedItem,
   type NodeItem,
 } from '@/api/nodes'
-import {
-  useBatchUpgradeNodesBatch,
-  type BatchUpgradeSkippedItem,
-} from '@/api/systemUpdate'
+import { selectableUpgrade, type UpgradeDisplay } from '@/lib/upgradeState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -19,6 +17,9 @@ interface BatchUpgradeDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   nodes: NodeItem[]
+  states: Map<number, UpgradeDisplay>
+  busy: boolean
+  startBatch: (ids: number[]) => Promise<BatchUpgradeResponse>
   targetVersion: string
 }
 
@@ -26,29 +27,22 @@ export function BatchUpgradeDialog({
   open,
   onOpenChange,
   nodes,
+  states,
+  busy,
+  startBatch,
   targetVersion,
 }: BatchUpgradeDialogProps) {
-  const batchMut = useBatchUpgradeNodesBatch()
-
-  const candidateNodes = useMemo(
-    () => nodes.filter((n) => n.upgrade_available),
-    [nodes],
-  )
+  const candidateNodes = nodes.filter((n) => n.upgrade_available || states.get(n.id) !== 'available')
   const [checkedIds, setCheckedIds] = useState<number[] | null>(null)
   const [dispatchedIds, setDispatchedIds] = useState<number[]>([])
   const [skippedList, setSkippedList] = useState<BatchUpgradeSkippedItem[]>([])
 
-  const effectiveChecked = useMemo(() => {
-    if (checkedIds !== null) {
-      const valid = new Set(candidateNodes.filter((n) => n.online).map((n) => n.id))
-      return checkedIds.filter((id) => valid.has(id))
-    }
-    return candidateNodes
-      .filter((n) => n.online && !isUpgradeInProgress(n.upgrade_state))
-      .map((n) => n.id)
-  }, [checkedIds, candidateNodes])
+  const effectiveChecked = candidateNodes.filter((n) =>
+    n.online && n.upgrade_available && selectableUpgrade(states.get(n.id)!) &&
+    (checkedIds === null || checkedIds.includes(n.id)),
+  ).map((n) => n.id)
 
-  const checkedSet = useMemo(() => new Set(effectiveChecked), [effectiveChecked])
+  const checkedSet = new Set(effectiveChecked)
   const skippedMap = useMemo(() => {
     const m = new Map<number, string>()
     for (const s of skippedList) m.set(s.node_id, s.reason)
@@ -66,17 +60,14 @@ export function BatchUpgradeDialog({
 
   const handleConfirm = async () => {
     const ids = candidateNodes
-      .filter((n) => checkedSet.has(n.id) || !n.online)
+      .filter((n) => checkedSet.has(n.id) || (!n.online && n.upgrade_available && selectableUpgrade(states.get(n.id)!)))
       .map((n) => n.id)
     if (effectiveChecked.length === 0) {
       toast.warning('请至少勾选一台在线服务器')
       return
     }
     try {
-      const res = await batchMut.mutateAsync({
-        nodeIDs: ids,
-        version: targetVersion,
-      })
+      const res = await startBatch(ids)
       setDispatchedIds(res.node_ids ?? [])
       setSkippedList(res.skipped ?? [])
       toast.success(
@@ -90,6 +81,7 @@ export function BatchUpgradeDialog({
   }
 
   const handleClose = (next: boolean) => {
+    if (!next && busy) return
     if (!next) {
       setCheckedIds(null)
       setDispatchedIds([])
@@ -117,9 +109,9 @@ export function BatchUpgradeDialog({
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <span className="text-[12px] text-muted-foreground">
-            {hasStarted
+            {busy ? '正在提交升级任务…' : hasStarted
               ? `已下发 ${dispatchedIds.length} 个，跳过 ${skippedList.length} 个`
-              : `已勾选 ${effectiveChecked.length} / ${candidateNodes.length} 台待升级服务器`}
+              : `已勾选 ${effectiveChecked.length} / ${candidateNodes.length} 台服务器`}
           </span>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => handleClose(false)}>
@@ -129,15 +121,15 @@ export function BatchUpgradeDialog({
               <Button
                 variant="default"
                 size="sm"
-                disabled={batchMut.isPending || effectiveChecked.length === 0 || !targetVersion}
+                disabled={busy || effectiveChecked.length === 0 || !targetVersion}
                 onClick={() => void handleConfirm()}
               >
-                {batchMut.isPending ? (
+                {busy ? (
                   <Loader2 className="size-3.5 animate-spin" />
                 ) : (
                   <ArrowUpCircle className="size-3.5" />
                 )}
-                开始升级 ({effectiveChecked.length})
+                {busy ? '正在提交…' : `开始升级 (${effectiveChecked.length})`}
               </Button>
             )}
           </div>
@@ -154,6 +146,7 @@ export function BatchUpgradeDialog({
           {trackingNodes.map((n) => {
             const skipReason = skippedMap.get(n.id)
             const offline = !n.online
+            const state = states.get(n.id)!
             return (
               <label
                 key={n.id}
@@ -163,8 +156,8 @@ export function BatchUpgradeDialog({
                   {!hasStarted && (
                     <input
                       type="checkbox"
-                      checked={checkedSet.has(n.id)}
-                      disabled={offline || isUpgradeInProgress(n.upgrade_state)}
+                      checked={checkedSet.has(n.id) || state === 'queued'}
+                      disabled={busy || offline || !n.upgrade_available || !selectableUpgrade(state)}
                       onChange={() => toggleNode(n.id)}
                       className="size-4 cursor-pointer accent-primary disabled:cursor-not-allowed"
                     />
@@ -181,15 +174,13 @@ export function BatchUpgradeDialog({
                     <Badge variant="warning">
                       已跳过：{skipReason === 'node is offline' ? '服务器离线' : skipReason}
                     </Badge>
-                  ) : offline ? (
+                  ) : offline && state === 'available' ? (
                     <Badge variant="warning" className="gap-1">
                       <WifiOff className="size-3" />
                       离线，将跳过
                     </Badge>
-                  ) : n.upgrade_state ? (
-                    <UpgradeStateBadge state={n.upgrade_state} />
                   ) : (
-                    <Badge variant="info">待升级</Badge>
+                    <UpgradeStateBadge state={state} />
                   )}
                 </div>
               </label>

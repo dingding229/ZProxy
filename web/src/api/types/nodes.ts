@@ -169,19 +169,7 @@ export interface BatchUpgradeResponse {
   target_version: string
 }
 
-export function isUpgradeInProgress(state?: string | null): boolean {
-  return (
-    state === 'pending' ||
-    state === 'downloading' ||
-    state === 'switching' ||
-    state === 'connected' ||
-    state === 'ready'
-  )
-}
-
-export function isUpgradeNonTerminal(state?: string | null): boolean {
-  return isUpgradeInProgress(state) || state === 'installed'
-}
+export { isUpgradeInProgress, isUpgradeInProgress as isUpgradeNonTerminal } from '@/lib/upgradeState'
 
 export function isNodeUpgradable(
   node: Pick<NodeItem, 'agent_version' | 'upgrade_available'>,
@@ -324,6 +312,8 @@ export interface NodeItem {
   agent_version: string
   upgrade_available?: boolean
   upgrade_state?: UpgradeState | ''
+  upgrade_target_version?: string
+  upgrade_id?: number
   sysinfo: SysInfo
   last_seen_at: number
   revision: number

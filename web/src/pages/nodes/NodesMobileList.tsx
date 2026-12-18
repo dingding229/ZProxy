@@ -1,5 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { isNodeUpgradable, isUpgradeInProgress, type NodeItem } from '@/api/nodes'
+import { selectableUpgrade, type UpgradeDisplay } from '@/lib/upgradeState'
+import { type NodeItem } from '@/api/nodes'
 import { formatPortGuardStateLabel } from '@/api/portGuard'
 import { fmtPct } from '@/lib/format'
 import { getNodeConnectionState } from '@/lib/nodeStatus'
@@ -10,10 +11,14 @@ import { UpgradeStateBadge } from '@/components/nodes/NodeUpgradeCard'
 import { QuotaProgressBar } from '@/components/common/QuotaProgressBar'
 
 export function NodesMobileList({
+  states,
+  busy,
   filtered,
   selectedSet,
   toggleSelect,
 }: {
+  states: Map<number, UpgradeDisplay>
+  busy: boolean
   filtered: NodeItem[]
   selectedSet: Set<number>
   toggleSelect: (id: number) => void
@@ -26,9 +31,7 @@ export function NodesMobileList({
         <div className="py-8 text-center text-[13px] text-muted-foreground">没有匹配的服务器</div>
       ) : null}
       {filtered.map((n) => {
-        const upgrading = isUpgradeInProgress(n.upgrade_state)
-        const showUpgradeState =
-          upgrading || n.upgrade_state === 'failed' || n.upgrade_state === 'rolled_back'
+        const state = states.get(n.id)!
         return (
           <div
             key={n.id}
@@ -40,6 +43,7 @@ export function NodesMobileList({
                 <span onClick={(e) => e.stopPropagation()} className="inline-flex shrink-0 items-center">
                   <Checkbox
                     ariaLabel={`选择服务器 ${n.name}`}
+                    disabled={busy || !selectableUpgrade(state)}
                     checked={selectedSet.has(n.id)}
                     onChange={() => toggleSelect(n.id)}
                   />
@@ -91,12 +95,7 @@ export function NodesMobileList({
               <span>
                 {n.address} · {n.agent_version || '—'}
               </span>
-              {isNodeUpgradable(n) && !upgrading ? (
-                <Badge variant="info" className="px-1.5 py-0 text-[10.5px]">
-                  有新版本
-                </Badge>
-              ) : null}
-              {showUpgradeState ? <UpgradeStateBadge state={n.upgrade_state} /> : null}
+              {state !== 'available' || n.upgrade_available ? <UpgradeStateBadge state={state} /> : null}
               {n.port_guard_state &&
               n.port_guard_state !== 'off' &&
               n.port_guard_state !== 'off_local' ? (

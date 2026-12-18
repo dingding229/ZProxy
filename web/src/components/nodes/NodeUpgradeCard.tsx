@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,6 +23,7 @@ import {
   type NodeItem,
   type UpgradeState,
 } from '@/api/nodes'
+import { upgradeDisplay, type UpgradeDisplay } from '@/lib/upgradeState'
 import { fmtTime } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,14 +31,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 
-export function UpgradeStateBadge({ state }: { state?: UpgradeState | '' | null }) {
+export function UpgradeStateBadge({ state }: { state?: UpgradeDisplay | '' | null }) {
   if (!state) return null
   switch (state) {
+    case 'latest':
+      return <Badge variant="success">已是最新</Badge>
+    case 'available':
+      return <Badge variant="info">待升级</Badge>
+    case 'queued':
     case 'pending':
       return (
         <Badge variant="info">
           <Loader2 className="size-3 animate-spin" />
-          等待执行
+          排队中
         </Badge>
       )
     case 'downloading':
@@ -153,13 +159,22 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
     return compatible[0]?.version || apiLatest || ''
   }, [releases, apiLatest])
 
-  const upgrade = upgradeQ.data?.upgrade ?? null
-  const activeState = upgrade?.state ?? (node.upgrade_state || undefined)
-  const inProgress = isUpgradeInProgress(activeState)
+  const sending = useIsMutating({ mutationKey: nodeKeys.upgrade(node.id) }) > 0
+  const record = upgradeQ.data?.upgrade
+  const upgrade = record && record.id >= (node.upgrade_id ?? 0) ? record : null
+  const task = upgrade ? {
+    ...node, upgrade_state: upgrade.state, upgrade_target_version: upgrade.target_version,
+  } : node
+  const display = sending ? 'queued' : upgradeDisplay(task, targetVersion)
+  const historicalFailure = (task.upgrade_state === 'failed' || task.upgrade_state === 'rolled_back') &&
+    task.upgrade_state !== display && !sending
+  const activeState = historicalFailure ? task.upgrade_state :
+    display === 'available' || display === 'latest' || display === 'queued' ? undefined : display
+  const inProgress = isUpgradeInProgress(display)
   const canCancel = Boolean(upgrade && isUpgradeNonTerminal(upgrade.state))
 
   const currentVersion = (node.agent_version || '').trim()
-  const hasNewVersion = Boolean(targetVersion) && isNodeUpgradable(node)
+  const hasNewVersion = Boolean(targetVersion) && display !== 'latest' && isNodeUpgradable(node)
 
   const prevStateRef = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -201,7 +216,7 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
         <div>
           <CardTitle className="flex flex-wrap items-center gap-2">
             <span>Agent 版本与在线升级</span>
-            {hasNewVersion && !inProgress ? <Badge variant="info">有新版本</Badge> : null}
+            {hasNewVersion && !inProgress ? <Badge variant="info">待升级</Badge> : null}
           </CardTitle>
           <CardDescription>主控自动验签兼容版本并支持一键在线升级，失败自动回滚</CardDescription>
         </div>
@@ -260,11 +275,11 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
                 ) : (
                   <CheckCircle2 className="size-3.5" />
                 )}
-                {inProgress
+                {sending ? '排队中' : inProgress
                   ? '升级中…'
                   : hasNewVersion
                     ? `升级到 ${targetVersion}`
-                    : '已是最新'}
+                    : display === 'latest' ? '已是最新' : '暂无可用升级'}
               </Button>
             </div>
           </div>
@@ -294,8 +309,8 @@ export function NodeUpgradeCard({ node }: { node: NodeItem }) {
               <AlertTriangle className="size-3.5 shrink-0" />
             )}
             <span>
-              {upgradeStateText(activeState)}
-              {upgrade?.target_version ? `（目标 ${upgrade.target_version}）` : ''}
+              {historicalFailure ? '历史任务：' : ''}{upgradeStateText(activeState)}
+              {`（目标 ${task.upgrade_target_version || '未知'}）`}
               {upgrade?.message ? `：${upgrade.message}` : ''}
             </span>
             {(upgrade?.finished_at || upgrade?.started_at) ? (
