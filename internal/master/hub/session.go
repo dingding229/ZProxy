@@ -21,6 +21,7 @@ type session struct {
 	hub         *Hub
 	nodeID      int64
 	nodeName    string
+	agentVersion string
 	remoteIP    string
 	conn        *websocket.Conn
 	ctx         context.Context

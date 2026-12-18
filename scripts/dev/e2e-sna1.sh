@@ -94,6 +94,8 @@ master_url: http://$DEV_MASTER:8080
 token: $NODE_TOKEN
 data_dir: /var/lib/zproxy-agent
 snell_server_v6_path: /opt/snell-restricted/snell-v6
+# Simulate an inaccessible OpenWrt extraction ancestor in this container.
+snell_extract_dir: /opt/snell-restricted/lib/zproxy-agent/snell
 log:
   level: info
 EOF"
@@ -184,6 +186,9 @@ SLOW_OUT="$(remote "docker run --rm --network $DEV_NET node:22-bookworm curl -fs
 echo "[4/5] Verifying original 0700 permissions were NOT modified..."
 PERMS="$(remote "docker exec $AGENT_CTR stat -c '%a' /opt/snell-restricted /opt/snell-restricted/snell-v6 /var/lib/zproxy-agent | tr '\n' ' ' | sed 's/ $//'")"
 [ "$PERMS" = "700 700 700" ] || fail "expected original paths to remain 700 700 700, got: $PERMS"
+
+remote "docker exec $AGENT_CTR sh -ec 'test -x /var/lib/zproxy-agent-audit/.exec/*/snell-v6'" || fail "missing safe Snell audit fallback"
+echo "  [OK] PRODFIX: alternate executable selected, restricted ancestor still 0700"
 
 echo "[5/5] Verifying Snell audit access log entry (with non-empty source=$MH_IP) appears in /api/users/$USER_ID/access..."
 FOUND=0

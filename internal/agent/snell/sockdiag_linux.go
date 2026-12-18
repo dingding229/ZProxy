@@ -3,6 +3,7 @@
 package snell
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ var (
 )
 
 type diagSocketEntry struct {
+	inode  uint64
 	raw    rawSocket
 	family uint8
 	sockID [48]byte // raw struct inet_diag_sockid
@@ -60,6 +62,11 @@ func enumerateSnellSocketsWithErr(ports map[int]struct{}, log *slog.Logger) ([]r
 }
 
 func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
+	return dumpFilteredSockets(context.Background(), ports, nil)
+}
+
+// A non-nil inode set requests only established TCP sockets owned by those FDs.
+func dumpFilteredSockets(ctx context.Context, ports map[int]struct{}, inodes map[uint64]targetOwner) ([]diagSocketEntry, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, netlinkSockDiag)
 	if err != nil {
 		return nil, fmt.Errorf("socket(AF_NETLINK, NETLINK_SOCK_DIAG): %w", err)
@@ -90,8 +97,12 @@ func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
 	var all []diagSocketEntry
 	buf := make([]byte, 64*1024)
 
+	if inodes != nil {
+		queries = queries[:2]
+		_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 150000})
+	}
 	for _, q := range queries {
-		entries, err := dumpInetDiagOne(fd, buf, q.family, q.proto, q.network, q.states, q.ext, q.seq, ports)
+		entries, err := dumpInetDiagOne(ctx, fd, buf, q.family, q.proto, q.network, q.states, q.ext, q.seq, ports, inodes)
 		if err != nil {
 			// IPv6 在禁用了 IPv6 的内核上可能返回 EAFNOSUPPORT，跳过该族继续查其余族。
 			if q.family == syscall.AF_INET6 && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.ENOENT)) {
@@ -101,7 +112,7 @@ func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
 			if q.proto == syscall.IPPROTO_UDP && (errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.EOPNOTSUPP)) {
 				continue
 			}
-			return nil, err
+			return append(all, entries...), err
 		}
 		all = append(all, entries...)
 	}
@@ -109,6 +120,7 @@ func dumpInetDiagSockets(ports map[int]struct{}) ([]diagSocketEntry, error) {
 }
 
 func dumpInetDiagOne(
+	ctx context.Context,
 	fd int,
 	buf []byte,
 	family, proto uint8,
@@ -117,6 +129,7 @@ func dumpInetDiagOne(
 	ext uint8,
 	seq uint32,
 	ports map[int]struct{},
+	inodes map[uint64]targetOwner,
 ) ([]diagSocketEntry, error) {
 	req := buildInetDiagReq(sockDiagByFamily, syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP, seq, family, proto, ext, states, nil)
 	dst := &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}
@@ -126,6 +139,9 @@ func dumpInetDiagOne(
 
 	var out []diagSocketEntry
 	for {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
 			if errors.Is(err, syscall.EINTR) {
@@ -151,8 +167,18 @@ func dumpInetDiagOne(
 				}
 				return nil, errors.New("netlink error")
 			case sockDiagByFamily:
+				if len(m.Data) < inetDiagMsgSize {
+					continue
+				}
+				inode := uint64(binary.NativeEndian.Uint32(m.Data[68:72]))
+				if inodes != nil {
+					if _, ok := inodes[inode]; !ok {
+						continue
+					}
+				}
 				entry, ok := parseInetDiagMsg(m.Data, network, ports)
 				if ok {
+					entry.inode = inode
 					out = append(out, entry)
 				}
 			}
@@ -207,7 +233,7 @@ func parseInetDiagMsg(data []byte, network string, ports map[int]struct{}) (diag
 
 	sockID := data[4:52]
 	localPort := int(binary.BigEndian.Uint16(sockID[0:2]))
-	if _, match := ports[localPort]; !match {
+	if _, match := ports[localPort]; ports != nil && !match {
 		return diagSocketEntry{}, false
 	}
 	remotePort := int(binary.BigEndian.Uint16(sockID[2:4]))

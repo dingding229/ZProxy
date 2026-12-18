@@ -486,12 +486,16 @@ func run(cfgPath string) error {
 				runDailyCleanup(ctx, st, log)
 			})
 		}
+		issuesTicker := time.NewTicker(15 * time.Minute)
+		defer issuesTicker.Stop()
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-issuesTicker.C:
+				resolveVersionIssues(ctx, st, log)
 			case <-ticker.C:
 				safego.Run(log, "master.daily_cleanup", func() {
 					runDailyCleanup(ctx, st, log)
@@ -721,6 +725,14 @@ func run(cfgPath string) error {
 	return err
 }
 
+func resolveVersionIssues(ctx context.Context, st *store.Store, log *slog.Logger) {
+	if n, err := st.AutoResolveOldVersionErrors(ctx, strings.TrimSpace(buildinfo.Version)); err != nil {
+		log.Warn("resolve old version issues failed", "err", err)
+	} else if n > 0 {
+		log.Info("resolved old version issues", "count", n)
+	}
+}
+
 func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	done := watchdog.Begin("daily_cleanup")
 	var firstErr error
@@ -886,6 +898,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	} else if n > 0 {
 		log.Info("cleaned old ip_block_candidates rows", "count", n)
 	}
+	resolveVersionIssues(ctx, st, log)
 	if autoResolveDays := st.LoadErrorLogAutoResolveDays(ctx); autoResolveDays > 0 {
 		resolveCutoff := now - int64(autoResolveDays)*86400
 		if n, err := st.AutoResolveStaleErrorLogs(ctx, resolveCutoff); err != nil {

@@ -510,6 +510,22 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 - 断开合并行时，将顶层与 `via` 的 `(node_id, id)` 按服务器分组去重，并发调用 `POST /api/nodes/{id}/conns/kill`（`{"ids":["c-7"]}`）。每台独立返回下发结果，成功代表已发出指令，不是对端已关闭的确认。单台失败不撤销其他请求。
 - Snell 的空 `destination` 不推断目标。点击「最近目标」时请求 `GET /api/users/{id}/access?node_id=2&group_by=none&limit=1000`，客户端按 `inbound` 精确过滤，在这批记录中按目标去重、统计次数，按最近时间倒序取前 10 个。按用户和服务器缓存 30 秒，不随连接轮询刷新。
 
+**Snell 当前目标（`GET /api/conns` 和 `GET /api/nodes/{id}/conns`）**
+
+Snell 的访客连接与进程出站 socket 并非一一对应。顶层 `destination` 仍为空；当前目标不从访问日志推断，也不影响在线人数、计费和断开连接的 ID。主控在中转合并和筛选之前，按落地 `node_id`、`inbound_tag`、`user_id` 统计完整访客快照：
+
+- 支持 `snell.live_targets.v1` 的 Linux Agent：只有一条访客连接时，行上有 `target_scope: "conn"`，可选 `targets` 列出此进程当前的出站目标。该范围只表示当前唯一访客，不保证历史对应关系。
+- 同组有多条访客连接时，行上只有 `target_scope: "user"` 和可选的不完整标记，**不带具体目标**。响应顶层的可选 `target_groups` 每组只返回一次，元素为 `{node_id, inbound_tag, user_id, targets}`。仅返回筛选结果涉及的组；即使筛选后仅显示其中一行也不改变范围。经中转时使用落地服务器而非 `via` 的服务器匹配。
+- 有范围但没有列表或列表为空，表示未观察到活动目标。`targets_truncated: true` 表示该服务器采样不完整或超过上限，不能据此断定无目标。旧 Agent 没有 `target_scope`，可继续使用「最近目标」。
+
+`targets` 元素示例：
+
+```json
+{"inbound_tag":"demo","user_id":7,"network":"tcp","destination":"192.0.2.10:443","domain":"example.com","start":1797552000,"up":1024,"down":4096}
+```
+
+Agent `conn.list.resp` 新增可选 `targets`、`targets_truncated`。每个入站与用户组合最多 200 条，每台服务器最多 2000 条。TCP 按托管 PID 与 socket inode 采集已建立的出站连接，排除访客侧、回环及 DNS。相同地址上的不同 socket 可分别出现。`start` 为首次观察时间（Unix 秒），`up`、`down` 为展示用字节数，取不到时可省略。`domain` 仅在启用审计且该槽位 DNS 缓存命中时提供，不代表已验证的请求域名。UDP 仅补充审计槽位匹配、未丢事件的 conntrack 活跃记录，持续时间从跟踪到流开始计算；无此条件时不报告 UDP。目标快照默认缓存 5 秒，访客集合变化时重新采样。
+
 ### 12.2 多维度流量明细 `/api/traffic/*`
 
 通用查询参数：`range`（`today` / `last_7d` / `last_30d` / `this_month` / `last_month`，默认 `last_30d`，`/peaks` 默认 `last_7d`）、`from`、`to`（Unix 秒，覆盖 `range`）、`node_id`、`user_id`、`inbound_id`（仅 `/inbounds` 与 `/peaks`）。

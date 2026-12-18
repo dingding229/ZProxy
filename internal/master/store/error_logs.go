@@ -38,6 +38,9 @@ type ErrorLog struct {
 	Detail               string `json:"detail"`
 	ResolvedAt           int64  `json:"resolved_at"`
 	MasterVersion        string `json:"master_version,omitempty"`
+	AgentVersion         string `json:"agent_version,omitempty"`
+	CurrentAgentVersion  string `json:"-"`
+	ResolutionReason     string `json:"resolution_reason,omitempty"`
 	OccurredInOldVersion string `json:"occurred_in_old_version,omitempty"`
 }
 
@@ -55,6 +58,7 @@ type ErrorLogUpsert struct {
 	LastRequestID string
 	Detail        string
 	MasterVersion string
+	AgentVersion  string
 }
 
 // ErrorLogUpsertResult 返回写入后的聚合状态，供告警判定使用。
@@ -128,8 +132,8 @@ func (s *Store) UpsertErrorLogs(ctx context.Context, items []ErrorLogUpsert) ([]
 		err = tx.QueryRowContext(ctx, `
 INSERT INTO error_logs (
 	source, node_id, level, component, message, fingerprint,
-	count, first_at, last_at, last_request_id, detail, resolved_at, master_version
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+	count, first_at, last_at, last_request_id, detail, resolved_at, master_version, agent_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
 ON CONFLICT(fingerprint) DO UPDATE SET
 	count = error_logs.count + excluded.count,
 	last_at = CASE WHEN excluded.last_at > error_logs.last_at THEN excluded.last_at ELSE error_logs.last_at END,
@@ -138,10 +142,11 @@ ON CONFLICT(fingerprint) DO UPDATE SET
 	level = CASE WHEN excluded.level = 'error' THEN 'error' ELSE error_logs.level END,
 	message = CASE WHEN excluded.message != '' THEN excluded.message ELSE error_logs.message END,
 	master_version = CASE WHEN excluded.master_version != '' THEN excluded.master_version ELSE error_logs.master_version END,
-	resolved_at = 0
+	agent_version = CASE WHEN excluded.last_at >= error_logs.last_at THEN excluded.agent_version ELSE error_logs.agent_version END,
+ old_version_since = 0, resolution_reason = '', resolved_at = 0
 RETURNING id, count`,
 			src, it.NodeID, lvl, it.Component, it.Message, it.Fingerprint,
-			cnt, firstAt, lastAt, it.LastRequestID, it.Detail, masterVer,
+			cnt, firstAt, lastAt, it.LastRequestID, it.Detail, masterVer, strings.TrimSpace(it.AgentVersion),
 		).Scan(&id, &totalCount)
 		if err != nil {
 			return nil, fmt.Errorf("error_logs: upsert %s: %w", it.Fingerprint, err)
@@ -213,7 +218,7 @@ func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog
 	query := `
 SELECT e.id, e.source, e.node_id, COALESCE(n.name, ''), e.level, e.component,
        e.message, e.fingerprint, e.count, e.first_at, e.last_at,
-       e.last_request_id, e.detail, e.resolved_at, e.master_version
+       e.last_request_id, e.detail, e.resolved_at, e.master_version, e.agent_version, COALESCE(n.agent_version, ''), e.resolution_reason
 FROM error_logs e
 LEFT JOIN nodes n ON n.id = e.node_id` + where + `
 ORDER BY e.last_at DESC, e.id DESC
@@ -232,7 +237,7 @@ LIMIT ? OFFSET ?`
 		if err := rows.Scan(
 			&e.ID, &e.Source, &e.NodeID, &e.NodeName, &e.Level, &e.Component,
 			&e.Message, &e.Fingerprint, &e.Count, &e.FirstAt, &e.LastAt,
-			&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion,
+			&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion, &e.AgentVersion, &e.CurrentAgentVersion, &e.ResolutionReason,
 		); err != nil {
 			return nil, 0, fmt.Errorf("error_logs: scan: %w", err)
 		}
@@ -247,13 +252,13 @@ func (s *Store) GetErrorLog(ctx context.Context, id int64) (ErrorLog, error) {
 	err := s.DB.QueryRowContext(ctx, `
 SELECT e.id, e.source, e.node_id, COALESCE(n.name, ''), e.level, e.component,
        e.message, e.fingerprint, e.count, e.first_at, e.last_at,
-       e.last_request_id, e.detail, e.resolved_at, e.master_version
+       e.last_request_id, e.detail, e.resolved_at, e.master_version, e.agent_version, COALESCE(n.agent_version, ''), e.resolution_reason
 FROM error_logs e
 LEFT JOIN nodes n ON n.id = e.node_id
 WHERE e.id = ?`, id).Scan(
 		&e.ID, &e.Source, &e.NodeID, &e.NodeName, &e.Level, &e.Component,
 		&e.Message, &e.Fingerprint, &e.Count, &e.FirstAt, &e.LastAt,
-		&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion,
+		&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion, &e.AgentVersion, &e.CurrentAgentVersion, &e.ResolutionReason,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrorLog{}, ErrNotFound
@@ -270,7 +275,7 @@ func (s *Store) ResolveErrorLog(ctx context.Context, id int64, resolved bool) er
 	if resolved {
 		ts = Now()
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ? WHERE id = ?`, ts, id)
+	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, old_version_since = 0, resolution_reason = '' WHERE id = ?`, ts, id)
 	if err != nil {
 		return fmt.Errorf("error_logs: resolve %d: %w", id, err)
 	}
@@ -290,7 +295,7 @@ func (s *Store) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int6
 	args = append(args, now)
 	args = append(args, whereArgs...)
 
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?`+where, args...)
+	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = ''`+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("error_logs: resolve all: %w", err)
 	}
@@ -343,12 +348,49 @@ func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
 	return v
 }
 
+// AutoResolveOldVersionErrors only resolves quiet issues from a superseded
+// version. Missing historical Agent versions cannot be inferred from a node.
+func (s *Store) AutoResolveOldVersionErrors(ctx context.Context, master string) (int64, error) {
+	return s.resolveVersionIssuesAt(ctx, master, Now())
+}
+
+func (s *Store) resolveVersionIssuesAt(ctx context.Context, master string, now int64) (int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("version resolution transaction: %w", err)
+	}
+	defer tx.Rollback()
+	// Start the grace period at the first observed mismatch, not at the last
+	// event before an upgrade. Persist it across restarts and clear on rollback.
+	const old = `((source='master' AND ?<>'' AND master_version<>?) OR
+ (source='agent' AND agent_version<>'' AND EXISTS (
+ SELECT 1 FROM nodes n WHERE n.id=error_logs.node_id AND n.agent_version<>'' AND n.agent_version<>error_logs.agent_version)))`
+	if _, err = tx.ExecContext(ctx, `UPDATE error_logs SET old_version_since=CASE WHEN old_version_since=0 THEN ? ELSE 0 END
+ WHERE resolved_at=0 AND (old_version_since=0) = `+old, now, master, master); err != nil {
+		return 0, fmt.Errorf("mark old version issues: %w", err)
+	}
+	cutoff := now - 86400
+	res, err := tx.ExecContext(ctx, `UPDATE error_logs SET resolved_at=?, resolution_reason='old_version_24h'
+ WHERE resolved_at=0 AND old_version_since>0 AND old_version_since<=? AND last_at<=?`, now, cutoff, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("auto resolve previous version issues: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count resolved issues: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit resolved issues: %w", err)
+	}
+	return n, nil
+}
+
 // AutoResolveStaleErrorLogs 将最近出现时间早于 cutoff 的未解决问题自动标记为已解决（DIAGFIX-D）。
 func (s *Store) AutoResolveStaleErrorLogs(ctx context.Context, cutoff int64) (int64, error) {
 	if cutoff <= 0 {
 		return 0, nil
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ? WHERE resolved_at = 0 AND last_at < ?`, Now(), cutoff)
+	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = 'stale' WHERE resolved_at = 0 AND last_at < ?`, Now(), cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("error_logs: auto resolve stale: %w", err)
 	}

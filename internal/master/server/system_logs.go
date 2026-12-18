@@ -133,6 +133,9 @@ func (s *Server) handleListErrorLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	curVer := strings.TrimSpace(buildinfo.Version)
 	for i := range items {
+		if items[i].Source == store.ErrorSourceAgent && items[i].AgentVersion != "" && items[i].CurrentAgentVersion != "" && items[i].AgentVersion != items[i].CurrentAgentVersion {
+			items[i].OccurredInOldVersion = items[i].AgentVersion
+		}
 		if items[i].Source == store.ErrorSourceMaster {
 			if items[i].MasterVersion == "" {
 				// FIX107-B12：迁移前历史记录无 master_version，标记为升级前记录而非伪造版本号。

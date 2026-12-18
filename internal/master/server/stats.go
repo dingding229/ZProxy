@@ -347,6 +347,7 @@ func (s *Server) connListTimeouts(aggregate bool) (perNode, total time.Duration)
 }
 
 type aggregatedConnDTO struct {
+	connTargetView
 	Via         []connHop `json:"via,omitempty"`
 	MergeReason string    `json:"merge_reason,omitempty"`
 	NodeID      int64     `json:"node_id"`
@@ -414,7 +415,8 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		targetNodes = s.hub.OnlineNodeIDs()
 	}
 
-	perNodeTimeout, totalTimeout := s.connListTimeouts(nodeID == 0 || len(targetNodes) > 1)
+	aggregate := nodeID == 0 || len(targetNodes) > 1
+	perNodeTimeout, totalTimeout := s.connListTimeouts(aggregate)
 	totalCtx, totalCancel := context.WithTimeout(r.Context(), totalTimeout)
 	defer totalCancel()
 
@@ -434,10 +436,14 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			// 按用户筛选时向 Agent 拉取全量连接以便主控解析端口段转发的 resolved_user_id，
 			// 随后在主控侧按 c.UserID == userID || c.ResolvedUserID == userID 过滤。
-			env, err := s.hub.Request(reqCtx, nid, wire.TypeConnList, wire.ConnList{UserID: 0})
+			env, err := s.requestConns(reqCtx, nid)
 			if err != nil {
 				if !errors.Is(err, hub.ErrNodeOffline) && !isClientCanceled(r.Context(), err) {
-					s.log.Warn("conn.list rpc failed", "node_id", nid, "user_id", userID, "request_id", RequestID(r), "err", err)
+					var name string
+					if routes != nil {
+						name = routes.nodes[nid].Name
+					}
+					s.logConnFailure(r.Context(), nid, userID, name, RequestID(r), perNodeTimeout, aggregate, err)
 				}
 				mu.Lock()
 				partialNodes = append(partialNodes, nid)
@@ -452,11 +458,29 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 				mu.Unlock()
 				return
 			}
+			var caps string
+			if routes != nil {
+				caps = routes.nodes[nid].CapabilitiesJSON
+			} else {
+				for _, c := range resp.Conns {
+					if strings.HasPrefix(c.ID, "snell-") {
+						n, err := s.store.GetNode(totalCtx, nid)
+						if err != nil {
+							s.log.Warn("conn.list capabilities unavailable", "node_id", nid, "err", err)
+						} else {
+							caps = n.CapabilitiesJSON
+						}
+						break
+					}
+				}
+			}
+			views := targetViews(nid, caps, resp)
 			mu.Lock()
 			for _, c := range resp.Conns {
 				conns = append(conns, aggregatedConnDTO{
-					NodeID:   nid,
-					ConnInfo: c,
+					NodeID:         nid,
+					ConnInfo:       c,
+					connTargetView: views[connTargetKey{nid, c.InboundTag, c.UserID}],
 				})
 			}
 			mu.Unlock()
@@ -505,10 +529,15 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 		return conns[i].ID < conns[j].ID
 	})
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"conns":         conns,
-		"partial_nodes": partialNodes,
-	})
+	result := map[string]any{"conns": conns, "partial_nodes": partialNodes}
+	var shared []connTargetView
+	for _, c := range conns {
+		if c.shared != nil {
+			shared = append(shared, c.connTargetView)
+		}
+	}
+	addTargetGroups(result, shared)
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
@@ -517,7 +546,8 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid node id")
 		return
 	}
-	if _, err := s.store.GetNode(r.Context(), nodeID); err != nil {
+	node, err := s.store.GetNode(r.Context(), nodeID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "node not found")
 			return
@@ -539,8 +569,11 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 	perNodeTimeout, _ := s.connListTimeouts(false)
 	reqCtx, cancel := context.WithTimeout(r.Context(), perNodeTimeout)
 	defer cancel()
-	env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: 0})
+	env, err := s.requestConns(reqCtx, nodeID)
 	if err != nil {
+		if !isClientCanceled(r.Context(), err) && !errors.Is(err, hub.ErrNodeOffline) {
+			s.logConnFailure(r.Context(), nodeID, userID, node.Name, RequestID(r), perNodeTimeout, false, err)
+		}
 		if isClientCanceled(r.Context(), err) {
 			return
 		}
@@ -566,18 +599,27 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 		nids[i] = nodeID
 	}
 	enriched := s.enrichConnections(r.Context(), nids, resp.Conns)
+	views := targetViews(nodeID, node.CapabilitiesJSON, resp)
+	var shared []connTargetView
 	outConns := make([]enrichedConnDTO, 0, len(resp.Conns))
 	for i, c := range resp.Conns {
 		e := enriched[i]
 		if userID > 0 && c.UserID != userID && e.ResolvedUserID != userID {
 			continue
 		}
+		view := views[connTargetKey{nodeID, c.InboundTag, c.UserID}]
+		if view.shared != nil {
+			shared = append(shared, view)
+		}
 		outConns = append(outConns, enrichedConnDTO{
+			connTargetView: view,
 			ConnInfo:       c,
 			connEnrichment: e,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conns": outConns})
+	result := map[string]any{"conns": outConns}
+	addTargetGroups(result, shared)
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleNodeConnsKill(w http.ResponseWriter, r *http.Request) {

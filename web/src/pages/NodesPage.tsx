@@ -464,7 +464,9 @@ export function NodesPage() {
                                 </Link>
                               </>
                             ) : (
-                              <span className="truncate">{fmtTime(n.last_seen_at, 'relative')}</span>
+                              <span className="truncate" title={`最近心跳：${fmtTime(n.last_seen_at)}`}>
+                                {n.online ? '心跳正常' : `${fmtTime(n.last_seen_at, 'relative')}离线`}
+                              </span>
                             )}
                             {n.quota_exceeded && n.quota_action === 'disable_inbounds' ? (
                               <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">

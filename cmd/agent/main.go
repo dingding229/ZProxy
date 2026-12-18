@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -543,6 +544,9 @@ func run(cfgPath string) error {
 	caps := []string{wire.CapOutboundSendThroughDual, wire.CapAccessRuleDomainRegex, wire.CapForwardSendThrough, wire.CapRelayPathProbe, wire.CapPortCheck, wire.CapTCPDialProbe}
 	if snellReady {
 		caps = append(caps, wire.CapSnell)
+		if runtime.GOOS == "linux" {
+			caps = append(caps, wire.CapSnellLiveTargets)
+		}
 		if tcpOK, udpOK := snell.ProbeSnellSniffCapabilities(log); tcpOK {
 			caps = append(caps, wire.CapSnellSniff)
 			if udpOK {
@@ -849,6 +853,19 @@ func resolveSnellBins(cfg *config.Config, log *slog.Logger) (bins snell.BinPaths
 		if err != nil {
 			log.Warn("snell disabled on OpenWrt: extract bundled glibc runtime failed", "dir", glibcDir, "err", err)
 			return snell.BinPaths{}, false
+		}
+		if isExecutableFile(loader) && !snell.CanAuditUIDExec(loader) && snell.DeriveAuditBinDir(extractDir) == snell.DeriveAuditBinDir("") {
+			alt, e := snell.AuditRuntimeRoot(cfg.DataDir)
+			if e == nil {
+				var altLoader, altLib string
+				altLoader, altLib, e = extractGlibcFn(alt)
+				if e == nil && snell.CanAuditUIDExec(altLoader) {
+					loader, libDir = altLoader, altLib
+				}
+			}
+			if e != nil {
+				log.Warn("Snell audit loader fallback unavailable", "err", e)
+			}
 		}
 		bins.GlibcLoader = loader
 		bins.GlibcLibDir = libDir

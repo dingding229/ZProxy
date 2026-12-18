@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/shadowtls"
@@ -55,6 +56,19 @@ func (m *Manager) Apply(ctx context.Context, specs []wire.InboundSpec) (fatalErr
 	}
 	m.mu.Unlock()
 
+	preferredWork := auditWorkDir
+	for _, spec := range specs {
+		if spec.AccessLog && m.audit != nil {
+			auditWorkDir = selectAuditWorkRoot(preferredWork)
+			break
+		}
+	}
+	// Clean an old verified work tree before starting processes on the same ports.
+	for _, root := range auditWorkRoots(preferredWork) {
+		if root != auditWorkDir && CheckSafeRootDirReadOnly(root) == nil {
+			m.cleanupOrphanRoots([]string{root}, nil)
+		}
+	}
 	desired, activeTags, buildFatals, buildWarns := m.buildDesiredProcs(specs, bins, auditBinDir, auditWorkDir, existingInternalPorts)
 	fatalErrs = append(fatalErrs, buildFatals...)
 	warnings = append(warnings, buildWarns...)
@@ -188,6 +202,17 @@ func (m *Manager) buildDesiredProcs(
 	return desired, activeTags, fatalErrs, warnings
 }
 
+func (m *Manager) warnAuditPath(msg string, args ...any) {
+	m.warnMu.Lock()
+	if time.Since(m.auditPathWarnAt) < 5*time.Minute {
+		m.warnMu.Unlock()
+		return
+	}
+	m.auditPathWarnAt = time.Now()
+	m.warnMu.Unlock()
+	m.log.Warn(msg, args...)
+}
+
 func (m *Manager) resolveAuditExecBin(
 	spec wire.InboundSpec,
 	ver int,
@@ -198,7 +223,7 @@ func (m *Manager) resolveAuditExecBin(
 		return binPath, nil, nil
 	}
 	if werr := ensureSafeRootDir(auditWorkDir, 0o711); werr != nil {
-		m.log.Warn("audit work dir failed safety check; falling back to non-audit mode",
+		m.warnAuditPath("audit work dir failed safety check; falling back to non-audit mode",
 			"inbound", spec.Tag, "audit_work_dir", auditWorkDir, "err", werr)
 		return binPath, werr, &wire.InboundError{
 			Tag:   spec.Tag,
@@ -208,14 +233,17 @@ func (m *Manager) resolveAuditExecBin(
 	ck := auditBinCacheKey{ver: ver, path: binPath}
 	cv, ok := cache[ck]
 	if !ok {
-		dst, copied, perr := prepareAuditBinary(binPath, ver, auditBinDir)
+		dst, copied, perr := prepareAuditBinaryWithFallback(binPath, ver, auditBinDir, auditWorkDir)
 		if perr != nil {
 			cv = auditBinCacheVal{err: perr}
-			m.log.Warn("prepare audit-executable snell binary failed; falling back to non-audit mode",
+			m.warnAuditPath("prepare audit-executable snell binary failed; falling back to non-audit mode",
 				"inbound", spec.Tag, "src", binPath, "audit_bin_dir", auditBinDir, "err", perr)
 		} else {
 			cv = auditBinCacheVal{path: dst}
 			if copied {
+				if blocked := auditAncestorError(auditBinDir); blocked != nil {
+					m.log.Info("using alternate Snell audit binary root", "reason", blocked, "root", auditWorkDir)
+				}
 				m.log.Info("copied snell-server binary for audit UID execution",
 					"inbound", spec.Tag, "src", binPath, "dst", dst)
 			}
@@ -640,6 +668,14 @@ func parseLoopbackPortFromConf(cfgPath string) int {
 }
 
 func (m *Manager) cleanupOrphanPIDsAll(auditWorkDir string, desired map[procKey]desiredProc) {
+	roots := []string{filepath.Join(m.dataDir, "snell")}
+	if CheckSafeRootDirReadOnly(auditWorkDir) == nil {
+		roots = append(roots, auditWorkDir)
+	}
+	m.cleanupOrphanRoots(roots, desired)
+}
+
+func (m *Manager) cleanupOrphanRoots(scanRoots []string, desired map[procKey]desiredProc) {
 	desiredCfg := make(map[string]struct{}, len(desired))
 	for _, dp := range desired {
 		desiredCfg[filepath.Clean(dp.configPath)] = struct{}{}
@@ -653,10 +689,6 @@ func (m *Manager) cleanupOrphanPIDsAll(auditWorkDir string, desired map[procKey]
 		}
 	}
 	m.mu.Unlock()
-	scanRoots := []string{
-		filepath.Join(m.dataDir, "snell"),
-		auditWorkDir,
-	}
 	for _, root := range scanRoots {
 		if root == "" {
 			continue

@@ -1,3 +1,4 @@
+import { RAW_SESSION_HINT } from '@/lib/nodeStatus'
 import { Link } from '@tanstack/react-router'
 import type { StatsOverviewResponse } from '@/api/types'
 import { computeComparisonDelta, type TightestQuotaNode } from '@/lib/dashboard'
@@ -113,7 +114,7 @@ export function DashboardKpiRow({
             '—'
           )
         }
-        meta={<span className="tabular-mono">{totalConns} 活跃连接</span>}
+        meta={<span className="tabular-mono" title={RAW_SESSION_HINT}>{totalConns} 原始会话</span>}
       />
 
       {/* 3. 实时速率 */}

@@ -6,7 +6,7 @@ import (
 )
 
 // SetOnLogReport 注册 Agent 上报聚合 Warn/Error 日志后的回调（LOG1）。
-func (h *Hub) SetOnLogReport(fn func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport)) {
+func (h *Hub) SetOnLogReport(fn func(ctx context.Context, nodeID int64, nodeName, agentVersion string, rep wire.LogReport)) {
 	if h == nil {
 		return
 	}
@@ -30,7 +30,7 @@ func (s *session) handleLogReport(env wire.Envelope) {
 	if cb != nil {
 		sctx, nid, nname := s.ctx, s.nodeID, s.nodeName
 		s.hub.spawnAsync("log.report", func() {
-			cb(sctx, nid, nname, rep)
+			cb(sctx, nid, nname, s.agentVersion, rep)
 		})
 	}
 }

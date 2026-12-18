@@ -543,7 +543,7 @@ async function runInteractionSnellEmptyDestination(context) {
   const issues = []
   page.on('pageerror', (e) => issues.push(`pageerror: ${e.message}`))
   const mockConnId = 'snell-tcp-30700-198.51.100.1-54321'
-  const expectedHint = 'Snell 连接不提供实时目标，可在访问记录查看；点击「最近目标」查看该用户在本入站的记录，不能对应到单条连接'
+  const expectedHint = 'Snell 当前目标按服务器、入站和用户汇总，多条连接共享。旧版 Agent 的 Snell 连接不提供实时目标，可在访问记录查看。'
   let requests = 0
   try {
     await page.route('**/api/users/*/access?**', async route => {

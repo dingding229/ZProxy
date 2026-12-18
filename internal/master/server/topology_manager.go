@@ -346,7 +346,7 @@ func (s *Server) fetchAllNodeConnsForTopology(
 
 			reqCtx, cancel := context.WithTimeout(totalCtx, perNodeTimeout)
 			defer cancel()
-			env, err := s.hub.Request(reqCtx, nodeID, wire.TypeConnList, wire.ConnList{UserID: 0})
+			env, err := s.requestConns(reqCtx, nodeID)
 			if err != nil {
 				reason := "agent_error"
 				switch {

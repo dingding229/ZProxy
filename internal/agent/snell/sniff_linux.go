@@ -6,11 +6,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -203,185 +203,93 @@ func getOriginalDst(conn *net.TCPConn) (netip.AddrPort, error) {
 	return out, nil
 }
 
-// formatProcNetAddrV4 将 IPv4 地址编码为 /proc/net/{tcp,udp} 的小端 8 位十六进制。
-func formatProcNetAddrV4(ip netip.Addr) string {
-	b := ip.As4()
-	// /proc/net/tcp & udp on little-endian x86_64/arm64 store IPv4 as host-order u32.
-	v := binary.NativeEndian.Uint32(b[:])
-	return fmt.Sprintf("%08X", v)
+// Match normalized tuples in both families. UDP sockets may be connected or
+// wildcard-bound; a different peer on a connected socket is not a candidate.
+type socketUIDMatch struct {
+	uid              uint32
+	found, ambiguous bool
 }
 
-// formatProcNetAddrV6 将 IPv6 地址编码为 /proc/net/{tcp6,udp6} 的 4 个小端 32 位十六进制。
-func formatProcNetAddrV6(ip netip.Addr) string {
-	b := ip.As16()
-	w0 := binary.NativeEndian.Uint32(b[0:4])
-	w1 := binary.NativeEndian.Uint32(b[4:8])
-	w2 := binary.NativeEndian.Uint32(b[8:12])
-	w3 := binary.NativeEndian.Uint32(b[12:16])
-	return fmt.Sprintf("%08X%08X%08X%08X", w0, w1, w2, w3)
-}
-
-// lookupLocalSocketUID 从 /proc/net/{tcp,tcp6,udp,udp6} 精确反查套接字归属的 Snell 审计 UID（NS02）。
-// - TCP：精确匹配四元组 (local_ip:local_port, origDst_ip:origDst_port)；
-// - UDP：精确匹配 (local_port) 且 local_ip 为 srcIP 或通配地址（0.0.0.0 / ::）；
-// - 若同时匹配到多个不同的审计 UID，标记 ambiguous=true，拒绝猜测归属。
-func lookupLocalSocketUID(network string, srcAddr, origDst netip.AddrPort) (uid uint32, ambiguous bool, ok bool) {
-	if !srcAddr.IsValid() || srcAddr.Port() == 0 {
-		return 0, false, false
-	}
-	srcIP := srcAddr.Addr().Unmap()
-	portHex := fmt.Sprintf("%04X", srcAddr.Port())
-
-	if network == "tcp" {
-		dstIP := origDst.Addr().Unmap()
-		dstPortHex := fmt.Sprintf("%04X", origDst.Port())
-		if srcIP.Is4() {
-			localExact := formatProcNetAddrV4(srcIP) + ":" + portHex
-			remExact := ""
-			if dstIP.Is4() && origDst.Port() > 0 {
-				remExact = formatProcNetAddrV4(dstIP) + ":" + dstPortHex
-			}
-			if u, amb, found := findUIDInProcNetTCP("/proc/net/tcp", localExact, remExact); found || amb {
-				return u, amb, found
-			}
-			// 双栈套接字可能以 IPv4-mapped IPv6 形式出现在 /proc/net/tcp6
-			localV6 := formatProcNetAddrV6(netip.AddrFrom16(srcIP.As16())) + ":" + portHex
-			remV6 := ""
-			if dstIP.Is4() && origDst.Port() > 0 {
-				remV6 = formatProcNetAddrV6(netip.AddrFrom16(dstIP.As16())) + ":" + dstPortHex
-			}
-			return findUIDInProcNetTCP("/proc/net/tcp6", localV6, remV6)
-		}
-		localV6 := formatProcNetAddrV6(srcIP) + ":" + portHex
-		remV6 := ""
-		if dstIP.Is6() && origDst.Port() > 0 {
-			remV6 = formatProcNetAddrV6(dstIP) + ":" + dstPortHex
-		}
-		return findUIDInProcNetTCP("/proc/net/tcp6", localV6, remV6)
-	}
-
-	// UDP：检查对应地址族及双栈通配绑定
-	if srcIP.Is4() {
-		srcHex4 := formatProcNetAddrV4(srcIP)
-		anyHex4 := "00000000"
-		u4, amb4, ok4 := findUIDInProcNetUDP("/proc/net/udp", portHex, srcHex4, anyHex4)
-		if amb4 {
-			return 0, true, false
-		}
-		srcHex6 := formatProcNetAddrV6(netip.AddrFrom16(srcIP.As16()))
-		anyHex6 := "00000000000000000000000000000000"
-		u6, amb6, ok6 := findUIDInProcNetUDP("/proc/net/udp6", portHex, srcHex6, anyHex6)
-		if amb6 {
-			return 0, true, false
-		}
-		if ok4 && ok6 && u4 != u6 {
-			return 0, true, false
-		}
-		if ok4 {
-			return u4, false, true
-		}
-		return u6, false, ok6
-	}
-	srcHex6 := formatProcNetAddrV6(srcIP)
-	anyHex6 := "00000000000000000000000000000000"
-	return findUIDInProcNetUDP("/proc/net/udp6", portHex, srcHex6, anyHex6)
-}
-
-func findUIDInProcNetTCP(path, wantLocal, wantRemote string) (uint32, bool, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, false, false
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		return 0, false, false
-	}
-	var matchedUID uint32
-	found := false
+func (m *socketUIDMatch) scan(r io.Reader, network string, v6 bool, src, dst netip.AddrPort) error {
+	sc := bufio.NewScanner(r)
+	port := fmt.Sprintf(":%04X", src.Port())
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		if len(fields) < 8 {
+		if len(fields) < 8 || !strings.HasSuffix(fields[1], port) {
 			continue
 		}
-		if fields[1] != wantLocal {
+		local, _, ok := parseProcAddrPort(fields[1], v6)
+		if !ok || (local != src.Addr().Unmap() && !(network == "udp" && local.IsUnspecified())) {
 			continue
 		}
-		if wantRemote != "" && fields[2] != wantRemote {
+		ip, p, ok := parseProcAddrPort(fields[2], v6)
+		if !ok {
 			continue
 		}
-		uid64, err := strconv.ParseUint(fields[7], 10, 32)
+		if network == "tcp" && (fields[3] == "06" || fields[3] == "0A") {
+			continue
+		}
+		if !(network == "udp" && ip.IsUnspecified() && p == 0) && (ip != dst.Addr().Unmap() || p != int(dst.Port())) {
+			continue
+		}
+		uid, err := strconv.ParseUint(fields[7], 10, 32)
 		if err != nil {
 			continue
 		}
-		uid := uint32(uid64)
-		if uid <= AuditBaseUID {
-			continue
+		if m.found && m.uid != uint32(uid) {
+			m.ambiguous = true
+			break
 		}
-		if found && matchedUID != uid {
-			return 0, true, false
-		}
-		matchedUID = uid
-		found = true
+		m.uid, m.found = uint32(uid), true
 	}
-	return matchedUID, false, found
+	return sc.Err()
 }
 
-func findUIDInProcNetUDP(path, portHex, srcIPHex, anyIPHex string) (uint32, bool, bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, false, false
+func lookupLocalSocketUID(network string, src, dst netip.AddrPort) (uint32, string) {
+	if (network != "tcp" && network != "udp") || !src.IsValid() || !dst.IsValid() || src.Port() == 0 || dst.Port() == 0 || src.Addr().Unmap().Is4() != dst.Addr().Unmap().Is4() {
+		return 0, "invalid_tuple"
 	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		return 0, false, false
-	}
-	wantExact := srcIPHex + ":" + portHex
-	wantAny := anyIPHex + ":" + portHex
-
-	var exactUID uint32
-	exactFound := false
-	var anyUID uint32
-	anyFound := false
-
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 8 {
+	var match socketUIDMatch
+	for _, v6 := range []bool{false, true} {
+		path := "/proc/net/" + network
+		if v6 {
+			path += "6"
+		} else if !src.Addr().Unmap().Is4() {
 			continue
 		}
-		local := fields[1]
-		if local != wantExact && local != wantAny {
+		f, err := os.Open(path)
+		if os.IsNotExist(err) {
 			continue
 		}
-		uid64, err := strconv.ParseUint(fields[7], 10, 32)
 		if err != nil {
-			continue
+			return 0, "proc_error"
 		}
-		uid := uint32(uid64)
-		if uid <= AuditBaseUID {
-			continue
+		err = match.scan(f, network, v6, src, dst)
+		_ = f.Close()
+		if err != nil {
+			return 0, "proc_error"
 		}
-		if local == wantExact {
-			if exactFound && exactUID != uid {
-				return 0, true, false
-			}
-			exactUID = uid
-			exactFound = true
-		} else {
-			if anyFound && anyUID != uid {
-				return 0, true, false
-			}
-			anyUID = uid
-			anyFound = true
+		if match.ambiguous {
+			return 0, "ambiguous"
 		}
 	}
-	if exactFound {
-		return exactUID, false, true
+	if !match.found {
+		return 0, "not_found"
 	}
-	return anyUID, false, anyFound
+	if match.uid <= AuditBaseUID || match.uid > AuditBaseUID+maxAuditSlot {
+		return 0, "uid_unknown"
+	}
+	return match.uid, ""
+}
+
+func lookupWithRetry(network string, src, dst netip.AddrPort, lookup func(string, netip.AddrPort, netip.AddrPort) (uint32, string)) (uint32, string) {
+	uid, reason := lookup(network, src, dst)
+	if reason == "not_found" {
+		// One bounded retry for a newly created socket. Never retry away ambiguity.
+		time.Sleep(2 * time.Millisecond)
+		return lookup(network, src, dst)
+	}
+	return uid, reason
 }
 
 // ---------- 策略路由按地址族三阶段管理与精确所有权清理（NS01 / N03 / NT01） ----------
@@ -813,9 +721,10 @@ type snellSniffer struct {
 	udpDegradeReason  string
 	udpSessions       *snellUDPSessionTable
 
-	unattrLogMu  sync.Mutex
-	unattrLogAt  time.Time
-	closeOnce    sync.Once
+	unattrLogMu   sync.Mutex
+	unattrLogAt   time.Time
+	unattrReasons map[string]uint64
+	closeOnce     sync.Once
 }
 
 func startSnellSniffer(ctrl *AuditController, enableUDP bool, dataDir string, log *slog.Logger) (*snellSniffer, string, error) {
@@ -1588,17 +1497,24 @@ func (s *snellSniffer) logUDPSessionComplete(sess *snellUDPSession) {
 
 // resolveBinding 仅返回唯一、可验证的用户归属（NS02）。无法确认或存在歧义时返回 false 并限频计数。
 func (s *snellSniffer) resolveBinding(network string, srcAddr, origDst netip.AddrPort) (auditUserBinding, bool) {
-	uid, ambiguous, ok := lookupLocalSocketUID(network, srcAddr, origDst)
-	if ok {
+	uid, reason := lookupWithRetry(network, srcAddr, origDst, lookupLocalSocketUID)
+	if reason == "" {
+		reason = "uid_unknown"
 		if b, found := s.ctrl.bindingByUID(uid); found {
 			return b, true
 		}
 	}
 	cnt := s.ctrl.unattributedCount.Add(1)
 	s.unattrLogMu.Lock()
+	if s.unattrReasons == nil {
+		s.unattrReasons = map[string]uint64{}
+	}
+	s.unattrReasons[reason]++
+	var counts map[string]uint64
 	shouldLog := time.Since(s.unattrLogAt) >= 10*time.Second
 	if shouldLog {
 		s.unattrLogAt = time.Now()
+		counts = maps.Clone(s.unattrReasons)
 	}
 	s.unattrLogMu.Unlock()
 	if shouldLog {
@@ -1606,7 +1522,7 @@ func (s *snellSniffer) resolveBinding(network string, srcAddr, origDst netip.Add
 			"network", network,
 			"src", srcAddr.String(),
 			"dst", origDst.String(),
-			"ambiguous", ambiguous,
+			"ambiguous", reason == "ambiguous", "reason", reason, "reason_counts", counts,
 			"unattributed_total", cnt,
 		)
 	}

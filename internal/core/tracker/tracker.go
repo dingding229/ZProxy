@@ -315,6 +315,17 @@ func (t *Tracker) Unregister(id string) {
 
 // List 列出活跃连接；userID 为 0 时返回全部。
 func (t *Tracker) List(userID int64) []Info {
+	rows, _ := t.ListTimed(userID)
+	return rows
+}
+
+type ListTiming struct {
+	Snapshot, Router, Forward, TCPInfo, Sort time.Duration
+	Forwards                                 int
+}
+
+func (t *Tracker) ListTimed(userID int64) ([]Info, ListTiming) {
+	started := time.Now()
 	t.mu.RLock()
 	initCap := len(t.conns)
 	if userID != 0 && initCap > 64 {
@@ -326,6 +337,7 @@ func (t *Tracker) List(userID int64) []Info {
 		read  func(*Info)
 	}
 	var samples []sample
+	var forwardSnapshot time.Duration
 	for _, e := range t.conns {
 		if e.pending {
 			continue
@@ -334,22 +346,39 @@ func (t *Tracker) List(userID int64) []Info {
 			continue
 		}
 		if e.live != nil {
+			before := time.Now()
 			samples = append(samples, sample{len(out), e.live})
+			out = append(out, e.snapshotInfo())
+			forwardSnapshot += time.Since(before)
+			continue
 		}
 		out = append(out, e.snapshotInfo())
 	}
 	t.mu.RUnlock()
 	// Never hold the tracker lock across socket syscalls.
+	timing := ListTiming{Snapshot: time.Since(started), Forwards: len(samples)}
+	started = time.Now()
 	for _, sample := range samples {
-		sample.read(&out[sample.index])
+		row := &out[sample.index]
+		if row.Network == "tcp" {
+			before := time.Now()
+			sample.read(row)
+			timing.TCPInfo += time.Since(before)
+		} else {
+			sample.read(row)
+		}
 	}
+	timing.Router = timing.Snapshot - forwardSnapshot
+	timing.Forward = forwardSnapshot + time.Since(started)
+	started = time.Now()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start != out[j].Start {
 			return out[i].Start < out[j].Start
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	timing.Sort = time.Since(started)
+	return out, timing
 }
 
 func (t *Tracker) Kill(ids ...string) int {

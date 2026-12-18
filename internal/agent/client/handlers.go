@@ -392,9 +392,15 @@ func (c *Client) handleConnList(sessCtx context.Context, wg *sync.WaitGroup, env
 	}
 	run := func() {
 		defer safego.Recover(c.log, "agent.conn_list", "id", env.ID)
+		started := time.Now()
+		var snapshot, router, forward, tcpInfo, sorting, encodeRows, snellScan, targets time.Duration
+		var routerCount, forwardCount, snellCount int
 		resp := wire.ConnListResp{Conns: []wire.ConnInfo{}}
 		if c.mgr != nil {
-			tracked := c.mgr.Tracker().List(req.UserID)
+			tracked, timing := c.mgr.Tracker().ListTimed(req.UserID)
+			snapshot, router, forward, tcpInfo, sorting = timing.Snapshot, timing.Router, timing.Forward, timing.TCPInfo, timing.Sort
+			routerCount, forwardCount = len(tracked)-timing.Forwards, timing.Forwards
+			phase := time.Now()
 			if len(tracked) > 0 {
 				resp.Conns = make([]wire.ConnInfo, 0, len(tracked))
 				for _, ci := range tracked {
@@ -412,10 +418,33 @@ func (c *Client) handleConnList(sessCtx context.Context, wg *sync.WaitGroup, env
 					})
 				}
 			}
-			resp.Conns = append(resp.Conns, c.mgr.ListSnellConns(req.UserID)...)
+			encodeRows = time.Since(phase)
+			phase = time.Now()
+			snellRows := c.mgr.ListSnellConns(req.UserID)
+			snellScan = time.Since(phase)
+			snellCount = len(snellRows)
+			phase = time.Now()
+			resp.Conns = append(resp.Conns, snellRows...)
+			resp.Targets, resp.TargetsTruncated = c.mgr.SnellTargets(snellRows)
+			targets = time.Since(phase)
 		}
+		writeStart := time.Now()
 		if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
 			c.log.Warn("send conn.list.resp failed", "err", err)
+		}
+		if total := time.Since(started); total > time.Second {
+			now := time.Now().Unix()
+			last := c.connListSlowAt.Load()
+			if now-last >= 60 && c.connListSlowAt.CompareAndSwap(last, now) {
+				c.log.Info("slow conn.list", "total_ms", total.Milliseconds(),
+					"router_count", routerCount, "forward_count", forwardCount,
+					"snell_count", snellCount, "target_count", len(resp.Targets),
+					"tracker_snapshot_ms", snapshot.Milliseconds(), "router_ms", router.Milliseconds(),
+					"forward_ms", forward.Milliseconds(), "tcp_info_ms", tcpInfo.Milliseconds(),
+					"sort_ms", sorting.Milliseconds(), "rows_ms", encodeRows.Milliseconds(),
+					"snell_scan_ms", snellScan.Milliseconds(), "snell_targets_ms", targets.Milliseconds(),
+					"write_ms", time.Since(writeStart).Milliseconds())
+			}
 		}
 	}
 	// DIAGFIX-A3：异步执行 conn.list，避免在 WS readLoop 上被 Snell socket 枚举或 writeMu 争用阻塞 Pong 与其他消息。

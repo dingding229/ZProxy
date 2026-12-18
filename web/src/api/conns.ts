@@ -13,7 +13,7 @@ import {
   type OkResponse,
 } from '@/api/types'
 
-export const EMPTY_CONN_DEST_HINT = 'Snell 连接不提供实时目标，可在访问记录查看；点击「最近目标」查看该用户在本入站的记录，不能对应到单条连接'
+export const EMPTY_CONN_DEST_HINT = 'Snell 当前目标按服务器、入站和用户汇总，多条连接共享。旧版 Agent 的 Snell 连接不提供实时目标，可在访问记录查看。'
 
 export interface ListAllConnsParams {
   node_id?: number

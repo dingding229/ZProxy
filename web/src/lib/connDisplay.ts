@@ -1,4 +1,4 @@
-import type { AggregatedConn, ConnInfo, UserAccessEntry } from '@/api/types'
+import type { AggregatedConn, ConnInfo, ConnTargetGroup, UserAccessEntry } from '@/api/types'
 
 export function pathLabel(c: AggregatedConn) {
   return c.via?.length ? `经 ${c.via.map(h => h.node_name || `服务器 #${h.node_id}`).join(' → ')}` : ''
@@ -39,4 +39,22 @@ export async function disconnectRows<T extends AggregatedConn>(rows: T[], send: 
   const failed = new Set(nodes.filter((_, i) => results[i].status === 'rejected'))
   const complete = rows.filter(row => !failed.has(row.node_id) && !row.via?.some(h => failed.has(h.node_id)))
   return { nodes, failed, complete }
+}
+
+// Never infer scope from filtered/visible rows or fall back to a different server.
+export function liveTargetSummary(conn: ConnInfo, node: number, groups?: ConnTargetGroup[]) {
+  const shared = conn.target_scope === 'user'
+  const items = (shared
+    ? groups?.find(g => g.node_id === node && g.user_id === conn.user_id && g.inbound_tag === conn.inbound_tag)?.targets
+    : conn.target_scope === 'conn' ? conn.targets : undefined) ?? []
+  const first = items[0]
+  const label = !conn.target_scope ? '升级服务器 Agent 查看当前目标'
+    : !first ? (conn.targets_truncated ? '目标采集不完整' : '无活动目标')
+    : shared ? `该用户当前目标 ${items.length} 个`
+    : first.domain || first.destination
+  return { items, label, shared, extra: shared ? 0 : Math.max(0, items.length - 1) }
+}
+
+export function sessionCountBeforeMerge(rows: AggregatedConn[]) {
+  return rows.reduce((sum, row) => sum + 1 + (row.via?.length ?? 0), 0)
 }

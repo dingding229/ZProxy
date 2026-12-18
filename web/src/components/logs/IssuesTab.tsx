@@ -46,7 +46,7 @@ function formatSourceLabel(item: ErrorLogItem): string {
     return item.node_name ? item.node_name : item.node_id > 0 ? `服务器 #${item.node_id}` : '服务器'
   }
   if (item.source === 'web') return '网页'
-  return '主控'
+  return item.node_id > 0 ? `主控 · ${item.node_name || `服务器 #${item.node_id}`}` : '主控'
 }
 
 function formatIssueCopyText(item: ErrorLogItem): string {
@@ -130,6 +130,7 @@ export function IssuesTab() {
       if (selected?.id === item.id) {
         setSelected({
           ...item,
+          resolution_reason: undefined,
           resolved_at: nextResolved ? Math.floor(Date.now() / 1000) : 0,
         })
       }
@@ -353,8 +354,8 @@ export function IssuesTab() {
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-[12.5px]">
-                      {formatSourceLabel(item)}
+                    <TableCell className="text-[12.5px]">
+                      <span className="block max-w-[180px] truncate" title={formatSourceLabel(item)}>{formatSourceLabel(item)}</span>
                     </TableCell>
                     <TableCell className="tabular-mono text-right font-semibold">
                       {item.count}
@@ -503,7 +504,13 @@ export function IssuesTab() {
             <div className="grid grid-cols-2 gap-3 rounded-md border border-border p-3 text-xs">
               <div>
                 <div className="text-muted-foreground">来源</div>
-                <div className="mt-0.5 font-medium">{formatSourceLabel(selected)}</div>
+                <div className="mt-0.5 break-words font-medium [overflow-wrap:anywhere]">
+                  {selected.node_id > 0 && selected.node_name ? (
+                    <Link to="/nodes/$nodeId" params={{ nodeId: String(selected.node_id) }} className="text-primary-ink hover:underline">
+                      {formatSourceLabel(selected)}
+                    </Link>
+                  ) : formatSourceLabel(selected)}
+                </div>
               </div>
               <div>
                 <div className="text-muted-foreground">组件</div>
@@ -517,6 +524,17 @@ export function IssuesTab() {
                 <div className="text-muted-foreground">最近发生</div>
                 <div className="mt-0.5 tabular-mono">{fmtTime(selected.last_at, 'full')}</div>
               </div>
+              {selected.resolved_at > 0 && selected.resolution_reason && (
+                <div className="col-span-2">
+                  <div className="text-muted-foreground">系统自动解决 · {fmtTime(selected.resolved_at)}</div>
+                  <div className="mt-0.5">{selected.resolution_reason === 'old_version_24h'
+                    ? '版本变更后已连续 24 小时未再出现。'
+                    : '超过设置的自动解决期限，期间未再出现。'}</div>
+                </div>
+              )}
+              {selected.source === 'agent' && selected.agent_version && (
+                <div className="col-span-2">发生时的 Agent 版本：{selected.agent_version}</div>
+              )}
               {selected.source === 'master' && (
                 <div className="col-span-2">
                   <div className="text-muted-foreground">主控版本</div>

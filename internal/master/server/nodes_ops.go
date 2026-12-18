@@ -205,6 +205,9 @@ func (s *Server) toNodeDTOWithPreload(n store.Node, warpAccs []store.WarpAccount
 		if st.Online {
 			online = true
 			status = st.Heartbeat
+			if !st.LastHeartbeatAt.IsZero() {
+				n.LastSeenAt = st.LastHeartbeatAt.Unix()
+			}
 		}
 	}
 	var caps []string

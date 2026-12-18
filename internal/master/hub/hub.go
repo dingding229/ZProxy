@@ -233,7 +233,7 @@ type Hub struct {
 	onIPListReport    func(ctx context.Context, nodeID int64, nodeName string, rep wire.IPListReport)
 	onPortGuardOnline func(nodeID int64)
 	onPortGuardReport func(ctx context.Context, nodeID int64, nodeName string, rep wire.PortGuardReport)
-	onLogReport       func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport)
+	onLogReport       func(ctx context.Context, nodeID int64, nodeName, agentVersion string, rep wire.LogReport)
 	reqSeq            atomic.Uint64
 }
 
@@ -554,6 +554,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if node.LocalAddrsJSON != "" {
 		sess.lastLocalAddrsJSON = node.LocalAddrsJSON
 	}
+	sess.agentVersion = hello.AgentVersion
 	sess.authEpoch = authEpoch
 	sess.authGen = nodeAuthGen
 	// FA-A-H01：在 registerSession 暴露会话之前先把 welcome 入队，确保并发 Send/NotifyConfigChanged 绝不会抢在 welcome 之前发送。

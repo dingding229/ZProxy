@@ -2,6 +2,26 @@ import { z } from 'zod'
 
 // ==================== Conns（internal/master/server/stats.go & wire.go） ====================
 
+const connTargetSchema = z.object({
+  inbound_tag: z.string(),
+  user_id: z.number().int(),
+  network: z.string(),
+  destination: z.string(),
+  domain: z.string().optional(),
+  start: z.number().int().optional(),
+  up: z.number().int().optional(),
+  down: z.number().int().optional(),
+})
+export type ConnTarget = z.infer<typeof connTargetSchema>
+
+const connTargetGroupSchema = z.object({
+  node_id: z.number().int(),
+  inbound_tag: z.string(),
+  user_id: z.number().int(),
+  targets: z.array(connTargetSchema),
+})
+export type ConnTargetGroup = z.infer<typeof connTargetGroupSchema>
+
 export const connInfoSchema = z.object({
   id: z.string(),
   user_id: z.number().int(),
@@ -12,6 +32,9 @@ export const connInfoSchema = z.object({
   start: z.number().int(),
   up: z.number().int(),
   down: z.number().int(),
+  target_scope: z.enum(['conn', 'user']).optional(),
+  targets: z.array(connTargetSchema).optional(),
+  targets_truncated: z.boolean().optional(),
   upstream_local: z.string().optional(),
   merge_reason: z.string().optional(),
   is_forward: z.boolean().optional(),
@@ -32,12 +55,14 @@ export const aggregatedConnSchema = connInfoSchema.extend({
 export type AggregatedConn = z.infer<typeof aggregatedConnSchema>
 
 export const allConnsResponseSchema = z.object({
+  target_groups: z.array(connTargetGroupSchema).optional(),
   conns: z.array(aggregatedConnSchema).nullable().transform((v) => v ?? []),
   partial_nodes: z.array(z.number().int()).nullable().transform((v) => v ?? []),
 })
 export type AllConnsResponse = z.infer<typeof allConnsResponseSchema>
 
 export const nodeConnsResponseSchema = z.object({
+  target_groups: z.array(connTargetGroupSchema).optional(),
   conns: z.array(connInfoSchema).nullable().transform((v) => v ?? []),
 })
 export type NodeConnsResponse = z.infer<typeof nodeConnsResponseSchema>

@@ -11,7 +11,7 @@ import (
 )
 
 func TestConnUIKillPartial(t *testing.T) {
-	srv, _, _ := newTestServer(t, nil)
+	srv, _, h := newTestServer(t, nil)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	cookies := loginV9BCAdmin(t, srv)
@@ -52,6 +52,20 @@ func TestConnUIKillPartial(t *testing.T) {
 			}(inbox)
 		}
 	}
+	// Writing the mock heartbeat does not mean the Hub has processed it yet.
+	// The middle hop deliberately stays offline to exercise partial failure.
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for !h.Online(ids[0]) || !h.Online(ids[2]) {
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for mock agents: first online=%t, last online=%t", h.Online(ids[0]), h.Online(ids[2]))
+		}
+	}
+
 	for i, id := range ids {
 		rr := doV9BCJSONReq(t, srv, cookies, "POST", fmt.Sprintf("/api/nodes/%d/conns/kill", id), map[string]any{"ids": []string{"c-1"}})
 		if rr.Code != []int{200, 409, 200}[i] {

@@ -19,7 +19,8 @@ import {
   type ExpiryAndQuotaEntry,
 } from '@/lib/dashboard'
 import { fmtBytes, fmtPct, fmtTime } from '@/lib/format'
-import { getNodeConnectionState } from '@/lib/nodeStatus'
+import { useErrorLogsSummary } from '@/api/systemLogs'
+import { RAW_SESSION_HINT, rawSessionCount, getNodeConnectionState } from '@/lib/nodeStatus'
 import { buildSnellNftAttentionItems } from '@/lib/snellNftAlert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -113,7 +114,9 @@ export function DashboardPage() {
 
   const totalRxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_rx_bps ?? 0), 0)
   const totalTxBps = onlineNodes.reduce((s, n) => s + (n.status?.net_tx_bps ?? 0), 0)
-  const totalConns = onlineNodes.reduce((s, n) => s + (n.status?.proxy_conns ?? 0), 0)
+  const totalConns = rawSessionCount(nodes)
+  const { data: errorSummary } = useErrorLogsSummary()
+  const unresolvedErrors = errorSummary?.unresolved_errors ?? 0
 
   const todayUp = overview?.today.up ?? 0
   const todayDown = overview?.today.down ?? 0
@@ -128,6 +131,16 @@ export function DashboardPage() {
     const items: AttentionItem[] = []
     let issues = 0
     const nowSec = Math.floor(Date.now() / 1000)
+
+    if (unresolvedErrors > 0) {
+      issues += 1
+      items.push({
+        key: 'unresolved-errors', tone: 'destructive',
+        title: `${unresolvedErrors} 条运行错误未解决`,
+        subtitle: '查看错误来源、最近发生时间和处理状态',
+        actionLabel: '查看运行问题', to: '/logs', search: { tab: 'issues' },
+      })
+    }
 
     // 1. 节点离线
     for (const n of offlineNodes) {
@@ -294,6 +307,7 @@ export function DashboardPage() {
 
     return { attentionItems: items, issueCount: issues }
   }, [
+    unresolvedErrors,
     offlineNodes,
     laggingNodes,
     forwards,
@@ -573,7 +587,7 @@ export function DashboardPage() {
           <div>
             <h1 className="m-0 text-[22px] font-bold tracking-[-0.025em]">网络概览</h1>
             <p className="mt-1 text-[13px] text-muted-foreground">
-              {nodes.length} 台服务器 · {onlineNodes.length} 台在线 · {totalConns} 条活跃连接
+              {nodes.length} 台服务器 · {onlineNodes.length} 台在线 · <span title={RAW_SESSION_HINT}>{totalConns} 条原始会话</span>
             </p>
           </div>
           <div className="flex items-center gap-2">

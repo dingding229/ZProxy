@@ -118,6 +118,7 @@ type Server struct {
 	diagSem              chan struct{}
 	exportSem            chan struct{}
 	sseLimiter           *sseConnLimiter
+	connRequests         connRequestGroup
 	connListNodeTimeout  time.Duration
 	connListTotalTimeout time.Duration
 	sseAuthCheckInterval time.Duration
@@ -438,19 +439,20 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 				s.portGuard.HandleReport(ctx, nodeID, nodeName, rep)
 			}
 		})
-		h.SetOnLogReport(func(ctx context.Context, nodeID int64, nodeName string, rep wire.LogReport) {
+		h.SetOnLogReport(func(ctx context.Context, nodeID int64, nodeName, agentVersion string, rep wire.LogReport) {
 			for _, it := range rep.Items {
 				entry := errlog.Entry{
-					Source:    store.ErrorSourceAgent,
-					NodeID:    nodeID,
-					NodeName:  nodeName,
-					Level:     it.Level,
-					Component: it.Component,
-					Message:   it.Message,
-					Count:     it.Count,
-					FirstAt:   it.FirstAt,
-					LastAt:    it.LastAt,
-					Detail:    it.Detail,
+					Source:       store.ErrorSourceAgent,
+					AgentVersion: agentVersion,
+					NodeID:       nodeID,
+					NodeName:     nodeName,
+					Level:        it.Level,
+					Component:    it.Component,
+					Message:      it.Message,
+					Count:        it.Count,
+					FirstAt:      it.FirstAt,
+					LastAt:       it.LastAt,
+					Detail:       it.Detail,
 				}
 				if s.errCollector != nil {
 					s.errCollector.Record(entry)

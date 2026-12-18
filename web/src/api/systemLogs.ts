@@ -17,6 +17,8 @@ export interface ErrorLogItem {
   detail: string
   resolved_at: number
   master_version?: string
+  agent_version?: string
+  resolution_reason?: string
   occurred_in_old_version?: string
 }
 

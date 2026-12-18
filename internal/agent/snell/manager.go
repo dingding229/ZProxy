@@ -157,6 +157,7 @@ type Manager struct {
 	nftRecoverBase    time.Duration
 	nftRecoverMax     time.Duration
 
+	auditPathWarnAt     time.Time
 	warnMu              sync.Mutex
 	runtimeWarns        map[procKey]runtimeWarn
 	portNFTWarns        []wire.InboundError
@@ -177,6 +178,8 @@ type Manager struct {
 	enumErrFn   func(ports map[int]struct{}) ([]rawSocket, error)
 	destroyFn   func(key snellConnKey) error
 	nowFn       func() time.Time
+
+	targets targetCache
 
 	connCacheMu       sync.Mutex
 	connCacheTTL      time.Duration

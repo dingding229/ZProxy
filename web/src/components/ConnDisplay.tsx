@@ -3,8 +3,8 @@ import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { listUserAccess } from '@/api/users'
-import type { AggregatedConn, ConnInfo, Inbound } from '@/api/types'
-import { pathLabel, recentTargets } from '@/lib/connDisplay'
+import type { AggregatedConn, ConnInfo, ConnTargetGroup, Inbound } from '@/api/types'
+import { liveTargetSummary, pathLabel, recentTargets } from '@/lib/connDisplay'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -43,13 +43,14 @@ export function ConnTraffic({ conn, now }: { conn: ConnInfo; now: number }) {
   </>
 }
 
-export function ConnDestination({ conn, node, inbound, online }: {
-  conn: ConnInfo; node: number; inbound?: Inbound; online?: boolean
+export function ConnDestination({ conn, node, inbound, online, groups }: {
+  conn: ConnInfo; node: number; inbound?: Inbound; online?: boolean; groups?: ConnTargetGroup[]
 }) {
   const [open, setOpen] = useState(false)
   if (conn.destination) return <EllipsisCell text={conn.destination} className="tabular-mono" />
   if (!conn.user_id || conn.is_forward || (inbound ? inbound.protocol !== 'snell' : !conn.id.startsWith('snell-'))) return <>—</>
-  return <>
+  return <div className="flex min-w-0 flex-col items-start gap-1">
+    <LiveTargets conn={conn} node={node} groups={groups} />
     <Button variant="outline" size="xs" className="self-start" aria-haspopup="dialog" onClick={() => setOpen(true)}>最近目标</Button>
     {open && <Dialog open onOpenChange={setOpen} title="最近目标"
       description="Snell 加密，无法对应到单条连接；以下为该用户最近访问的目标"
@@ -57,6 +58,39 @@ export function ConnDestination({ conn, node, inbound, online }: {
         className="text-primary-ink hover:underline" onClick={() => setOpen(false)}>查看用户访问记录 →</Link>}>
       {online === false ? '服务器离线，暂时无法查询' : inbound?.access_log === false ? '该入站未开启访问日志' :
         <Targets user={conn.user_id} node={node} tag={conn.inbound_tag} />}
+    </Dialog>}
+  </div>
+}
+
+function LiveTargets({ conn, node, groups }: { conn: ConnInfo; node: number; groups?: ConnTargetGroup[] }) {
+  const [open, setOpen] = useState(false)
+  const { items, label, shared, extra } = liveTargetSummary(conn, node, groups)
+  const now = Math.floor(Date.now() / 1000)
+  if (!items.length && !open) return <span className="text-xs text-muted-foreground">{label}</span>
+  const hint = shared ? '同一用户的多条连接共用，无法区分属于哪一条' : '该用户在此入站当前仅有一条访客连接，以下为进程的活动目标。'
+  return <>
+    <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
+      title={shared ? hint : items[0]?.destination}
+      className="flex max-w-full min-w-0 cursor-pointer items-center gap-1 text-left text-xs text-primary-ink hover:underline">
+      <span className={shared ? 'break-words' : 'truncate'}>{label}</span>
+      {extra > 0 && <span className="shrink-0">+{extra}</span>}
+      {conn.targets_truncated && <span className="shrink-0" aria-label="目标列表不完整">…</span>}
+    </button>
+    {open && <Dialog open onOpenChange={setOpen} title={`当前目标（${items.length}）`} description={hint}>
+      {conn.targets_truncated && <p className="mb-2 text-xs text-muted-foreground">服务器采集不完整或已达展示上限，仅列出部分目标。</p>}
+      {!items.length && <p>{label}</p>}
+      <ul className="divide-y divide-border">
+        {items.map((t, i) => (
+          <li key={`${t.destination}:${i}`} className="space-y-1 py-2 text-xs">
+            {t.domain && <div className="break-all font-medium">{t.domain}</div>}
+            <div className="tabular-mono break-all">{t.network.toUpperCase()} · {t.destination}</div>
+            <div className="flex flex-wrap gap-x-3 text-muted-foreground">
+              <span>持续 {t.start ? fmtDuration(Math.max(0, now - t.start)) : '—'}</span>
+              <span>↑ {fmtBytes(t.up)}</span><span>↓ {fmtBytes(t.down)}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
     </Dialog>}
   </>
 }

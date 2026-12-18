@@ -68,6 +68,7 @@ const (
 	CapAccessRuleDomainRegex = "access_rule.domain_regex.v1" // 节点支持 domain_regex 访问控制规则匹配（AUDITREGEX）
 	// EGRESSIP
 	CapOutboundSendThroughDual = "outbound.send_through_dual.v1" // 节点支持出站分别绑定 IPv4 / IPv6 出口源地址
+	CapSnellLiveTargets        = "snell.live_targets.v1"         // 按托管进程采集活动出站目标
 	// SNELLSNIFF
 	CapSnellSniff    = "snell.sniff.v1"     // 节点支持 Snell TCP 透明重定向协议识别（SNELLSNIFF）
 	CapSnellSniffUDP = "snell.sniff_udp.v1" // 节点支持 Snell UDP TPROXY 协议识别（SNELLSNIFF）
@@ -612,8 +613,21 @@ type ConnInfo struct {
 	UpstreamLocal string `json:"upstream_local,omitempty"`
 }
 
+type ConnTarget struct {
+	InboundTag  string `json:"inbound_tag"`
+	UserID      int64  `json:"user_id"`
+	Network     string `json:"network"`
+	Destination string `json:"destination"`
+	Domain      string `json:"domain,omitempty"`
+	Start       int64  `json:"start,omitempty"`
+	Up          uint64 `json:"up,omitempty"`
+	Down        uint64 `json:"down,omitempty"`
+}
+
 type ConnListResp struct {
-	Conns []ConnInfo `json:"conns"`
+	Conns            []ConnInfo   `json:"conns"`
+	Targets          []ConnTarget `json:"targets,omitempty"`
+	TargetsTruncated bool         `json:"targets_truncated,omitempty"`
 }
 
 type ConnKill struct {

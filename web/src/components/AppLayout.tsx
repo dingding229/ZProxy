@@ -41,7 +41,7 @@ import { useTheme, type Theme } from '@/lib/theme'
 import { bypassUnsavedGuard } from '@/lib/useDirtyForm'
 import { safeGetItem, safeSetItem } from '@/lib/storage'
 import { cn } from '@/lib/utils'
-import { summarizeNodeStates } from '@/lib/nodeStatus'
+import { RAW_SESSION_HINT, rawSessionCount, summarizeNodeStates } from '@/lib/nodeStatus'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { hasOpenModal } from '@/components/ui/modal-shared'
@@ -109,7 +109,7 @@ export function AppLayout({
   const nodeCounts = useMemo(() => summarizeNodeStates(nodes), [nodes])
   const onlineNodes = nodeCounts.online
   const hasOfflineNode = nodeCounts.offline > 0
-  const totalConns = nodes.reduce((sum, n) => sum + (n.online ? n.status?.proxy_conns ?? 0 : 0), 0)
+  const totalConns = rawSessionCount(nodes)
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -377,7 +377,7 @@ export function AppLayout({
                     <Link
                       key={item.id}
                       to={item.to as '/'}
-                      title={item.label}
+                      title={item.id === 'connections' ? `${item.label} · ${RAW_SESSION_HINT}` : item.label}
                       className={cn(
                         'group/nav relative flex h-9 items-center whitespace-nowrap rounded-[6px] text-[13px] no-underline transition-colors hover:no-underline',
                         collapsed ? 'mx-auto w-11 justify-center px-0' : 'justify-between gap-2 px-2.5',

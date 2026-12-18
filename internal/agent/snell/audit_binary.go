@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -70,19 +71,26 @@ func ensureSafeRootDir(dir string, perm os.FileMode) error {
 		return errors.New("audit root dir is empty")
 	}
 	clean := filepath.Clean(dir)
-	if !ancestorsTraversable(clean) {
-		return fmt.Errorf("ancestors of %s are not traversable by audit UID", clean)
+	if err := auditAncestorError(clean); err != nil {
+		return err
 	}
 	fi, err := os.Lstat(clean)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("lstat %s: %w", clean, err)
 		}
-		if mkErr := os.MkdirAll(clean, perm); mkErr != nil {
+		if mkErr := os.MkdirAll(filepath.Dir(clean), perm); mkErr != nil {
+			return fmt.Errorf("mkdir parent of %s: %w", clean, mkErr)
+		}
+		// Only chmod a leaf we actually created, never an existing directory.
+		if mkErr := os.Mkdir(clean, perm); mkErr != nil {
 			return fmt.Errorf("mkdir %s: %w", clean, mkErr)
 		}
 		if chErr := os.Chmod(clean, perm); chErr != nil {
 			return fmt.Errorf("chmod %s: %w", clean, chErr)
+		}
+		if err := auditAncestorError(clean); err != nil {
+			return err
 		}
 		fi, err = os.Lstat(clean)
 		if err != nil {
@@ -113,8 +121,8 @@ func CheckSafeRootDirReadOnly(dir string) error {
 		return errors.New("audit root dir is empty")
 	}
 	clean := filepath.Clean(dir)
-	if !ancestorsTraversable(clean) {
-		return fmt.Errorf("ancestors of %s are not traversable by audit UID", clean)
+	if err := auditAncestorError(clean); err != nil {
+		return err
 	}
 	fi, err := os.Lstat(clean)
 	if err != nil {
@@ -222,7 +230,7 @@ func prepareAuditBinary(srcPath string, version int, auditBinRoot string) (strin
 	}
 
 	// 若目标文件已存在、非符号链接、校验和一致且审计 UID 可执行，直接复用
-	if lfi, lerr := os.Lstat(dstPath); lerr == nil && lfi.Mode()&os.ModeSymlink == 0 && lfi.Mode().IsRegular() {
+	if lfi, lerr := os.Lstat(dstPath); lerr == nil && lfi.Mode()&os.ModeSymlink == 0 && lfi.Mode().IsRegular() && lfi.Mode().Perm()&0o022 == 0 && checkRootOwnerFn(lfi) == nil {
 		if existingHex, herr := sha256FileHex(dstPath); herr == nil && existingHex == sumHex && canAuditUIDExec(dstPath) {
 			cleanupStaleAuditBinaries(auditBinRoot, sumHex, binName)
 			return dstPath, true, nil
@@ -240,28 +248,69 @@ func prepareAuditBinary(srcPath string, version int, auditBinRoot string) (strin
 }
 
 // ancestorsTraversable 检查 dir 的所有已存在祖先目录是否对 other 具备穿越（+x）权限。
-func ancestorsTraversable(dir string) bool {
+func ancestorsTraversable(dir string) bool { return auditAncestorError(dir) == nil }
+
+func auditAncestorError(dir string) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return false
+		return err
 	}
-	cur := filepath.Dir(abs)
-	for {
-		dfi, derr := os.Stat(cur)
-		if derr == nil {
-			if !dfi.IsDir() || dfi.Mode().Perm()&0o001 == 0 {
-				return false
+	for cur := filepath.Dir(abs); ; cur = filepath.Dir(cur) {
+		fi, e := os.Lstat(cur)
+		if e == nil {
+			if !fi.IsDir() || fi.Mode().Perm()&1 == 0 {
+				return fmt.Errorf("audit ancestor %s is not traversable by audit UID (mode %s)", cur, fi.Mode())
 			}
-		} else if !os.IsNotExist(derr) {
-			return false
+		} else if !os.IsNotExist(e) {
+			return fmt.Errorf("check audit ancestor %s: %w", cur, e)
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+		if filepath.Dir(cur) == cur {
+			return nil
 		}
-		cur = parent
 	}
-	return true
+}
+
+// Fixed order across restarts. Only use system alternatives for the standard
+// installation; never silently redirect a custom deployment into another instance.
+func auditWorkRoots(preferred string) []string {
+	if preferred == defaultAuditWorkDir {
+		return []string{preferred, "/opt/zproxy-agent-audit", "/usr/lib/zproxy-agent-audit"}
+	}
+	return []string{preferred}
+}
+
+func selectAuditWorkRoot(preferred string) string {
+	for _, root := range auditWorkRoots(preferred) {
+		if err := ensureSafeRootDir(root, 0o711); err == nil {
+			return root
+		}
+	}
+	return preferred // resolveAuditExecBin reports the actual safety error
+}
+
+// The already verified work root is independent of the binary extraction tree.
+// Never chmod an existing system directory to make an audit UID pass through it.
+func prepareAuditBinaryWithFallback(src string, version int, primary, work string) (string, bool, error) {
+	dst, copied, err := prepareAuditBinary(src, version, primary)
+	if err == nil {
+		// If the preferred tree becomes usable again, retire only managed copies.
+		alt := filepath.Join(work, ".exec")
+		if primary != alt && CheckSafeRootDirReadOnly(alt) == nil && !strings.HasPrefix(dst, alt+string(os.PathSeparator)) {
+			cleanupStaleAuditBinaries(alt, "", auditBinaryName(version))
+		}
+		return dst, copied, nil
+	}
+	if auditAncestorError(primary) == nil {
+		return dst, copied, err
+	}
+	if e := CheckSafeRootDirReadOnly(work); e != nil {
+		return "", false, errors.Join(err, e)
+	}
+	dst, copied, e := prepareAuditBinary(src, version, filepath.Join(work, ".exec"))
+	if e != nil {
+		return "", false, errors.Join(err, e)
+	}
+	return dst, copied, nil
 }
 
 func sha256FileHex(path string) (string, error) {
@@ -335,7 +384,13 @@ func cleanupStaleAuditBinaries(root, keepSha, binName string) {
 		if !ent.IsDir() || ent.Name() == keepSha {
 			continue
 		}
+		if hash, e := hex.DecodeString(ent.Name()); e != nil || len(hash) != sha256.Size {
+			continue
+		}
 		dir := filepath.Join(root, ent.Name())
+		if CheckSafeRootDirReadOnly(dir) != nil {
+			continue
+		}
 		_ = os.Remove(filepath.Join(dir, binName))
 		if rem, rerr := os.ReadDir(dir); rerr == nil && len(rem) == 0 {
 			_ = os.Remove(dir)
@@ -348,4 +403,18 @@ func isAuditStartPermErr(err error) bool {
 		return false
 	}
 	return errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || errors.Is(err, os.ErrPermission)
+}
+
+// AuditRuntimeRoot keeps OpenWrt's loader and libraries reachable as well as
+// the copied server. Never reuse a writable or symlinked runtime root.
+func AuditRuntimeRoot(dataDir string) (string, error) {
+	root := selectAuditWorkRoot(DeriveAuditWorkDir(dataDir))
+	if err := CheckSafeRootDirReadOnly(root); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, ".glibc")
+	if err := ensureSafeRootDir(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
 }

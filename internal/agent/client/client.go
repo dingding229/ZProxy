@@ -195,6 +195,7 @@ type Client struct {
 	activeWriteMsg writeMsgFunc
 	accessLogSem   chan struct{}
 	connListSem    chan struct{}
+	connListSlowAt atomic.Int64
 
 	trafficIntervalFixed bool
 	trafficIntervalNs    atomic.Int64

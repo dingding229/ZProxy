@@ -213,6 +213,7 @@ export function UserOnlineConnsCard({
                       </TableCell>
                       <TableCell>
                         <ConnDestination
+                          groups={connsQ.data?.target_groups}
                           conn={c}
                           node={c.node_id}
                           online={onlineByNode.get(c.node_id)}
@@ -273,6 +274,7 @@ export function UserOnlineConnsCard({
                 </div>
                 <ConnPath conn={c} />
                 <ConnDestination
+                  groups={connsQ.data?.target_groups}
                   conn={c}
                   node={c.node_id}
                   online={onlineByNode.get(c.node_id)}

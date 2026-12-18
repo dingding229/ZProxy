@@ -253,8 +253,22 @@ for c in v5 + v6:
     assert c.get('start', 0) > 0, c
     assert c['start'] <= $T_BEFORE_CONNS_LIST - 2, f'firstSeen not populated by periodic sampling: start={c[\"start\"]} before_list=$T_BEFORE_CONNS_LIST'
     assert c.get('down', 0) > 0, f'expected non-zero tcp_info down bytes: {c}'
+# Verify actual outbound TCP sockets under both managed PIDs, with logging off.
+for visitors in (v5, v6):
+    tag = visitors[0]['inbound_tag']
+    if len(visitors) == 1:
+        assert visitors[0].get('target_scope') == 'conn', tag
+        targets = visitors[0].get('targets', [])
+    else:
+        assert all(c.get('target_scope') == 'user' and not c.get('targets') for c in visitors), tag
+        groups = [g for g in d.get('target_groups', []) if g['node_id'] == $NODE_ID and g['inbound_tag'] == tag and g['user_id'] == $USER_ID]
+        assert len(groups) == 1, tag
+        targets = groups[0]['targets']
+    assert targets and all(t['inbound_tag'] == tag and t['user_id'] == $USER_ID for t in targets), tag
+    assert any(t['network'] == 'tcp' and t['destination'].endswith(':443') and t['start'] > 0 and t.get('down',0) > 0 for t in targets), tag
 print(v6[0]['id'])
 ")" || fail "snell live connections assertion failed: $CONNS_JSON"
+echo "  [OK] SNELLTGT: v5 and v6 outbound TCP targets and received bytes verified"
 echo "  found live Snell v5 & v6 connections (v6 id=$V6_CONN_ID, source=$MH_IP:*, early firstSeen & tcp_info bytes verified)"
 
 echo "[5/6] Killing single Snell v6 connection ($V6_CONN_ID) and verifying disconnect + recovery..."

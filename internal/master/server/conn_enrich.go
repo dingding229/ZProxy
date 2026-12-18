@@ -43,6 +43,7 @@ type connEnrichment struct {
 }
 
 type enrichedConnDTO struct {
+	connTargetView
 	wire.ConnInfo
 	connEnrichment
 }

@@ -145,7 +145,7 @@ export function TopologySummaryBar({
 
         <span
           className="inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-1 text-[12.5px] text-muted-foreground"
-          title="落地活跃连接总数"
+          title="仅统计有用户归属的落地代理连接，含直连，不重复计入中转或链式出站的服务器间转接。拓扑快照与心跳、实时连接采样时间不同。"
         >
           <span>活跃连接</span>
           <strong className="tabular-mono font-semibold text-foreground">

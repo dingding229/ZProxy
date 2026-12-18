@@ -198,3 +198,21 @@ func TestBM07_AlertMapsHardCap(t *testing.T) {
 		t.Fatalf("lastAlertDay exceeded hard cap: got %d, cap %d", dayLen, alertMapHardCap)
 	}
 }
+
+func TestProdFixServerFingerprint(t *testing.T) {
+	st := openTestStore(t)
+	c := New(st)
+	log := slog.New(c.Handler())
+	for _, id := range []int{1, 2} {
+		for _, req := range []string{"a", "b"} {
+			log.Warn("conn.list rpc failed", "node_id", id, "request_id", req, "component", req, "user_id", req, "err", context.DeadlineExceeded)
+		}
+	}
+	if err := c.FlushNow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	items, total, err := st.ListErrorLogs(t.Context(), store.ErrorLogFilter{})
+	if err != nil || total != 2 || items[0].Count != 2 || items[1].Count != 2 || items[0].NodeID == items[1].NodeID {
+		t.Fatalf("wrong server grouping: %d %v", total, err)
+	}
+}

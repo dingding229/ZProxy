@@ -113,3 +113,9 @@ export function getNodeAccessControlDisplay(
       : undefined,
   }
 }
+
+export const RAW_SESSION_HINT = '按在线服务器最近一次心跳汇总原始会话。中转和落地分别计数，未合并；与实时查询的采样时间可能不同。'
+
+export function rawSessionCount(nodes: Pick<NodeItem, 'online' | 'status'>[]) {
+  return nodes.reduce((sum, n) => sum + (n.online ? n.status?.proxy_conns ?? 0 : 0), 0)
+}

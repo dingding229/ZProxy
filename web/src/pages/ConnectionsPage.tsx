@@ -1,5 +1,5 @@
 import { ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
-import { forwardHint, pathLabel } from '@/lib/connDisplay'
+import { forwardHint, pathLabel, sessionCountBeforeMerge } from '@/lib/connDisplay'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -338,7 +338,8 @@ export function ConnectionsPage() {
               </label>
             </div>
             <span className="tabular-mono text-[12px] text-muted-foreground">
-              显示 {filtered.length} 条
+              <span>显示 {filtered.length} 条</span>
+              <span title="按本次查询与筛选结果计算，中转每一跳分别计入原始会话。">（合并中转后，原始 {sessionCountBeforeMerge(filtered)} 条会话）</span>
             </span>
           </div>
 
@@ -466,6 +467,7 @@ export function ConnectionsPage() {
                         </TableCell>
                         <TableCell>
                           <ConnDestination
+                            groups={connsQ.data?.target_groups}
                             conn={c}
                             node={c.node_id}
                             online={onlineByNode.get(c.node_id)}
@@ -521,6 +523,7 @@ export function ConnectionsPage() {
                     </div>
                     <ConnPath conn={c} />
                     <ConnDestination
+                      groups={connsQ.data?.target_groups}
                       conn={c}
                       node={c.node_id}
                       online={onlineByNode.get(c.node_id)}

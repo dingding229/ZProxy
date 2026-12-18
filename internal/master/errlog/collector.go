@@ -45,6 +45,7 @@ type Entry struct {
 	Source        string
 	NodeID        int64
 	NodeName      string
+	AgentVersion  string
 	Level         string // warn | error
 	Component     string
 	Message       string
@@ -286,7 +287,13 @@ func (c *Collector) Record(e Entry) {
 
 	fp := strings.TrimSpace(e.Fingerprint)
 	if fp == "" {
-		fp = logx.Fingerprint(src, e.NodeID, comp, msg)
+		// Master node issues are keyed by normalized message and server, not
+		// the logging caller, request, user or the server's mutable display name.
+		component := comp
+		if src == store.ErrorSourceMaster && e.NodeID > 0 {
+			component = ""
+		}
+		fp = logx.Fingerprint(src, e.NodeID, component, msg)
 	}
 	cnt := e.Count
 	if cnt <= 0 {
@@ -306,6 +313,7 @@ func (c *Collector) Record(e Entry) {
 		Source:        src,
 		NodeID:        e.NodeID,
 		NodeName:      e.NodeName,
+		AgentVersion:  e.AgentVersion,
 		Level:         lvl,
 		Component:     comp,
 		Message:       msg,
@@ -333,6 +341,7 @@ func (c *Collector) mergeLocked(e *Entry) {
 		}
 		if e.LastAt >= cur.LastAt {
 			cur.LastAt = e.LastAt
+			cur.AgentVersion = e.AgentVersion
 			if e.Detail != "" {
 				cur.Detail = e.Detail
 			}
@@ -428,6 +437,7 @@ func (c *Collector) flush(ctx context.Context) error {
 			LastRequestID: e.LastRequestID,
 			Detail:        e.Detail,
 			MasterVersion: masterVer,
+			AgentVersion:  e.AgentVersion,
 		}
 	}
 

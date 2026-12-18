@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"time"
 
 	"zproxy/internal/agent/nft"
 	"zproxy/internal/agent/snell"
@@ -46,7 +47,26 @@ func (m *Manager) ListSnellConns(userID int64) []wire.ConnInfo {
 	if m.snellMgr == nil {
 		return nil
 	}
-	return m.snellMgr.ListConnections(userID)
+	// Coalesce bursts with heartbeat and online-IP scans without reusing the
+	// normal 5s snapshot for an interactive refresh.
+	rows := m.snellMgr.ListConnectionsCached(200 * time.Millisecond)
+	if userID <= 0 {
+		return rows
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		if row.UserID == userID {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func (m *Manager) SnellTargets(rows []wire.ConnInfo) ([]wire.ConnTarget, bool) {
+	if m.snellMgr == nil || len(rows) == 0 {
+		return nil, false
+	}
+	return m.snellMgr.LiveTargets(rows)
 }
 
 func (m *Manager) ListSnellConnsCached(userID int64) []wire.ConnInfo {

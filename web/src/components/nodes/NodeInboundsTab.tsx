@@ -280,6 +280,7 @@ export function NodeInboundsTab({
                       </TableCell>
                       <TableCell>
                         <ConnDestination
+                          groups={connsQ.data?.target_groups}
                           conn={c}
                           node={node.id}
                           online={node.online}
@@ -332,6 +333,7 @@ export function NodeInboundsTab({
                     )}
                   </div>
                   <ConnDestination
+                    groups={connsQ.data?.target_groups}
                     conn={c}
                     node={node.id}
                     online={node.online}
