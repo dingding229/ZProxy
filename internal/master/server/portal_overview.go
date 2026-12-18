@@ -209,7 +209,12 @@ func (s *Server) handlePortalOnlineDevices(w http.ResponseWriter, r *http.Reques
 	for _, n := range nodes {
 		conns += n.Conns
 	}
-	entries := s.hub.ListUserOnlineIPs(ctx, user.ID)
+	sources, err := s.sourceIndex(ctx, nil)
+	if err != nil {
+		s.serverError(w, r, "portal online sources", err)
+		return
+	}
+	entries := sources.onlineVisitors(s.hub.ListUserOnlineIPs(ctx, user.ID))
 	ipStrs := make([]string, 0, len(entries))
 	for _, e := range entries {
 		ipStrs = append(ipStrs, e.IP)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"zproxy/internal/core/tracker"
 	"zproxy/internal/logx"
 	"zproxy/internal/release"
 	"zproxy/internal/runtimeutil"
@@ -49,15 +51,16 @@ func (e *PostSwitchoverError) Unwrap() error { return e.Err }
 
 // Hooks 将 Upgrader 与 Agent 的监听管理器解耦。
 type Hooks struct {
+	DrainTracker *tracker.Tracker
 	// PrepareTrafficSwitchover 在平滑升级提交前封账既有未确认流量队列（R5-13）；
 	// 失败必须阻断本次切换，不得继续替换二进制或放行子进程。
 	PrepareTrafficSwitchover func() error
 	PrepareSwitchover        func()
 	RecoverSwitchover        func(ctx context.Context)
-	ExportListeners   func() ([]ExportedFD, error)
-	StopAccepting     func()
-	ActiveConns       func() int
-	FlushTraffic      func() error
+	ExportListeners          func() ([]ExportedFD, error)
+	StopAccepting            func()
+	ActiveConns              func() int
+	FlushTraffic             func() error
 }
 
 // Config 描述 Upgrader 的运行参数。
@@ -78,8 +81,9 @@ type Config struct {
 }
 
 type Upgrader struct {
-	cfg  Config
-	opMu sync.Mutex // 互斥保护并发 Switchover
+	drain *drainReader
+	cfg   Config
+	opMu  sync.Mutex // 互斥保护并发 Switchover
 }
 
 func NewUpgrader(cfg Config) *Upgrader {
@@ -119,7 +123,7 @@ func NewUpgrader(cfg Config) *Upgrader {
 	if cfg.Args == nil {
 		cfg.Args = append([]string(nil), os.Args[1:]...)
 	}
-	return &Upgrader{cfg: cfg}
+	return &Upgrader{cfg: cfg, drain: inheritedDrain(cfg.Log)}
 }
 
 // DownloadAndVerify 下载发布清单与签名，校验 Ed25519 签名，下载本机架构二进制并校验 SHA-256 与大小，
@@ -315,7 +319,7 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 	newBinSHA, _ := fileSHA256(newBinPath)
 	env := make([]string, 0, len(os.Environ())+8)
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
+		if strings.HasPrefix(kv, drainFDEnv+"=") || strings.HasPrefix(kv, EnvInheritedFDs+"=") ||
 			strings.HasPrefix(kv, EnvUpgradePipeFD+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeChild+"=") ||
 			strings.HasPrefix(kv, EnvUpgradeBinPath+"=") ||
@@ -346,13 +350,29 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 		env = append(env, EnvUpgradeDBInstanceID+"="+meta.DBInstanceID)
 	}
 
+	var parentDrain net.Conn
+	var childDrain *os.File
+	if u.cfg.Hooks.DrainTracker != nil {
+		parentDrain, childDrain, err = drainPair()
+		if err != nil {
+			u.cfg.Log.Warn("upgrade: drain channel unavailable", "err", err)
+		} else if parentDrain != nil {
+			defer parentDrain.Close()
+			env = append(env, fmt.Sprintf("%s=%d", drainFDEnv, 3+len(extraFiles)))
+			extraFiles = append(extraFiles, childDrain)
+		}
+	}
 	cmd := exec.Command(newBinPath, u.cfg.Args...)
 	cmd.Env = env
 	cmd.ExtraFiles = extraFiles
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	if err := cmd.Start(); err != nil {
+	startErr := cmd.Start()
+	if childDrain != nil {
+		_ = childDrain.Close()
+	}
+	if err := startErr; err != nil {
 		_ = pipeW.Close()
 		closeExported()
 		recoverOnEarlyErr()
@@ -457,6 +477,9 @@ func (u *Upgrader) SwitchoverWithMeta(ctx context.Context, newBinPath, targetVer
 	// 停止接受新连接，但保持已有 TCP 连接运行直到排空或超过 drain_timeout
 	if u.cfg.Hooks.StopAccepting != nil {
 		u.cfg.Hooks.StopAccepting()
+	}
+	if parentDrain != nil {
+		serveDrain(ctx, parentDrain, drainIdentity{os.Getpid(), generation}, u.cfg.Hooks.DrainTracker, u.cfg.Log)
 	}
 	u.drainConnections(ctx)
 

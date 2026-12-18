@@ -548,8 +548,24 @@ func (s *Server) handleListIPBlockCandidates(w http.ResponseWriter, r *http.Requ
 		s.serverError(w, r, "handleListIPBlockCandidates", err)
 		return
 	}
+	sources, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "candidate sources", err)
+		return
+	}
+	protected := sources.protected()
+	type candidate struct {
+		store.IPBlockCandidate
+		Protected bool `json:"protected,omitempty"`
+	}
+	out := make([]candidate, 0, len(items))
+	for _, item := range items {
+		pfx, _, e := store.NormalizeIPBlockPrefix(item.Prefix)
+		_, hit := findProtectedConflict(pfx, protected)
+		out = append(out, candidate{item, e == nil && hit})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":     items,
+		"items":     out,
 		"total":     total,
 		"page":      page,
 		"page_size": pageSize,

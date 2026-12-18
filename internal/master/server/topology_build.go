@@ -1706,14 +1706,9 @@ func indexTopologyServerIPs(g *topologyBuiltGraph, in topologyBuildInput, nodesB
 		byIP[addr] = append(byIP[addr], srcNodeID)
 	}
 
-	// 按服务器汇总所有启用转发的 SendThrough（供 GlobalServerPublicIPs 使用）
-	sendThroughsByNode := make(map[int64][]string)
 	for _, f := range in.Forwards {
 		if !f.Enabled {
 			continue
-		}
-		if st := strings.TrimSpace(f.SendThrough); st != "" {
-			sendThroughsByNode[f.NodeID] = append(sendThroughsByNode[f.NodeID], st)
 		}
 
 		var targetNodeID int64
@@ -1752,10 +1747,8 @@ func indexTopologyServerIPs(g *topologyBuiltGraph, in topologyBuildInput, nodesB
 	}
 
 	// 全局自有服务器显式/公网 IP + 外部入口 IP（不无条件纳入私网 LocalAddrs）
-	for _, n := range in.Nodes {
-		for _, a := range hub.CollectNodeSourceIPs(n, sessFor(n.ID), sendThroughsByNode[n.ID], false) {
-			g.GlobalServerPublicIPs[a] = true
-		}
+	for ip := range indexSources(in.Nodes, in.Forwards, in.Outbounds, in.ExtEntries, in.SessionAddrs, in.ExtResolvedIPs) {
+		g.GlobalServerPublicIPs[ip] = true
 	}
 	// 外部入口来源 IP 索引（含已停用入口：停用后外部服务器 nftables 仍可能继续转发，该 IP 依旧是外部服务器而非访客）
 	appendExtUnique := func(m map[int64]map[netip.Addr][]store.ExtEntry, key int64, addr netip.Addr, ee store.ExtEntry) {
@@ -2309,9 +2302,12 @@ func buildTopologySources(in topologyBuildInput, g *topologyBuiltGraph) topology
 				}
 
 				sk := sourceKey{Kind: "live", IP: srcIPStr}
+				if hasSrcIP && g.isOwnServerOrExtEntryIP(landingNodeID, srcAddr) {
+					sk = sourceKey{Kind: "unknown_relay"}
+				}
 				sa := ua.Sources[sk]
 				if sa == nil {
-					sa = &sourceAcc{Kind: "live", IP: srcIPStr, SubNodes: make(map[int64]struct{})}
+					sa = &sourceAcc{Kind: sk.Kind, IP: sk.IP, SubNodes: make(map[int64]struct{})}
 					ua.Sources[sk] = sa
 				}
 				sa.Conns++

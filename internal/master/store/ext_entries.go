@@ -1073,6 +1073,16 @@ func (s *Store) GetExtEntry(ctx context.Context, id int64) (ExtEntry, error) {
 
 // ListExtEntries 列出全部外部入口（按 id ASC）。
 func (s *Store) ListExtEntries(ctx context.Context) ([]ExtEntry, error) {
+	entries, err := s.ListExtEntryRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichExtEntries(ctx, entries)
+}
+
+// ListExtEntryRows includes disabled entries without joining subscriptions,
+// users or route chains. Source classification only needs host and source IPs.
+func (s *Store) ListExtEntryRows(ctx context.Context) ([]ExtEntry, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT id, inbound_id, forward_id, user_id, name, host, port, source_ips, enabled, remark, created_at, updated_at
 		   FROM ext_entries
@@ -1108,7 +1118,7 @@ func (s *Store) ListExtEntries(ctx context.Context) ([]ExtEntry, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.enrichExtEntries(ctx, out)
+	return out, nil
 }
 
 // ListExtEntriesByInbound 列出落地到指定入站的全部外部入口（含直接指向该入站及经中转转发链路到达该入站的外部入口）。

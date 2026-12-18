@@ -106,6 +106,15 @@ func (s *Server) handleCreateSubIPBan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "reason too long (max 256 chars)")
 		return
 	}
+	sources, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "ban sources", err)
+		return
+	}
+	if sources.classify(req.IP).SourceKind != "visitor" {
+		writeError(w, http.StatusConflict, "protected_ip", "不能屏蔽中转服务器或外部入口地址")
+		return
+	}
 	ban, err := s.subSec.ManualBan(r.Context(), req.IP, req.DurationMin, req.Reason, admin.Username)
 	if err != nil {
 		if errors.Is(err, errSubSecInvalidInput) {

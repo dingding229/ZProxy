@@ -133,6 +133,7 @@ export const ipBlockLookupResponseSchema = z.object({
   kicks: z.array(kickedIPItemSchema).nullish().transform((v) => v ?? []),
   candidates: z.array(ipBlockCandidateSchema).nullish().transform((v) => v ?? []),
   allow: z.string().default(''),
+  protected: z.boolean().optional(),
   known_users: z.array(ipListUserRefSchema).nullish().transform((v) => v ?? []),
   asn: ipListASNItemSchema.nullish().transform((v) => v ?? null),
 })

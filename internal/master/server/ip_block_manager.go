@@ -51,11 +51,12 @@ type failWindowState struct {
 }
 
 type ipBlockManager struct {
-	cfg   *config.Config
-	store *store.Store
-	hub   *hub.Hub
-	log   *slog.Logger
-	now   func() time.Time
+	sources func(context.Context, []store.Node) (sourceIndex, error)
+	cfg     *config.Config
+	store   *store.Store
+	hub     *hub.Hub
+	log     *slog.Logger
+	now     func() time.Time
 
 	revMu   sync.Mutex
 	lastRev int64
@@ -559,6 +560,16 @@ func (m *ipBlockManager) pushSingleNode(ctx context.Context, nid int64) {
 
 	settings := m.store.LoadIPBlockSettings(ctx)
 	extEntries, _ := m.store.ListEnabledExtEntrySourceIPs(ctx)
+	if m.sources != nil {
+		idx, err := m.sources(ctx, allNodes)
+		if err != nil {
+			m.log.Error("load protected sources failed", "err", err)
+			return
+		}
+		for ip := range idx {
+			settings.Whitelist = append(settings.Whitelist, ip.String())
+		}
+	}
 	allow := buildAllowList(settings, allNodes, extEntries...)
 	now := m.now().Unix()
 
@@ -673,6 +684,18 @@ func (m *ipBlockManager) buildProtectedPrefixes(ctx context.Context, settings st
 					}
 				}
 			}
+		}
+	}
+	if m.sources != nil {
+		idx, err := m.sources(ctx, nodes)
+		if err != nil {
+			m.log.Error("protected source lookup failed", "err", err)
+			// Fail closed rather than installing a block that may lock out a relay.
+			for _, ip := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+				list = append(list, protectedPrefix{prefix: netip.PrefixFrom(ip, 0), label: "服务器地址保护检查失败，请稍后重试"})
+			}
+		} else {
+			list = append(list, idx.protected()...)
 		}
 	}
 	for _, w := range settings.Whitelist {

@@ -27,6 +27,9 @@ export const connInfoSchema = z.object({
   user_id: z.number().int(),
   inbound_tag: z.string(),
   network: z.string(), // "tcp" | "udp"
+  source_kind: z.enum(['visitor', 'relay_server', 'ext_entry', 'unknown']).optional(),
+  source_node_id: z.number().int().optional(),
+  source_name: z.string().optional(),
   source: z.string(),
   destination: z.string().optional().default(''),
   start: z.number().int(),
@@ -35,6 +38,7 @@ export const connInfoSchema = z.object({
   target_scope: z.enum(['conn', 'user']).optional(),
   targets: z.array(connTargetSchema).optional(),
   targets_truncated: z.boolean().optional(),
+  draining: z.boolean().optional(),
   upstream_local: z.string().optional(),
   merge_reason: z.string().optional(),
   is_forward: z.boolean().optional(),
@@ -49,7 +53,7 @@ export const aggregatedConnSchema = connInfoSchema.extend({
   node_id: z.number().int(),
   via: z.array(z.object({
     node_id: z.number().int(), id: z.string(), node_name: z.string(),
-    forward_id: z.number().int(), forward_name: z.string(),
+    forward_id: z.number().int(), forward_name: z.string(), draining: z.boolean().optional(),
   })).optional(),
 })
 export type AggregatedConn = z.infer<typeof aggregatedConnSchema>

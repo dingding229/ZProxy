@@ -180,6 +180,9 @@ export const updateForwardRequestSchema = z.object({
 export type UpdateForwardRequest = z.infer<typeof updateForwardRequestSchema>
 
 export const forwardConnLogSchema = z.object({
+  source_kind: z.enum(['visitor', 'relay_server', 'ext_entry', 'unknown']).optional(),
+  source_node_id: z.number().int().optional(),
+  source_name: z.string().optional(),
   id: z.number().int(),
   ts: z.number().int(),
   forward_id: z.number().int(),

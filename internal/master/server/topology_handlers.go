@@ -149,9 +149,9 @@ func (s *Server) loadTopologyBuildInput(ctx context.Context, includeSources bool
 	mgr := s.ensureTopologyManager()
 	snap := mgr.acquireConnSnapshot(ctx, s, nodeNameByID)
 
-	// 对未配置 source_ips 且 host 为域名的外部入口（含已停用入口）读取/刷新 DNS 缓存：
+	// 服务器和外部入口共用异步 DNS 缓存和首次等待预算。
 	// 首次未缓存域名统一最多等待 500ms，过期返回旧值后台刷新，无域名型入口零等待。
-	extResolvedIPs := mgr.resolveExtHostsForTopology(ctx, s.baseCtx, extEntries)
+	extResolvedIPs := mgr.resolveExtHostsForTopology(ctx, s.baseCtx, sourceHosts(nodes, extEntries))
 
 	// 取出当前有效的手动立即检测结果快照（只读，不写告警）
 	manualProbes := make(map[string]topologyManualProbe)

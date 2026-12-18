@@ -35,6 +35,8 @@ func parseForwardConnTag(tag string) (forwardID int64, offset int, hasOffset boo
 // connEnrichment 是主控在连接查询接口中附加的只读展示字段（INBSORT-E）。
 // 不修改 wire.ConnInfo.UserID，不影响在线人数、IP 上限、流量计费与断开连接提交值。
 type connEnrichment struct {
+	sourceInfo
+	Draining       bool   `json:"draining,omitempty"`
 	IsForward      bool   `json:"is_forward,omitempty"`
 	ForwardID      int64  `json:"forward_id,omitempty"`
 	ForwardName    string `json:"forward_name,omitempty"`

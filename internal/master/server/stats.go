@@ -506,7 +506,19 @@ func (s *Server) handleListAllConns(w http.ResponseWriter, r *http.Request) {
 				conns[i].connEnrichment = enriched[i]
 			}
 		}
+		for i := range conns {
+			conns[i].Draining = strings.HasPrefix(conns[i].ID, "drain-")
+		}
 		conns = routes.merge(conns)
+		if routes != nil {
+			for i := range conns {
+				conns[i].sourceInfo = routes.sources.classify(conns[i].Source)
+			}
+		} else {
+			for i := range conns {
+				conns[i].SourceKind = "unknown"
+			}
+		}
 		if userID > 0 || nodeID > 0 {
 			filtered := conns[:0]
 			for _, c := range conns {
@@ -598,12 +610,19 @@ func (s *Server) handleNodeConns(w http.ResponseWriter, r *http.Request) {
 	for i := range nids {
 		nids[i] = nodeID
 	}
+	sources, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "handleNodeConns sources", err)
+		return
+	}
 	enriched := s.enrichConnections(r.Context(), nids, resp.Conns)
 	views := targetViews(nodeID, node.CapabilitiesJSON, resp)
 	var shared []connTargetView
 	outConns := make([]enrichedConnDTO, 0, len(resp.Conns))
 	for i, c := range resp.Conns {
 		e := enriched[i]
+		e.sourceInfo = sources.classify(c.Source)
+		e.Draining = strings.HasPrefix(c.ID, "drain-")
 		if userID > 0 && c.UserID != userID && e.ResolvedUserID != userID {
 			continue
 		}

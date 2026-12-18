@@ -162,6 +162,7 @@ func (c *Client) handleMessage(
 			c.log.Warn("decode conn.kill failed", "err", err)
 			return
 		}
+		c.upgrader.KillDraining(req)
 		if c.mgr != nil {
 			if len(req.IDs) > 0 {
 				c.mgr.Tracker().Kill(req.IDs...)
@@ -428,6 +429,7 @@ func (c *Client) handleConnList(sessCtx context.Context, wg *sync.WaitGroup, env
 			resp.Targets, resp.TargetsTruncated = c.mgr.SnellTargets(snellRows)
 			targets = time.Since(phase)
 		}
+		resp.Conns = append(resp.Conns, c.upgrader.DrainingConns(req.UserID)...)
 		writeStart := time.Now()
 		if err := writeMsg(sessCtx, wire.TypeConnListResp, env.ID, resp); err != nil && sessCtx.Err() == nil {
 			c.log.Warn("send conn.list.resp failed", "err", err)

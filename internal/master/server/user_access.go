@@ -40,6 +40,7 @@ func loadAccessLogKeepDays(ctx context.Context, st *store.Store) int {
 }
 
 type userAccessEntryDTO struct {
+	sourceInfo
 	Time        int64  `json:"time"`
 	NodeID      int64  `json:"node_id"`
 	NodeName    string `json:"node_name"`
@@ -320,6 +321,10 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 	}
 
 	// group_by == "none"
+	sources, err := s.sourceIndex(ctx, nodes)
+	if err != nil {
+		return userAccessResponseDTO{}, err
+	}
 	var allEntries []userAccessEntryDTO
 	singleNodeNextCursor := ""
 	for _, r := range results {
@@ -337,6 +342,7 @@ func (s *Server) queryUserAccess(ctx context.Context, userID int64, p userAccess
 				inbName = e.Inbound
 			}
 			allEntries = append(allEntries, userAccessEntryDTO{
+				sourceInfo:  sources.classify(e.Source),
 				Time:        e.Time,
 				NodeID:      r.nodeID,
 				NodeName:    nodeName,

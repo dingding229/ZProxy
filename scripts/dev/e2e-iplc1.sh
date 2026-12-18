@@ -9,9 +9,9 @@
 #      - 落地节点未设 relay_address 时，中转目标自动使用 address:public_port (ENTRY_IP:21080) 并连通；
 #      - 落地节点设置 relay_address=IPLC_AGENT_IP 后，中转目标自动切为 relay_address:listen_port (IPLC_AGENT_IP:11080) 并连通。
 #   3. 出口 IP（egress_ips）：
-#      - 中转节点 address 设为外部入口 IP（≠ 容器实际出口 IP RELAY_AGENT_IP），落地节点封禁 RELAY_AGENT_IP；
+#      - 中转服务器会话地址受保护；独立出口容器模拟未上报的出口 IP；
 #      - 未填 egress_ips 时封禁生效，经中转的流量被落地节点拦截；
-#      - 填写 egress_ips=RELAY_AGENT_IP 后自动进入落地白名单并放行，且该出口 IP 受保护无法被再次手动封禁。
+#      - 填写 egress_ips=EGRESS_IP 后自动进入落地白名单并放行，且该出口 IP 受保护无法被再次手动封禁。
 ZPROXY_SLOT_AWARE=1
 source "$(dirname "$0")/env.sh"
 
@@ -19,6 +19,7 @@ ADMIN_PASS="zproxy-iplc1-pass-2026"
 IPLC_NET="zproxy-iplc1-net-s${ZPROXY_SLOT}"
 IPLC_MASTER="zproxy-iplc1-master-s${ZPROXY_SLOT}"
 IPLC_ENTRY="zproxy-iplc1-entry-s${ZPROXY_SLOT}"
+EGRESS_CONT="zproxy-iplc1-egress-s${ZPROXY_SLOT}"
 IPLC_AGENT="zproxy-iplc1-agent-iplc-s${ZPROXY_SLOT}"
 RELAY_AGENT="zproxy-iplc1-agent-relay-s${ZPROXY_SLOT}"
 IPLC_UPSTREAM="zproxy-iplc1-upstream-s${ZPROXY_SLOT}"
@@ -42,7 +43,7 @@ RELAY_LISTEN_PORT=18080
 RELAY_PUBLIC_PORT=28080
 
 cleanup() {
-  remote "docker rm -f $RELAY_AGENT $IPLC_AGENT $IPLC_ENTRY $IPLC_UPSTREAM $IPLC_MASTER >/dev/null 2>&1 || true"
+  remote "docker rm -f $EGRESS_CONT $RELAY_AGENT $IPLC_AGENT $IPLC_ENTRY $IPLC_UPSTREAM $IPLC_MASTER >/dev/null 2>&1 || true"
   remote "docker network rm $IPLC_NET >/dev/null 2>&1 || true"
 }
 trap cleanup EXIT
@@ -190,7 +191,7 @@ remote "docker run -d --name $IPLC_AGENT --network $IPLC_NET --ip $IPLC_AGENT_IP
   -v \$(pwd)/$IPLC_DATA/agent-iplc-data:/var/lib/zproxy-agent \
   zproxy-dev-agent:local /usr/local/bin/zproxy-agent -c /etc/zproxy-agent/config.yaml >/dev/null"
 
-remote "docker run -d --name $RELAY_AGENT --network $IPLC_NET --ip $RELAY_AGENT_IP \
+remote "docker run -d --name $RELAY_AGENT --network $IPLC_NET --cap-add NET_ADMIN --ip $RELAY_AGENT_IP \
   -v \$(pwd)/$ZPROXY_BIN_DIR/zproxy-agent-linux-\${ZPROXY_ARCH:-amd64}:/usr/local/bin/zproxy-agent:ro \
   -v \$(pwd)/$IPLC_DATA/agent-relay/config.yaml:/etc/zproxy-agent/config.yaml:ro \
   -v \$(pwd)/$IPLC_DATA/agent-relay-data:/var/lib/zproxy-agent \
@@ -256,9 +257,30 @@ RESP_DIRECT_RELAY="$(probe_socks5 "$RELAY_AGENT_IP" "$RELAY_LISTEN_PORT" "$SOCKS
 [ "$RESP_DIRECT_RELAY" = "iplc-ok" ] || fail "unexpected direct relay response: $RESP_DIRECT_RELAY"
 
 echo "[7/7] Verifying egress_ips blocks when unset and allows + protects when set..."
-# 未填 egress_ips 时，在落地节点封禁中转节点的真实出口 IP (RELAY_AGENT_IP) 应成功且拦截流量
+# SRCFIX: the Agent's actual session IP is known even with egress_ips unset.
+KNOWN_CODE="$(remote "curl -sS -o $IPLC_DATA/known.out -w '%{http_code}' -b $IPLC_DATA/admin.cookie -H 'Content-Type: application/json' \
+  -H 'X-ZProxy-Request: 1' -d '{\"prefixes\":[\"$RELAY_AGENT_IP\"],\"node_ids\":[$IPLC_NODE_ID]}' $IPLC_URL/api/ip-blocks")"
+[ "$KNOWN_CODE" = 409 ] || fail "expected session IP to be protected, got $KNOWN_CODE"
+remote "grep -q protected_ip $IPLC_DATA/known.out" || fail "missing session IP protection reason"
+
+# Use a separate egress socket not registered with Master. Redirect only this
+# fixture's landing port, inside the isolated relay container's network namespace.
+remote "docker run -d --name $EGRESS_CONT --network $IPLC_NET alpine:3.21 sh -c 'apk add --no-cache socat >/dev/null && exec socat TCP-LISTEN:${LISTEN_PORT},fork,reuseaddr TCP:${IPLC_AGENT_IP}:${LISTEN_PORT}' >/dev/null"
+EGRESS_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $EGRESS_CONT")"
+remote "docker exec $EGRESS_CONT sh -ec 'for i in \$(seq 1 30); do pgrep -x socat >/dev/null && exit 0; sleep 1; done; exit 1'" || fail "egress not ready"
+remote "docker exec -i $RELAY_AGENT nft -f - <<'NFT'
+table ip zproxy_srcfix {
+  chain output {
+    type nat hook output priority -100; policy accept;
+    ip daddr $IPLC_AGENT_IP tcp dport $LISTEN_PORT dnat to $EGRESS_IP:$LISTEN_PORT
+  }
+}
+NFT" || fail "fixture egress redirect failed"
+RESP_UNKNOWN_EGRESS="$(probe_socks5 "$RELAY_AGENT_IP" "$RELAY_LISTEN_PORT" "$SOCKS_USER" "$SOCKS_PASS")" || fail "relay connect via relay_address:listen_port failed"
+[ "$RESP_UNKNOWN_EGRESS" = "iplc-ok" ] || fail "unexpected direct relay response: $RESP_UNKNOWN_EGRESS"
+
 BLK_CODE="$(remote "curl -sS -o $IPLC_DATA/blk.out -w '%{http_code}' -b $IPLC_DATA/admin.cookie -H 'Content-Type: application/json' \
-  -d '{\"prefixes\":[\"$RELAY_AGENT_IP\"],\"node_ids\":[$IPLC_NODE_ID],\"remark\":\"iplc-egress-test\"}' \
+  -d '{\"prefixes\":[\"$EGRESS_IP\"],\"node_ids\":[$IPLC_NODE_ID],\"remark\":\"iplc-egress-test\"}' \
   $IPLC_URL/api/ip-blocks")"
 [ "$BLK_CODE" = "200" ] || [ "$BLK_CODE" = "201" ] || fail "expected block on unset egress IP to succeed, got HTTP $BLK_CODE: $(remote "cat $IPLC_DATA/blk.out")"
 
@@ -271,11 +293,11 @@ for _ in $(seq 1 15); do
   fi
   sleep 1
 done
-[ "$BLOCKED" = "1" ] || fail "expected relay traffic from $RELAY_AGENT_IP to be blocked before egress_ips is set"
+[ "$BLOCKED" = "1" ] || fail "expected relay traffic from $EGRESS_IP to be blocked before egress_ips is set"
 
-# 给中转节点填写 egress_ips=RELAY_AGENT_IP -> 自动进入落地节点白名单，流量恢复放行
+# 给中转节点填写 egress_ips=EGRESS_IP -> 自动进入落地节点白名单，流量恢复放行
 remote "curl -fsS -X PUT -b $IPLC_DATA/admin.cookie -H 'Content-Type: application/json' \
-  -d '{\"egress_ips\":\"$RELAY_AGENT_IP\"}' $IPLC_URL/api/nodes/$RELAY_NODE_ID >/dev/null"
+  -d '{\"egress_ips\":\"$EGRESS_IP\"}' $IPLC_URL/api/nodes/$RELAY_NODE_ID >/dev/null"
 
 ALLOWED=0
 for _ in $(seq 1 15); do
@@ -285,11 +307,11 @@ for _ in $(seq 1 15); do
   fi
   sleep 1
 done
-[ "$ALLOWED" = "1" ] || fail "expected relay traffic from $RELAY_AGENT_IP to be allowed after setting egress_ips"
+[ "$ALLOWED" = "1" ] || fail "expected relay traffic from $EGRESS_IP to be allowed after setting egress_ips"
 
 # 再次尝试手动封禁该出口 IP 应被保护列表拒绝（409 protected_ip）
 PROT_CODE="$(remote "curl -sS -o $IPLC_DATA/prot.out -w '%{http_code}' -b $IPLC_DATA/admin.cookie -H 'Content-Type: application/json' \
-  -d '{\"prefixes\":[\"$RELAY_AGENT_IP\"],\"node_ids\":[$IPLC_NODE_ID],\"remark\":\"should-be-protected\"}' \
+  -d '{\"prefixes\":[\"$EGRESS_IP\"],\"node_ids\":[$IPLC_NODE_ID],\"remark\":\"should-be-protected\"}' \
   $IPLC_URL/api/ip-blocks")"
 [ "$PROT_CODE" = "409" ] || fail "expected 409 protected_ip for egress_ips, got HTTP $PROT_CODE: $(remote "cat $IPLC_DATA/prot.out")"
 remote "grep -q 'protected_ip' $IPLC_DATA/prot.out" || fail "expected protected_ip error body, got: $(remote "cat $IPLC_DATA/prot.out")"

@@ -64,6 +64,7 @@ type onlineIPManager struct {
 	nodeSentRev    map[int64]int64     // nodeID -> 主控已成功送达的策略版本
 	nodeSentAt     map[int64]time.Time // nodeID -> 上次送达该策略版本的时间（用于退避重发）
 
+	relayDNS      func(context.Context, []store.Node, []store.ExtEntrySourceIPs) map[string][]netip.Addr
 	relayCacheMu  sync.Mutex
 	relayCacheTTL time.Duration
 	relayCacheAt  time.Time
@@ -415,6 +416,17 @@ func CollectNodeSourceIPs(
 	return out
 }
 
+// SetRelayDNS shares the topology resolver without widening per-server IP policies.
+func (h *Hub) SetRelayDNS(fn func(context.Context, []store.Node, []store.ExtEntrySourceIPs) map[string][]netip.Addr) {
+	if h == nil || h.onlineIP == nil {
+		return
+	}
+	h.onlineIP.relayCacheMu.Lock()
+	h.onlineIP.relayDNS = fn
+	h.onlineIP.relayCacheAt = time.Time{}
+	h.onlineIP.relayCacheMu.Unlock()
+}
+
 // InvalidateRelaySourceIPCache 清除转发来源 IP 映射缓存（供单测或转发/节点变更后主动刷新）。
 func (h *Hub) InvalidateRelaySourceIPCache() {
 	if h == nil || h.onlineIP == nil {
@@ -473,6 +485,20 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 		nodeByID[nodes[i].ID] = &nodes[i]
 	}
 
+	h.onlineIP.relayCacheMu.Lock()
+	resolve := h.onlineIP.relayDNS
+	h.onlineIP.relayCacheMu.Unlock()
+	var resolved map[string][]netip.Addr
+	if resolve != nil {
+		resolved = resolve(ctx, nodes, extEntries)
+	}
+	addResolved := func(dst map[string]struct{}, host string) {
+		for _, ip := range resolved[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))] {
+			if ip.IsValid() && !ip.IsLoopback() && !ip.IsUnspecified() {
+				dst[ip.Unmap().String()] = struct{}{}
+			}
+		}
+	}
 	sessMap := h.SnapshotSessionAddrs()
 
 	for _, f := range forwards {
@@ -501,6 +527,8 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 		if ss, ok := sessMap[f.NodeID]; ok {
 			sessPtr = &ss
 		}
+		addResolved(dst, relayNode.Address)
+		addResolved(dst, relayNode.RelayAddress)
 		for _, a := range CollectNodeSourceIPs(*relayNode, sessPtr, []string{f.SendThrough}, allowPrivateLocal) {
 			dst[a.String()] = struct{}{}
 		}
@@ -522,6 +550,7 @@ func (h *Hub) computeRelaySourceIPsByTarget(ctx context.Context) map[int64]map[s
 			out[ee.TargetNodeID] = dst
 		}
 		addExtIP(dst, ee.Host)
+		addResolved(dst, ee.Host)
 		for _, ip := range ee.SourceIPs {
 			addExtIP(dst, ip)
 		}

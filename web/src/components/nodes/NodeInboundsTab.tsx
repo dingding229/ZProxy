@@ -1,4 +1,4 @@
-import { ConnDestination, ConnTable, ConnTraffic } from '@/components/ConnDisplay'
+import { ConnSource, ConnDestination, ConnTable, ConnTraffic } from '@/components/ConnDisplay'
 import { forwardHint } from '@/lib/connDisplay'
 import { useMemo } from 'react'
 import { Link } from '@tanstack/react-router'
@@ -252,6 +252,7 @@ export function NodeInboundsTab({
                     <TableRow key={c.id}>
                       <TableCell title={formatConnUserDisplay(c, userNameMap)} className="truncate font-semibold">
                         {formatConnUserDisplay(c, userNameMap)}
+                        <ConnSource conn={c} />
                       </TableCell>
                       <TableCell title={c.forward_name || connInboundLabelMap.get(c.inbound_tag) || c.inbound_tag} className="truncate">
                         {c.is_forward ? (
@@ -332,6 +333,7 @@ export function NodeInboundsTab({
                       </span>
                     )}
                   </div>
+                  <ConnSource conn={c} />
                   <ConnDestination
                     groups={connsQ.data?.target_groups}
                     conn={c}

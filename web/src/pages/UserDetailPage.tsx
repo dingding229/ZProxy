@@ -1,3 +1,4 @@
+import { infrastructureLabel } from '@/lib/connDisplay'
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowLeft, Pencil, Power, Trash2, Users } from 'lucide-react'
@@ -412,7 +413,7 @@ export function UserDetailPage({ userId }: { userId: number }) {
         title="断开此连接"
         description={
           killingConn
-            ? `确定断开连接 ${killingConn.destination || killingConn.id}（来源 ${killingConn.source}）${killingConn.via?.length ? '及沿途转发' : ''}吗？`
+            ? `确定断开连接 ${killingConn.destination || killingConn.id}（来源 ${infrastructureLabel(killingConn) || killingConn.source}）${killingConn.via?.length ? '及沿途转发' : ''}吗？`
             : ''
         }
         confirmLabel="确认断开"

@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { listUserAccess } from '@/api/users'
 import type { AggregatedConn, ConnInfo, ConnTargetGroup, Inbound } from '@/api/types'
-import { liveTargetSummary, pathLabel, recentTargets } from '@/lib/connDisplay'
+import { infrastructureLabel, liveTargetSummary, pathLabel, recentTargets } from '@/lib/connDisplay'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -116,4 +116,17 @@ function Targets({ user, node, tag }: { user: number; node: number; tag: string 
       </div>)}
     </div>}
   </div>
+}
+
+export function ConnSource({ conn, children }: { conn: ConnInfo; children?: ReactNode }) {
+  const label = infrastructureLabel(conn)
+  return <>
+    {label ? (
+      <Tooltip className="flex max-w-full min-w-0" contentClassName="break-words [overflow-wrap:anywhere]"
+        content={`${label}。未能对应到真实访客：例如该中转服务器刚升级 Agent，升级前建立的连接由旧进程继续转发，默认最长 10 分钟后结束；或经过未安装 Agent 的外部服务器。`}>
+        <span tabIndex={0} className="block min-w-0 cursor-help truncate text-xs text-muted-foreground">{label}</span>
+      </Tooltip>
+    ) : children}
+    {conn.draining && <span className="block text-[11px] text-muted-foreground" title="升级前的连接仍由旧 Agent 转发，可正常断开">升级排空中</span>}
+  </>
 }

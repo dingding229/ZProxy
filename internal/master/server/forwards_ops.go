@@ -554,7 +554,7 @@ func (s *Server) handleForwardConnLogs(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, "handleForwardConnLogs", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+	s.writeForwardLogs(w, r, logs)
 }
 
 func (s *Server) handleAllForwardConnLogs(w http.ResponseWriter, r *http.Request) {
@@ -591,5 +591,22 @@ func (s *Server) handleAllForwardConnLogs(w http.ResponseWriter, r *http.Request
 		s.serverError(w, r, "handleAllForwardConnLogs", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+	s.writeForwardLogs(w, r, logs)
+}
+
+func (s *Server) writeForwardLogs(w http.ResponseWriter, r *http.Request, logs []store.ForwardConnLog) {
+	idx, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "forward sources", err)
+		return
+	}
+	type logDTO struct {
+		store.ForwardConnLog
+		sourceInfo
+	}
+	out := make([]logDTO, 0, len(logs))
+	for _, entry := range logs {
+		out = append(out, logDTO{entry, idx.classify(entry.Source)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": out})
 }

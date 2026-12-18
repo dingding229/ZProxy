@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -322,7 +323,7 @@ type UserIPDailyRow struct {
 }
 
 // QueryUserIPDaily 查询用户连接 IP 明细（支持用户、IP 精确/前缀过滤与分页）。
-func (s *Store) QueryUserIPDaily(ctx context.Context, fromDay, toDay, userID int64, ipFilter string, limit, offset int) ([]UserIPDailyRow, int, error) {
+func (s *Store) QueryUserIPDaily(ctx context.Context, fromDay, toDay, userID int64, ipFilter string, limit, offset int, excluded ...string) ([]UserIPDailyRow, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -338,6 +339,15 @@ func (s *Store) QueryUserIPDaily(ctx context.Context, fromDay, toDay, userID int
 	if userID > 0 {
 		where += ` AND d.user_id = ?`
 		args = append(args, userID)
+	}
+	// Exclude infrastructure before computing either count or pagination.
+	if len(excluded) > 0 {
+		raw, err := json.Marshal(excluded)
+		if err != nil {
+			return nil, 0, fmt.Errorf("encode protected IPs: %w", err)
+		}
+		where += ` AND d.ip NOT IN (SELECT value FROM json_each(?))`
+		args = append(args, string(raw))
 	}
 	ipFilter = strings.ToLower(strings.TrimSpace(ipFilter))
 	if ipFilter != "" {

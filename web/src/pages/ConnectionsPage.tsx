@@ -1,5 +1,5 @@
-import { ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
-import { forwardHint, pathLabel, sessionCountBeforeMerge } from '@/lib/connDisplay'
+import { ConnSource, ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
+import { forwardHint, pathLabel, sessionCountBeforeMerge, infrastructureLabel } from '@/lib/connDisplay'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -145,7 +145,7 @@ export function ConnectionsPage() {
     return base.filter((c) => {
       const protoLabel = c.protocol ? getProtocolMeta(c.protocol).label : c.is_forward ? '转发' : ''
       const userLabel = formatConnUserDisplay(c, userNameMap)
-      return `${pathLabel(c)} ${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.forward_name ?? ''} ${c.nodeName} ${userLabel} ${c.protocol ?? ''} ${protoLabel}`
+      return `${pathLabel(c)} ${c.source_name ?? ''} ${c.source} ${c.destination} ${c.inbound_tag} ${c.inboundName} ${c.forward_name ?? ''} ${c.nodeName} ${userLabel} ${c.protocol ?? ''} ${protoLabel}`
         .toLowerCase()
         .includes(q)
     })
@@ -198,7 +198,7 @@ export function ConnectionsPage() {
     const destPart = conn.destination ? `（${conn.destination}）` : ''
     setConfirmKill({
       title: '断开实时连接',
-      desc: `确定强制断开服务器「${conn.nodeName}」上的连接 ${conn.id}${destPart}${conn.via?.length ? `及沿途 ${conn.via.length} 跳转发` : ''}吗？`,
+      desc: `确定强制断开服务器「${conn.nodeName}」上的连接 ${conn.draining ? (infrastructureLabel(conn) || '（升级排空中）') : conn.id}${destPart}${conn.via?.length ? `及沿途 ${conn.via.length} 跳转发` : ''}吗？`,
       targets: [conn],
     })
   }
@@ -452,17 +452,19 @@ export function ConnectionsPage() {
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-col items-start gap-1">
-                            <IpWithGeo ip={c.source} className="w-full" />
-                            {extractIPHost(c.source) && (
-                              <button
-                                type="button"
-                                onClick={() => setBlockSourceIP(extractIPHost(c.source))}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive-soft"
-                              >
-                                <ShieldBan className="size-3" />
-                                屏蔽此 IP
-                              </button>
-                            )}
+                            <ConnSource conn={c}>
+                              <IpWithGeo ip={c.source} className="w-full" />
+                              {extractIPHost(c.source) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBlockSourceIP(extractIPHost(c.source))}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive-soft"
+                                >
+                                  <ShieldBan className="size-3" />
+                                  屏蔽此 IP
+                                </button>
+                              )}
+                            </ConnSource>
                           </div>
                         </TableCell>
                         <TableCell>
@@ -530,18 +532,20 @@ export function ConnectionsPage() {
                       inbound={inboundByTag.get(`${c.node_id}:${c.inbound_tag}`)}
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
-                      <IpWithGeo ip={c.source} inline />
-                      {extractIPHost(c.source) && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          className="text-destructive hover:text-destructive"
-                          onClick={() => setBlockSourceIP(extractIPHost(c.source))}
-                        >
-                          <ShieldBan className="size-3" />
-                          屏蔽此 IP
-                        </Button>
-                      )}
+                      <ConnSource conn={c}>
+                        <IpWithGeo ip={c.source} inline />
+                        {extractIPHost(c.source) && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => setBlockSourceIP(extractIPHost(c.source))}
+                          >
+                            <ShieldBan className="size-3" />
+                            屏蔽此 IP
+                          </Button>
+                        )}
+                      </ConnSource>
                     </div>
                     <div className="tabular-mono flex items-center justify-between text-[12px] text-muted-foreground">
                       <span>

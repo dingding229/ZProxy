@@ -70,6 +70,7 @@ export const ipBlockCandidateUserSchema = z.object({
 export type IPBlockCandidateUser = z.output<typeof ipBlockCandidateUserSchema>
 
 export const ipBlockCandidateSchema = z.object({
+  protected: z.boolean().optional(),
   id: z.number(),
   prefix: z.string(),
   node_id: z.number().default(0),

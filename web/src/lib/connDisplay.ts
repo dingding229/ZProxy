@@ -58,3 +58,12 @@ export function liveTargetSummary(conn: ConnInfo, node: number, groups?: ConnTar
 export function sessionCountBeforeMerge(rows: AggregatedConn[]) {
   return rows.reduce((sum, row) => sum + 1 + (row.via?.length ?? 0), 0)
 }
+
+export function infrastructureLabel(c: Pick<ConnInfo, 'source_kind' | 'source_name' | 'source_node_id'>) {
+  switch (c.source_kind) {
+    case 'relay_server': return `中转服务器 ${c.source_name || (c.source_node_id ? `#${c.source_node_id}` : '')}`.trim()
+    case 'ext_entry': return `外部入口 ${c.source_name || ''}`.trim()
+    case 'unknown': return '来源待确认'
+    default: return ''
+  }
+}

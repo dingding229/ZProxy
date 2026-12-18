@@ -68,7 +68,12 @@ func (s *Server) handleGetUserOnlineIPs(w http.ResponseWriter, r *http.Request) 
 		nodeNameByID[n.ID] = n.Name
 	}
 
-	rawIPs := s.hub.ListUserOnlineIPs(ctx, userID)
+	sources, err := s.sourceIndex(ctx, nodes)
+	if err != nil {
+		s.serverError(w, r, "online sources", err)
+		return
+	}
+	rawIPs := sources.onlineVisitors(s.hub.ListUserOnlineIPs(ctx, userID))
 	ipStrs := make([]string, 0, len(rawIPs))
 	for _, item := range rawIPs {
 		ipStrs = append(ipStrs, item.IP)
@@ -167,6 +172,15 @@ func (s *Server) handleKickUserOnlineIP(w http.ResponseWriter, r *http.Request) 
 		durSec = 86400
 	}
 
+	sources, err := s.sourceIndex(ctx, nil)
+	if err != nil {
+		s.serverError(w, r, "kick sources", err)
+		return
+	}
+	if sources.classify(ip).SourceKind != "visitor" {
+		writeError(w, http.StatusConflict, "protected_ip", "不能踢出或屏蔽中转服务器或外部入口地址")
+		return
+	}
 	s.hub.KickUserIP(ctx, userID, ip, durSec)
 	s.audit(ctx, admin.Username, "user.kick_ip", u.Name, map[string]any{
 		"user_id":      u.ID,

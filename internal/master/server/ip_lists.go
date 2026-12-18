@@ -618,10 +618,15 @@ func (s *Server) handlePreviewIPList(w http.ResponseWriter, r *http.Request) {
 	compiled := iplist.CompileFromPrefixes(built.V4Prefixes, built.V6Prefixes)
 
 	// 1. 当前在线且落在名单内的 IP 数
+	sources, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "preview sources", err)
+		return
+	}
 	onlineHits := 0
 	if s.hub != nil {
 		for _, ip := range s.hub.ListAllOnlineSourceIPs(r.Context()) {
-			if compiled.Contains(ip) {
+			if _, infra := sources[ip.Unmap()]; !infra && compiled.Contains(ip) {
 				onlineHits++
 			}
 		}
@@ -639,7 +644,7 @@ func (s *Server) handlePreviewIPList(w http.ResponseWriter, r *http.Request) {
 		if aerr != nil {
 			continue
 		}
-		if compiled.Contains(addr) {
+		if _, infra := sources[addr.Unmap()]; !infra && compiled.Contains(addr) {
 			if _, exists := matchedUsers[row.UserID]; !exists {
 				name := row.UserName
 				if name == "" {

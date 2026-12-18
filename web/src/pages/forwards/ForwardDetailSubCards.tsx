@@ -1,3 +1,5 @@
+import { ConnSource } from '@/components/ConnDisplay'
+import { infrastructureLabel } from '@/lib/connDisplay'
 import { Link } from '@tanstack/react-router'
 import type { AggregatedConn, Forward, ForwardConnLog, TargetHealth } from '@/api/types'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
@@ -228,7 +230,7 @@ export function ForwardLiveAndLogsCards({
                   const dur = Math.max(0, Math.floor(Date.now() / 1000) - c.start)
                   return (
                     <TableRow key={c.id}>
-                      <TableCell className="tabular-mono whitespace-nowrap">{c.source}</TableCell>
+                      <TableCell className="tabular-mono whitespace-nowrap"><ConnSource conn={c}>{c.source}</ConnSource></TableCell>
                       <TableCell className="whitespace-nowrap">
                         <Badge>{c.network.toUpperCase()}</Badge>
                       </TableCell>
@@ -263,7 +265,7 @@ export function ForwardLiveAndLogsCards({
             liveConns.map((c) => (
               <div key={c.id} className="rounded-[8px] border border-border bg-muted p-3 text-[12px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="tabular-mono font-semibold">{c.source}</span>
+                  <span className="tabular-mono font-semibold"><ConnSource conn={c}>{c.source}</ConnSource></span>
                   <Badge>{c.network.toUpperCase()}</Badge>
                 </div>
                 <div className="tabular-mono mt-1 text-muted-foreground">→ {c.destination}</div>
@@ -340,9 +342,9 @@ export function ForwardLiveAndLogsCards({
                     <TableCell className="tabular-mono whitespace-nowrap text-muted-foreground">
                       {fmtTime(l.ts, 'full')}
                     </TableCell>
-                    <TableCell className="tabular-mono whitespace-nowrap">{l.source}</TableCell>
+                    <TableCell className="tabular-mono whitespace-nowrap">{infrastructureLabel(l) || l.source}</TableCell>
                     <TableCell className="whitespace-nowrap">
-                      <IpWithGeo ip={l.source} geoOnly />
+                      {!infrastructureLabel(l) && <IpWithGeo ip={l.source} geoOnly />}
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       <Badge>{l.network.toUpperCase()}</Badge>
@@ -361,7 +363,7 @@ export function ForwardLiveAndLogsCards({
             logs.map((l) => (
               <div key={l.id} className="rounded-[8px] border border-border bg-muted p-3 text-[12px]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="tabular-mono font-semibold">{l.source}</span>
+                  <span className="tabular-mono font-semibold">{infrastructureLabel(l) || l.source}</span>
                   <Badge>{l.network.toUpperCase()}</Badge>
                 </div>
                 <div className="tabular-mono mt-1 flex items-center justify-between text-muted-foreground">
@@ -369,7 +371,7 @@ export function ForwardLiveAndLogsCards({
                   <span>{fmtTime(l.ts, 'hm')}</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">
-                  <IpWithGeo ip={l.source} geoOnly />
+                  {!infrastructureLabel(l) && <IpWithGeo ip={l.source} geoOnly />}
                 </div>
               </div>
             ))

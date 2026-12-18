@@ -18,6 +18,7 @@ type connHop struct {
 	NodeName    string `json:"node_name"`
 	ForwardID   int64  `json:"forward_id"`
 	ForwardName string `json:"forward_name"`
+	Draining    bool   `json:"draining,omitempty"`
 }
 
 type connEndpoint struct {
@@ -30,6 +31,7 @@ type connEndpoint struct {
 }
 
 type connRoutes struct {
+	sources  sourceIndex
 	nodes    map[int64]store.Node
 	forwards map[int64]store.Forward
 	targets  map[int64]map[string]connEndpoint
@@ -48,18 +50,29 @@ func connAddr(host string, port int) string {
 
 func (s *Server) loadConnRoutes(ctx context.Context) (*connRoutes, error) {
 	fs, err := s.store.ListForwardsByFilter(ctx, 0)
-	if err != nil || len(fs) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	idx, err := s.sourceIndexWithForwards(ctx, nodes, fs)
+	if err != nil {
+		return nil, err
+	}
+	if len(fs) == 0 {
+		g := buildConnRoutes(nil, nodes, nil)
+		g.sources = idx
+		return g, nil
+	}
 	ins, err := s.store.ListAllInbounds(ctx, 0, "")
 	if err != nil {
 		return nil, err
 	}
-	return buildConnRoutes(fs, nodes, ins), nil
+	g := buildConnRoutes(fs, nodes, ins)
+	g.sources = idx
+	return g, nil
 }
 
 func buildConnRoutes(fs []store.Forward, nodes []store.Node, ins []store.Inbound) *connRoutes {
@@ -355,7 +368,8 @@ func (g *connRoutes) merge(rows []aggregatedConnDTO) []aggregatedConnDTO {
 			f := rows[k]
 			used[k] = true
 			dest.Source, dest.Start = f.Source, f.Start
-			dest.Via = append(dest.Via, connHop{f.NodeID, f.ID, g.nodes[f.NodeID].Name, f.ForwardID, f.ForwardName})
+			dest.Via = append(dest.Via, connHop{f.NodeID, f.ID, g.nodes[f.NodeID].Name, f.ForwardID, f.ForwardName, f.Draining})
+			dest.Draining = dest.Draining || f.Draining
 			j = k
 		}
 		for a, b := 0, len(dest.Via)-1; a < b; a, b = a+1, b-1 {

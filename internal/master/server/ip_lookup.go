@@ -191,12 +191,14 @@ func (s *Server) handleLookupIPBlockStatus(w http.ResponseWriter, r *http.Reques
 
 	// 7. Allow / 保护地址命中说明
 	allowMsg := ""
+	protectedIP := false
 	if s.ipBlock != nil {
 		settings := s.store.LoadIPBlockSettings(ctx)
 		allNodes, _ := s.store.ListNodes(ctx)
 		protected := s.ipBlock.buildProtectedPrefixes(ctx, settings, allNodes)
 		if label, matched := findProtectedConflict(ipPrefix, protected); matched {
 			allowMsg = label
+			protectedIP = true
 		}
 	}
 	if allowMsg == "" && ipgeo.IsPrivateIP(addr) {
@@ -225,6 +227,7 @@ func (s *Server) handleLookupIPBlockStatus(w http.ResponseWriter, r *http.Reques
 		"kicks":       kicks,
 		"candidates":  candidates,
 		"allow":       allowMsg,
+		"protected":   protectedIP,
 		"known_users": knownUsers,
 	})
 }

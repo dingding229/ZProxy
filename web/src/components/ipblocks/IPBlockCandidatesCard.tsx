@@ -213,7 +213,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                             {displayPrefix}
                           </TableCell>
                           <TableCell className="text-[12px] text-muted-foreground">
-                            <IpWithGeo ip={ipForGeo} geoOnly />
+                            {c.protected ? '受保护地址' : <IpWithGeo ip={ipForGeo} geoOnly />}
                           </TableCell>
                           <TableCell className="text-[12px] text-foreground-secondary">
                             {c.node_name || (c.node_id ? `#${c.node_id}` : '—')}
@@ -262,7 +262,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                              <Button
+                              {!c.protected && (<Button
                                 size="xs"
                                 variant="destructive-outline"
                                 disabled={busy}
@@ -270,7 +270,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                               >
                                 <ShieldBan className="size-3" />
                                 屏蔽
-                              </Button>
+                              </Button>)}
                               <Button
                                 size="xs"
                                 variant="outline"
@@ -315,7 +315,7 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                             {displayPrefix}
                           </div>
                           <div className="mt-0.5 text-[11px] text-muted-foreground">
-                            <IpWithGeo ip={ipForGeo} geoOnly />
+                            {c.protected ? '受保护地址' : <IpWithGeo ip={ipForGeo} geoOnly />}
                           </div>
                         </div>
                         <Badge variant={isKnown ? 'info' : 'warning'} className="shrink-0">
@@ -352,14 +352,14 @@ export function IPBlockCandidatesCard({ alwaysShow = false }: { alwaysShow?: boo
                       )}
 
                       <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-2">
-                        <Button
+                        {!c.protected && (<Button
                           size="xs"
                           variant="destructive-outline"
                           disabled={busy}
                           onClick={() => setBlockTarget(c)}
                         >
                           屏蔽
-                        </Button>
+                        </Button>)}
                         <Button
                           size="xs"
                           variant="outline"

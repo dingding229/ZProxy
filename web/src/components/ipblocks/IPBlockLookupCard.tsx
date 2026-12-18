@@ -188,6 +188,7 @@ export function IPBlockLookupCard() {
                   <Button
                     size="xs"
                     variant="destructive-outline"
+                    disabled={data.protected}
                     onClick={() => setBlockDialogIP(data.ip)}
                   >
                     <ShieldBan className="size-3" />

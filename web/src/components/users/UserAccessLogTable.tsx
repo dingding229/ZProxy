@@ -1,3 +1,4 @@
+import { infrastructureLabel } from '@/lib/connDisplay'
 import { Fragment } from 'react'
 import { ChevronDown, ChevronRight, Copy, Globe, Info, ShieldBan } from 'lucide-react'
 import { useUserAccess } from '@/api/users'
@@ -169,9 +170,9 @@ function AccessEntryRow({
     inboundLabel.toLowerCase().includes('snell')
 
   const parsedSource = parseSourceAddress(e.source || '')
-  const relayNodeName = parsedSource.host
+  const relayNodeName = infrastructureLabel(e) || (parsedSource.host
     ? relayIPByTargetNode?.get(e.node_id)?.get(normalizeAccessIP(parsedSource.host))
-    : undefined
+    : undefined)
   const destDisplay = e.destination || e.dest_ip || '—'
   const destCopyValue = e.destination || e.dest_ip || ''
   const destTooltip = e.dest_ip

@@ -232,7 +232,16 @@ func (s *Server) handleTrafficIPs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, total, err := s.store.QueryUserIPDaily(r.Context(), p.fromDay, p.toDay, p.userID, ipFilter, limit, offset)
+	sources, err := s.sourceIndex(r.Context(), nil)
+	if err != nil {
+		s.serverError(w, r, "traffic IP sources", err)
+		return
+	}
+	excluded := make([]string, 0, len(sources))
+	for ip := range sources {
+		excluded = append(excluded, ip.String())
+	}
+	rows, total, err := s.store.QueryUserIPDaily(r.Context(), p.fromDay, p.toDay, p.userID, ipFilter, limit, offset, excluded...)
 	if err != nil {
 		s.serverError(w, r, "handleTrafficIPs", err)
 		return

@@ -1,4 +1,4 @@
-import { ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
+import { ConnSource, ConnDestination, ConnTable, ConnTraffic, ConnPath } from '@/components/ConnDisplay'
 import { forwardHint } from '@/lib/connDisplay'
 import { useNodes } from '@/api/nodes'
 import { useMemo, useState } from 'react'
@@ -208,8 +208,8 @@ export function UserOnlineConnsCard({
                           {c.network.toUpperCase()}
                         </Badge>
                       </TableCell>
-                      <TableCell title={c.source} className="tabular-mono truncate text-[12px] text-muted-foreground">
-                        {c.source}
+                      <TableCell className="tabular-mono truncate text-[12px] text-muted-foreground">
+                        <ConnSource conn={c}><EllipsisCell text={c.source} /></ConnSource>
                       </TableCell>
                       <TableCell>
                         <ConnDestination
@@ -273,6 +273,7 @@ export function UserOnlineConnsCard({
                   <Badge variant="default">{c.network.toUpperCase()}</Badge>
                 </div>
                 <ConnPath conn={c} />
+                <ConnSource conn={c} />
                 <ConnDestination
                   groups={connsQ.data?.target_groups}
                   conn={c}

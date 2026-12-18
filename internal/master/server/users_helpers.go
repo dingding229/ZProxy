@@ -82,6 +82,19 @@ func (s *Server) toUserDetailDTO(u store.User) userDetailDTO {
 
 func (s *Server) toUserDetailDTOWithCtx(ctx context.Context, u store.User) userDetailDTO {
 	nodes := s.hub.UserOnlineNodes(u.ID)
+	if len(nodes) > 0 {
+		idx, err := s.sourceIndex(ctx, nil)
+		if err != nil {
+			s.log.Warn("user source lookup failed", "err", err)
+		}
+		for i := range nodes {
+			if err != nil {
+				nodes[i].IPs = []string{}
+			} else {
+				nodes[i].IPs = idx.visitors(nodes[i].IPs)
+			}
+		}
+	}
 	var conns int
 	for _, n := range nodes {
 		conns += n.Conns

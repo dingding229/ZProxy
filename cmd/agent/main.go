@@ -529,7 +529,8 @@ func run(cfgPath string) error {
 				exitedViaUpgrade.Store(true)
 				mgr.StopAccepting()
 			},
-			ActiveConns: func() int { return mgr.Tracker().Count() },
+			ActiveConns:  func() int { return mgr.Tracker().Count() },
+			DrainTracker: mgr.Tracker(),
 			FlushTraffic: func() error {
 				snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps := snapshotAll()
 				if _, err := rep.SealDrainHandoff(snap, fwdSnap, connEvs, dropped, outSnap, hitSnap, netSnaps); err != nil {
@@ -800,11 +801,11 @@ func deriveGlibcBaseDir(extractDir string) string {
 }
 
 // resolveSnellBins 解析 Snell v5/v6 可执行文件路径及 OpenWrt 最小 glibc 运行时：
-// 1. 优先使用配置里显式填写且存在可执行的路径（兼容旧 --with-snell 安装与 e2e mock）。
-// 2. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
-// 3. 在 OpenWrt（musl libc）上额外释放最小 glibc 运行时（<parent>/glibc/<hash>/），通过 ld-linux --library-path 启动 Snell；
-//    若运行时不可用或释放失败（如无内置包/磁盘错误），记录告警并禁用 Snell（不上报 snell.v1）。
-// 4. 释放失败只记录警告日志，不影响其他协议正常启动。
+//  1. 优先使用配置里显式填写且存在可执行的路径（兼容旧 --with-snell 安装与 e2e mock）。
+//  2. 缺失任一版本且内置包可用时，原子释放到 snell_extract_dir（默认 /usr/local/lib/zproxy-agent/snell）。
+//  3. 在 OpenWrt（musl libc）上额外释放最小 glibc 运行时（<parent>/glibc/<hash>/），通过 ld-linux --library-path 启动 Snell；
+//     若运行时不可用或释放失败（如无内置包/磁盘错误），记录告警并禁用 Snell（不上报 snell.v1）。
+//  4. 释放失败只记录警告日志，不影响其他协议正常启动。
 func resolveSnellBins(cfg *config.Config, log *slog.Logger) (bins snell.BinPaths, ready bool) {
 	v5 := cfg.SnellServerV5Path
 	if v5 == "" {

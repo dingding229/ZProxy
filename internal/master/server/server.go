@@ -393,6 +393,10 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.topology == nil {
 		s.topology = newTopologyManager()
 	}
+	s.ipBlock.sources = s.sourceIndex
+	if h != nil {
+		h.SetRelayDNS(s.relayDNS)
+	}
 	if s.extSub == nil {
 		dataDir := ""
 		if cfg != nil {

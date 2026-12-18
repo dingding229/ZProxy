@@ -578,6 +578,7 @@ async function runInteractionSnellEmptyDestination(context) {
               down: 237_568_000_000,
             },
             {
+              source_kind: 'relay_server', source_name: 'Demo GZ', draining: true,
               id: 'demo-forward', node_id: SEED_IDS.node_id ?? 1, user_id: 0, inbound_tag: 'fwd-42', is_forward: true,
               forward_id: 42, forward_name: 'Demo HK '.repeat(30), network: 'tcp', source: '[2001:db8:abcd:1234:abcd:1234:abcd:1234]:45000',
               destination: 'very-long.'.repeat(12) + 'example.com:443', start: Math.floor(Date.now() / 1000) - 54321, up: 12, down: 90,
@@ -650,6 +651,12 @@ async function runInteractionSnellEmptyDestination(context) {
       issues.push(`td-overflow(1280px): ${ov}`)
     }
 
+    const unresolved = page.locator('tr', { hasText: '中转服务器 Demo GZ' })
+    await unresolved.getByText('升级排空中').waitFor({ state: 'visible', timeout: 5000 })
+    if (await unresolved.getByText('屏蔽此 IP').count() || await unresolved.getByText('2001:db8', { exact: false }).count()) {
+      issues.push('relay exposed as blockable visitor')
+    }
+    await row.getByText('屏蔽此 IP').waitFor({ state: 'visible', timeout: 5000 })
     const toggle = page.getByRole('checkbox', { name: '隐藏未合并的转发' })
     await toggle.click()
     await page.getByText('显示 1 条', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })

@@ -1,3 +1,4 @@
+import { infrastructureLabel } from '@/lib/connDisplay'
 import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
@@ -419,9 +420,9 @@ export function UserAccessLogTab({ userId, assignedInbounds, nodes }: UserAccess
                   e.inbound.toLowerCase().includes('snell') ||
                   inboundLabel.toLowerCase().includes('snell')
                 const parsedSource = parseSourceAddress(e.source || '')
-                const relayNodeName = parsedSource.host
+                const relayNodeName = infrastructureLabel(e) || (parsedSource.host
                   ? relayIPByTargetNode.get(e.node_id)?.get(normalizeAccessIP(parsedSource.host))
-                  : undefined
+                  : undefined)
                 const destDisplay = e.destination || e.dest_ip || '—'
                 const destCopyValue = e.destination || e.dest_ip || ''
                 return (

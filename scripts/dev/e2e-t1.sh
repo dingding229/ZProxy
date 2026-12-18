@@ -13,11 +13,12 @@ BASE_URL="http://127.0.0.1:${MASTER_PORT}"
 FEED_CONT="zproxy-t1-feed${SLOT_SUFFIX}"
 ECHO_CONT="zproxy-t1-echo${SLOT_SUFFIX}"
 AGENT_CONT="zproxy-t1-agent${SLOT_SUFFIX}"
+LAND_CONT="zproxy-t1-land${SLOT_SUFFIX}"
 T1_DIR="${DEVDATA}/t1"
 
 cleanup() {
   remote "docker network connect $DEV_NET $DEV_MASTER >/dev/null 2>&1 || true"
-  remote "docker rm -f $FEED_CONT $ECHO_CONT $AGENT_CONT >/dev/null 2>&1 || true"
+  remote "docker rm -f $FEED_CONT $ECHO_CONT $AGENT_CONT $LAND_CONT >/dev/null 2>&1 || true"
 }
 trap cleanup EXIT
 
@@ -36,7 +37,7 @@ wait_node_online() {
   for i in $(seq 1 45); do
     local nj
     nj="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id" 2>/dev/null || true)"
-    if [ -n "$nj" ] && WANT_VER="$want_ver" printf '%s' "$nj" | python3 -c '
+    if [ -n "$nj" ] && printf '%s' "$nj" | WANT_VER="$want_ver" python3 -c '
 import json, os, sys
 d = json.load(sys.stdin)
 wv = os.environ.get("WANT_VER", "")
@@ -207,6 +208,25 @@ wait_node_online "$NODE_ID" "0.0.1" || fail "agent 0.0.1 did not come online"
 remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
   -d '{\"tag\":\"t1-socks\",\"protocol\":\"socks5\",\"listen\":\"::\",\"port\":$AGENT_PORT_BASE,\"settings\":{\"udp\":false},\"enabled\":true}' \
   $BASE_URL/api/nodes/$NODE_ID/inbounds >/dev/null"
+# SRCFIX: second Agent is the landing server; all ports stay on the slot network.
+remote "docker run -d --init --name $LAND_CONT --network $DEV_NET python:3.12-slim sleep 900 >/dev/null
+ docker cp '$T1_DIR/bin/zproxy-agent-0.0.1' $LAND_CONT:/usr/local/bin/zproxy-agent"
+LAND_IP="$(remote "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $LAND_CONT")"
+LAND_ID="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+ -d '{\"name\":\"Demo HK\",\"address\":\"$LAND_IP\"}' $BASE_URL/api/nodes | docker exec -i $LAND_CONT python3 -c '
+import sys,json,os
+obj=json.load(sys.stdin)
+os.umask(0o077)
+with open(\"/tmp/landing.yaml\",\"w\") as f:
+    json.dump(dict(master_url=\"http://$DEV_MASTER:8080\",token=obj[\"token\"],data_dir=\"/var/lib/zproxy-agent\"),f)
+print(obj[\"node\"][\"id\"])
+'")"
+remote "docker exec -d $LAND_CONT /usr/local/bin/zproxy-agent -c /tmp/landing.yaml"
+wait_node_online "$LAND_ID" "0.0.1" || fail "landing offline"
+LAND_INB="$(remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+ -d '{\"tag\":\"demo-land\",\"protocol\":\"socks5\",\"port\":21081,\"settings\":{\"udp\":false},\"enabled\":true}' $BASE_URL/api/nodes/$LAND_ID/inbounds | docker exec -i $LAND_CONT python3 -c 'import json,sys; print(json.load(sys.stdin)[\"id\"])'")"
+remote "curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' \
+ -d '{\"name\":\"Demo GZ\",\"node_id\":$NODE_ID,\"relay_inbound_id\":$LAND_INB,\"network\":\"tcp\",\"port\":21082,\"enabled\":true}' $BASE_URL/api/forwards >/dev/null"
 bind_all_sub_nodes_plan "$BASE_URL" "$DEVDATA/cookies.txt" "e2e-t1-plan" "$USER_ID" >/dev/null
 wait_applied "$NODE_ID" || fail "socks5 inbound not applied"
 
@@ -218,8 +238,8 @@ remote "curl -fsS -X POST -b $DEVDATA/cookies.txt -H 'Content-Type: application/
 remote "docker exec -i $AGENT_CONT tee /tmp/socks_xfer.py >/dev/null <<'PY'
 import socket, struct, sys, time
 
-def socks5_echo(port, user, pwd, dst_host, dst_port, total_bytes, duration_sec=0.0):
-    s = socket.create_connection(('127.0.0.1', port), timeout=15)
+def socks5_echo(port, user, pwd, dst_host, dst_port, total_bytes, duration_sec=0.0, relay=None):
+    s = socket.create_connection((relay or '127.0.0.1', port), timeout=15)
     s.settimeout(30)
     # greeting: user/pass auth (0x02)
     s.sendall(b'\x05\x01\x02')
@@ -242,6 +262,17 @@ def socks5_echo(port, user, pwd, dst_host, dst_port, total_bytes, duration_sec=0
     elif atyp == 4:
         s.recv(16 + 2)
 
+    if relay:
+        # No payload: do not change the existing byte-accounting assertions.
+        from pathlib import Path
+        Path('/tmp/srcfix-source').write_text('%s:%d' % s.getsockname())
+        s.settimeout(90)
+        try:
+            assert s.recv(1) == b''
+        except ConnectionResetError:
+            pass
+        Path('/tmp/srcfix-closed').touch()
+        return
     chunk = b'Z' * 65536
     sent = 0
     recvd = 0
@@ -384,6 +415,10 @@ remote "docker network connect $DEV_NET $DEV_MASTER"
 wait_node_online "$NODE_ID" "0.0.1" || fail "agent 0.0.1 did not reconnect after 2-min disconnect"
 
 echo "[6/8] Performing graceful upgrade 0.0.1 -> 0.0.2 with concurrent parent drain + child traffic..."
+wait_applied "$LAND_ID" || fail "landing not applied"
+remote "docker exec $AGENT_CONT cat /tmp/socks_xfer.py | docker exec -i $ECHO_CONT tee /tmp/socks_xfer.py >/dev/null
+ docker exec -d -w /tmp $ECHO_CONT python3 -c 'from socks_xfer import socks5_echo; socks5_echo(21082,\"$SOCKS_USER\",\"$SOCKS_PASS\",\"$ECHO_CONT\",9000,0,relay=\"$AGENT_CONT\")'
+ docker exec $ECHO_CONT sh -ec 'for i in 1 2 3 4 5; do test -s /tmp/srcfix-source && exit 0; sleep 1; done; exit 1'" || fail "pre-upgrade relay client failed"
 # 启动一条持续 12s 的父进程长连接（3 MiB），确保切换时仍由父进程排空并在排空后通过 drain handoff 交接
 remote "docker exec -d $AGENT_CONT sh -ec 'python3 /tmp/socks_xfer.py $AGENT_PORT_BASE \"$SOCKS_USER\" \"$SOCKS_PASS\" \"$ECHO_CONT\" 9000 3145728 12 > /tmp/parent_drain.out 2> /tmp/parent_drain.err'"
 sleep 2
@@ -394,6 +429,30 @@ UP_CODE="$(remote "curl -sS -o $T1_DIR/up.json -w '%{http_code}' -X POST -b $DEV
 [ "$UP_CODE" = "202" ] || fail "upgrade returned HTTP $UP_CODE: $(remote "cat $T1_DIR/up.json")"
 
 wait_node_online "$NODE_ID" "0.0.2" || fail "node did not upgrade to 0.0.2"
+
+# Kill only the old forward. Closing the landing first would mask broken IPC.
+remote "set -e
+ for i in 1 2 3 4 5; do
+   if cid=\$(curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns?node_id=$LAND_ID' | docker exec -i $ECHO_CONT python3 -c '
+import json,sys,pathlib
+rows=json.load(sys.stdin)[\"conns\"]
+if len(rows)!=1: sys.exit(1)
+c=rows[0]
+if not c.get(\"draining\") or len(c.get(\"via\",[]))!=1: sys.exit(1)
+assert c[\"node_id\"]==$LAND_ID and c[\"inbound_tag\"]==\"demo-land\"
+assert c[\"source\"]==pathlib.Path(\"/tmp/srcfix-source\").read_text()
+h=c[\"via\"][0]
+assert h[\"node_id\"]==$NODE_ID and h[\"draining\"]
+print(json.dumps(dict(ids=[h[\"id\"]])))
+'); then break; fi
+   sleep 0.5
+ done
+ test -n \"\$cid\"
+ curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d \"\$cid\" $BASE_URL/api/nodes/$NODE_ID/conns/kill >/dev/null
+ docker exec $ECHO_CONT sh -ec 'for i in 1 2 3 4; do test -f /tmp/srcfix-closed && exit 0; sleep 0.5; done; exit 1'
+ sleep 2.2
+ curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns?node_id=$LAND_ID' | docker exec -i $ECHO_CONT python3 -c 'import json,sys; assert not json.load(sys.stdin)[\"conns\"]'" || fail "draining relay merge or kill failed"
+echo '  [OK] SRCFIX: merged draining relay, real client and old-generation kill verified'
 
 # 在父进程排空尚未完全结束/刚结束期间，通过新进程 0.0.2 再跑 3 MiB 新连接流量
 run_xfer 3145728 4
