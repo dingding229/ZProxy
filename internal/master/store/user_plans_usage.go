@@ -216,6 +216,10 @@ var MaxPlanExpiryUnix = time.Date(2100, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
 var ErrLimitExceeded = errors.New("store: numeric limit exceeded")
 
 func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
+	return s.RenewUserPlanWithExpiry(ctx, id, days, nil, nowUnix, loc)
+}
+
+func (s *Store) RenewUserPlanWithExpiry(ctx context.Context, id int64, days int, expiresAt *int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	now := Now()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -234,7 +238,7 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 		}
 		return UserPlan{}, nil, fmt.Errorf("store: read user_plan %d for renew: %w", id, err)
 	}
-	if days == 0 {
+	if expiresAt == nil && days == 0 {
 		var durDays int
 		if err := tx.QueryRowContext(ctx, `SELECT duration_days FROM plans WHERE id = ?`, cur.PlanID).Scan(&durDays); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -246,7 +250,15 @@ func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix i
 	}
 
 	var newExpires int64
-	if days > 0 {
+	if expiresAt != nil {
+		if *expiresAt > MaxPlanExpiryUnix {
+			return UserPlan{}, nil, ErrLimitExceeded
+		}
+		if *expiresAt != 0 && *expiresAt <= now {
+			return UserPlan{}, nil, ErrInvalidUserPlan
+		}
+		newExpires = *expiresAt
+	} else if days > 0 {
 		base := nowUnix
 		if cur.ExpiresAt > base {
 			base = cur.ExpiresAt

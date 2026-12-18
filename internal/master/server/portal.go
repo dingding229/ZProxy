@@ -469,24 +469,9 @@ func (s *Server) handleAdminUpdateUserPortal(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var passwordHash *string
-	if req.Password != nil {
-		p := *req.Password
-		if len([]rune(p)) < portalMinPasswordLen {
-			writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 8 characters")
-			return
-		}
-		if len(p) > portalMaxPasswordLen {
-			writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
-			return
-		}
-		h, err := bcrypt.GenerateFromPassword([]byte(p), s.portal.bcryptCost)
-		if err != nil {
-			s.serverError(w, r, "handleAdminUpdateUserPortal", err)
-			return
-		}
-		hs := string(h)
-		passwordHash = &hs
+	passwordHash, ok := s.portalPasswordHash(w, r, req.Password)
+	if !ok {
+		return
 	}
 
 	u, err := s.store.UpdateUserPortalConfig(r.Context(), id, req.LoginEnabled, passwordHash, req.ResetTOTP)
@@ -545,4 +530,29 @@ func toPortalUserDTO(u store.User) portalUserDTO {
 		TOTPEnabled:  u.TOTPEnabled,
 		LastActiveAt: u.LastActiveAt,
 	}
+}
+
+// portalPasswordHash 三个管理端入口共用密码规则；nil 表示不写密码。
+func (s *Server) portalPasswordHash(w http.ResponseWriter, r *http.Request, password *string) (*string, bool) {
+	var passwordHash *string
+	if password != nil {
+		p := *password
+		if len([]rune(p)) < portalMinPasswordLen {
+			writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 8 characters")
+			return nil, false
+		}
+		if len(p) > portalMaxPasswordLen {
+			writeError(w, http.StatusBadRequest, "password_too_long", "password must be at most 72 bytes")
+			return nil, false
+		}
+		h, err := bcrypt.GenerateFromPassword([]byte(p), s.portal.bcryptCost)
+		if err != nil {
+			s.serverError(w, r, "portalPasswordHash", err)
+			return nil, false
+		}
+		hs := string(h)
+		passwordHash = &hs
+	}
+
+	return passwordHash, true
 }

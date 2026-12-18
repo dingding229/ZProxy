@@ -71,10 +71,10 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	}
 
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO users (name, enabled, sub_token, sub_entries, uuid, ss_key, anytls_pass, socks_user, socks_pass, snell_psk, shadowtls_pass, note, max_online_ips, online_ip_action, created_at, updated_at, login_enabled, password_hash)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Name, boolToInt(u.Enabled), u.SubToken, subEntries, u.UUID, u.SSKey, u.AnyTLSPass,
-		u.SocksUser, u.SocksPass, u.SnellPSK, u.ShadowTLSPass, u.Note, maxIPVal, u.OnlineIPAction, now, now,
+		u.SocksUser, u.SocksPass, u.SnellPSK, u.ShadowTLSPass, u.Note, maxIPVal, u.OnlineIPAction, now, now, boolToInt(u.LoginEnabled), u.PasswordHash,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -137,6 +137,11 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, name, note string, ena
 }
 
 func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, note string, enabled bool, subEntries string) (User, error) {
+	return s.UpdateUserWithPortalPassword(ctx, id, name, note, enabled, subEntries, nil)
+}
+
+// UpdateUserWithPortalPassword 在同一事务更新基本信息、密码和会话，保留门户开关。
+func (s *Store) UpdateUserWithPortalPassword(ctx context.Context, id int64, name, note string, enabled bool, subEntries string, hash *string) (User, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, fmt.Errorf("store: begin update user: %w", err)
@@ -147,15 +152,16 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 	var (
 		res sql.Result
 	)
+	// 同时停用和重置密码时，由 updateUserPortalTx 统一递增凭据版本并吊销会话。
 	if subEntries != "" {
 		res, err = tx.ExecContext(ctx,
 			`UPDATE users SET name = ?, note = ?, enabled = ?, sub_entries = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), subEntries, boolToInt(enabled), now, id,
+			name, note, boolToInt(enabled), subEntries, boolToInt(enabled || hash != nil), now, id,
 		)
 	} else {
 		res, err = tx.ExecContext(ctx,
 			`UPDATE users SET name = ?, note = ?, enabled = ?, credential_version = CASE WHEN ? = 0 THEN credential_version + 1 ELSE credential_version END, updated_at = ? WHERE id = ?`,
-			name, note, boolToInt(enabled), boolToInt(enabled), now, id,
+			name, note, boolToInt(enabled), boolToInt(enabled || hash != nil), now, id,
 		)
 	}
 	if err != nil {
@@ -172,7 +178,11 @@ func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, no
 		return User{}, ErrNotFound
 	}
 
-	if !enabled {
+	if hash != nil {
+		if err := updateUserPortalTx(ctx, tx, id, nil, hash, false); err != nil {
+			return User{}, err
+		}
+	} else if !enabled {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, id); err != nil {
 			return User{}, fmt.Errorf("store: revoke user sessions on disable %d: %w", id, err)
 		}

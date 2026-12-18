@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/planExpiry'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { AlertCircle, Plus, RefreshCw, Server } from 'lucide-react'
@@ -232,7 +233,7 @@ export function DashboardPage() {
           const reasons: string[] = []
           if (quotaHigh) reasons.push(`流量已用 ${fmtPct(Math.min(usagePct, 100))}`)
           if (expiringSoon) {
-            reasons.push(remainDays! <= 0 ? '今日到期' : `${remainDays} 天后到期`)
+            reasons.push(remainDays! <= 0 ? '已到期' : `${remainDays} 天后到期`, localDay(new Date(p.expires_at * 1000)))
           }
           items.push({
             key: `user-plan-${u.id}-${p.id}`,
@@ -425,7 +426,7 @@ export function DashboardPage() {
         const subParts: string[] = [p.plan_name || '套餐']
         if (totalLimit > 0) subParts.push(`剩余 ${fmtBytes(remainBytes)}`)
         if (remainDays !== null) {
-          subParts.push(remainDays <= 0 ? '已到期' : `剩余 ${remainDays} 天`)
+          subParts.push(remainDays <= 0 ? '已到期' : `剩余 ${remainDays} 天`, localDay(new Date(p.expires_at * 1000)))
         }
         list.push({
           key: `exp-user-${u.id}-${p.id}`,

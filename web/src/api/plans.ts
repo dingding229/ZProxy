@@ -69,10 +69,10 @@ export function deleteUserPlan(id: number): Promise<OkResponse> {
   return requestJSON(`api/user-plans/${id}`, okResponseSchema, { method: 'DELETE', body: {} })
 }
 
-export function renewUserPlan(id: number, days: number): Promise<UserPlan> {
+export function renewUserPlan(id: number, expires_at: number): Promise<UserPlan> {
   return requestJSON(`api/user-plans/${id}/renew`, userPlanSchema, {
     method: 'POST',
-    body: { days },
+    body: { expires_at },
   })
 }
 
@@ -223,7 +223,7 @@ export function useDeleteUserPlan(userId: number) {
 export function useRenewUserPlan(userId: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, days }: { id: number; days: number }) => renewUserPlan(id, days),
+    mutationFn: ({ id, expires_at }: { id: number; expires_at: number }) => renewUserPlan(id, expires_at),
     onSuccess: () => invalidateUserPlanQueries(qc, userId),
   })
 }

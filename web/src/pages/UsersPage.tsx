@@ -6,7 +6,8 @@ import { useDeleteUser, useUsers, type BatchUserAction } from '@/api/users'
 import type { UserListItem } from '@/api/types'
 import { fmtBytes, fmtTime } from '@/lib/format'
 import { useUrlParam, useUrlSearchParam } from '@/lib/useUrlParams'
-import { formatExpiryRemaining, formatShortDate } from '@/lib/plans'
+import { localDay } from '@/lib/planExpiry'
+import { formatExpiryRemaining } from '@/lib/plans'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -394,11 +395,11 @@ export function UsersPage() {
                                     ? 'font-semibold text-warning'
                                     : 'text-foreground',
                               )}
-                              title={formatShortDate(primaryPlan.expires_at)}
+                              title={localDay(new Date(primaryPlan.expires_at * 1000))}
                             >
                               <div>{expInfo.label}</div>
                               <div className="text-[11px] font-normal text-muted-foreground">
-                                {formatShortDate(primaryPlan.expires_at)}
+                                {localDay(new Date(primaryPlan.expires_at * 1000))}
                               </div>
                             </div>
                           )}

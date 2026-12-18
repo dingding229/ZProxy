@@ -1,3 +1,5 @@
+import { localDay, planExpiryDate } from '@/lib/planExpiry'
+import { Checkbox } from '@/components/ui/checkbox'
 import type { FormEvent } from 'react'
 import { useUserPlanPeriods, type Plan, type UserPlan } from '@/api/plans'
 import { fmtBytes } from '@/lib/format'
@@ -81,14 +83,47 @@ export function PeriodsHistoryDialog({
   )
 }
 
+function ExpiryField({ id, value, onChange, current = 0 }: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  current?: number
+}) {
+  const forever = value === 'permanent'
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={id}>{id === 'renew-expiry' ? '新的到期日期' : '到期日期'}</Label>
+      <div className="flex items-center gap-3">
+        <Input id={id} type="date" className="min-w-0 flex-1 tabular-mono"
+          required={!forever} disabled={forever} min={localDay(new Date())} max="2100-12-31"
+          value={forever ? '' : value} onChange={(e) => onChange(e.target.value)} />
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[13px]">
+          <Checkbox checked={forever} onChange={(checked) => onChange(checked ? 'permanent' : '')} />永久
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {([7, 30, 90, 'year'] as const).map((step) => (
+          <Button key={step} size="xs" variant="outline" onClick={() => onChange(planExpiryDate(step, current))}>
+            {step === 'year' ? '+1 年' : `+${step} 天`}
+          </Button>
+        ))}
+      </div>
+      <p className="m-0 text-xs text-muted-foreground">
+        {current > 0 && `当前到期日：${localDay(new Date(current * 1000))}。`}
+        按浏览器所在时区，当日 23:59:59 到期。
+      </p>
+    </div>
+  )
+}
+
 export function GrantUserPlanDialog({
   open,
   onOpenChange,
   templates,
   grantPlanId,
   onGrantPlanIdChange,
-  grantDurationDays,
-  onGrantDurationDaysChange,
+  grantExpiry,
+  onGrantExpiryChange,
   grantPriority,
   onGrantPriorityChange,
   grantNote,
@@ -101,8 +136,8 @@ export function GrantUserPlanDialog({
   templates: Plan[]
   grantPlanId: string
   onGrantPlanIdChange: (v: string) => void
-  grantDurationDays: string
-  onGrantDurationDaysChange: (v: string) => void
+  grantExpiry: string
+  onGrantExpiryChange: (v: string) => void
   grantPriority: string
   onGrantPriorityChange: (v: string) => void
   grantNote: string
@@ -112,7 +147,7 @@ export function GrantUserPlanDialog({
 }) {
   const { dirty } = useModalDirty(open, {
     grantPlanId,
-    grantDurationDays,
+    grantExpiry,
     grantPriority,
     grantNote,
   })
@@ -157,7 +192,7 @@ export function GrantUserPlanDialog({
                 onChange={(v) => {
                   onGrantPlanIdChange(v)
                   const found = templates.find((t) => String(t.id) === v)
-                  if (found) onGrantDurationDaysChange(String(found.duration_days))
+                  if (found) onGrantExpiryChange(planExpiryDate(found.duration_days))
                 }}
                 options={templates.map((t) => ({
                   value: String(t.id),
@@ -166,18 +201,8 @@ export function GrantUserPlanDialog({
                 className="w-full"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="up-dur">有效天数（0 = 永久）</Label>
-                <Input
-                  id="up-dur"
-                  type="number"
-                  min={0}
-                  className="tabular-mono"
-                  value={grantDurationDays}
-                  onChange={(e) => onGrantDurationDaysChange(e.target.value)}
-                />
-              </div>
+            <ExpiryField id="grant-expiry" value={grantExpiry} onChange={onGrantExpiryChange} />
+            <div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="up-prio">扣费优先级（越小越先扣）</Label>
                 <Input
@@ -208,25 +233,26 @@ export function GrantUserPlanDialog({
 export function RenewUserPlanDialog({
   target,
   onClose,
-  renewDays,
-  onRenewDaysChange,
+  renewExpiry,
+  onRenewExpiryChange,
   pending,
   onSubmit,
 }: {
   target: UserPlan | null
   onClose: () => void
-  renewDays: string
-  onRenewDaysChange: (v: string) => void
+  renewExpiry: string
+  onRenewExpiryChange: (v: string) => void
   pending: boolean
   onSubmit: (e: FormEvent) => void
 }) {
+  const { dirty } = useModalDirty(Boolean(target), { renewExpiry })
   return (
     <Dialog
       open={Boolean(target)}
       onOpenChange={(v) => {
         if (!v) onClose()
       }}
-      dirty={Boolean(renewDays.trim())}
+      dirty={dirty}
       closeable={!pending}
       title={target ? `续期 · ${target.plan_name}` : '续期'}
       footer={({ requestClose }) => (
@@ -241,18 +267,7 @@ export function RenewUserPlanDialog({
       )}
     >
       <form id="renew-plan-form" onSubmit={onSubmit} className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="renew-days">续期天数（留空或填 0 按模板默认时长续期）</Label>
-          <Input
-            id="renew-days"
-            type="number"
-            min={0}
-            className="tabular-mono"
-            value={renewDays}
-            onChange={(e) => onRenewDaysChange(e.target.value)}
-            placeholder="默认按模板时长续期，例如 30"
-          />
-        </div>
+        <ExpiryField id="renew-expiry" value={renewExpiry} onChange={onRenewExpiryChange} current={target?.expires_at} />
         <p className="m-0 text-[12px] text-muted-foreground">
           若该套餐当前为「已到期」状态，续期后将自动恢复生效并推送服务器配置。
         </p>

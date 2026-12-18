@@ -37,61 +37,8 @@ func (s *Store) UpdateUserPortalConfig(ctx context.Context, userID int64, loginE
 	}
 	defer tx.Rollback()
 
-	now := Now()
-	revokeSessions := false
-	bumpCred := false
-	if loginEnabled != nil {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET login_enabled = ?, updated_at = ? WHERE id = ?`,
-			boolToInt(*loginEnabled), now, userID,
-		)
-		if err != nil {
-			return User{}, fmt.Errorf("store: update user login_enabled: %w", err)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return User{}, ErrNotFound
-		}
-		bumpCred = true
-		if !*loginEnabled {
-			revokeSessions = true
-		}
-	}
-	if passwordHash != nil {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
-			*passwordHash, now, userID,
-		)
-		if err != nil {
-			return User{}, fmt.Errorf("store: update user password_hash: %w", err)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return User{}, ErrNotFound
-		}
-		bumpCred = true
-		revokeSessions = true
-	}
-	if resetTOTP {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0, updated_at = ? WHERE id = ?`,
-			now, userID,
-		); err != nil {
-			return User{}, fmt.Errorf("store: reset user totp: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
-			return User{}, fmt.Errorf("store: delete user recovery codes: %w", err)
-		}
-		bumpCred = true
-		revokeSessions = true
-	}
-	if bumpCred {
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID); err != nil {
-			return User{}, fmt.Errorf("store: bump user credential version: %w", err)
-		}
-	}
-	if revokeSessions {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID); err != nil {
-			return User{}, fmt.Errorf("store: revoke user sessions: %w", err)
-		}
+	if err := updateUserPortalTx(ctx, tx, userID, loginEnabled, passwordHash, resetTOTP); err != nil {
+		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("store: commit update user portal: %w", err)
@@ -406,4 +353,64 @@ func (s *Store) ConsumeUserTOTPStep(ctx context.Context, userID, step int64) (bo
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+func updateUserPortalTx(ctx context.Context, tx *sql.Tx, userID int64, loginEnabled *bool, passwordHash *string, resetTOTP bool) error {
+	now := Now()
+	revokeSessions := false
+	bumpCred := false
+	if loginEnabled != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE users SET login_enabled = ?, updated_at = ? WHERE id = ?`,
+			boolToInt(*loginEnabled), now, userID,
+		)
+		if err != nil {
+			return fmt.Errorf("store: update user login_enabled: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		bumpCred = true
+		if !*loginEnabled {
+			revokeSessions = true
+		}
+	}
+	if passwordHash != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
+			*passwordHash, now, userID,
+		)
+		if err != nil {
+			return fmt.Errorf("store: update user password_hash: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		bumpCred = true
+		revokeSessions = true
+	}
+	if resetTOTP {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_last_step = 0, updated_at = ? WHERE id = ?`,
+			now, userID,
+		); err != nil {
+			return fmt.Errorf("store: reset user totp: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
+			return fmt.Errorf("store: delete user recovery codes: %w", err)
+		}
+		bumpCred = true
+		revokeSessions = true
+	}
+	if bumpCred {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_version = credential_version + 1, updated_at = ? WHERE id = ?`, now, userID); err != nil {
+			return fmt.Errorf("store: bump user credential version: %w", err)
+		}
+	}
+	if revokeSessions {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id = ?`, userID); err != nil {
+			return fmt.Errorf("store: revoke user sessions: %w", err)
+		}
+	}
+	return nil
 }

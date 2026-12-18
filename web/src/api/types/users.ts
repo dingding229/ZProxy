@@ -101,6 +101,7 @@ export const userDetailSchema = z.object({
 export type UserDetail = z.infer<typeof userDetailSchema>
 
 export const createUserRequestSchema = z.object({
+  portal_password: z.string().optional(),
   name: z.string().trim().min(1, '请输入用户名'),
   note: z.string().trim().optional(),
   max_online_ips: z.number().int().min(0).max(1000).nullable().optional(),
@@ -116,6 +117,7 @@ export interface UpdateUserSocksCredentialsRequest {
 }
 
 export const updateUserRequestSchema = z.object({
+  portal_password: z.string().optional(),
   name: z.string().trim().min(1, '用户名不能为空').optional(),
   note: z.string().trim().optional(),
   enabled: z.boolean().optional(),

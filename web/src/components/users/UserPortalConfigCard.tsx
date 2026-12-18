@@ -1,3 +1,4 @@
+import { portalPasswordError } from '@/lib/portalPassword'
 import { useState } from 'react'
 import { KeyRound, ShieldOff } from 'lucide-react'
 import { toast } from 'sonner'
@@ -28,8 +29,9 @@ export function UserPortalConfigCard({ user }: UserPortalConfigCardProps) {
 
   const handleSetPassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (password.length < 8) {
-      toast.error('密码至少 8 位')
+    const problem = portalPasswordError(password)
+    if (problem) {
+      toast.error(problem)
       return
     }
     try {
@@ -96,7 +98,7 @@ export function UserPortalConfigCard({ user }: UserPortalConfigCardProps) {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
-          <Button variant="default" type="submit" size="sm" disabled={updateMut.isPending || password.length < 8}>
+          <Button variant="default" type="submit" size="sm" disabled={updateMut.isPending || !password}>
             <KeyRound className="size-3.5" />
             {user.has_password ? '重置密码' : '设置密码'}
           </Button>

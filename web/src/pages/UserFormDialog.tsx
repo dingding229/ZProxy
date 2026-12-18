@@ -1,4 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Copy, Eye, EyeOff } from 'lucide-react'
+import { copyText } from '@/lib/clipboard'
+import { generatePortalPassword, portalPasswordError } from '@/lib/portalPassword'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { toast } from 'sonner'
@@ -21,6 +24,7 @@ const formSchema = z.object({
   enabled: z.boolean(),
   socks_user: z.string(),
   socks_pass: z.string(),
+  portal_password: z.string(),
 })
 
 type FormValues = z.infer<typeof formSchema>
@@ -41,6 +45,7 @@ export function UserFormDialog({
   onOpenChange: (open: boolean) => void
   user: EditableUser | null
 }) {
+  const [showPassword, setShowPassword] = useState(false)
   const isEdit = user !== null
   const createMut = useCreateUser()
   const updateMut = useUpdateUser(user?.id ?? 0)
@@ -62,6 +67,7 @@ export function UserFormDialog({
       enabled: user?.enabled ?? true,
       socks_user: '',
       socks_pass: '',
+      portal_password: '',
     },
   })
 
@@ -76,24 +82,33 @@ export function UserFormDialog({
     const key = userId === null ? 'new' : `edit:${userId}`
     if (initKeyRef.current === key) return
     initKeyRef.current = key
+    setShowPassword(false)
     reset({
       name: user?.name ?? '',
       note: user?.note ?? '',
       enabled: user?.enabled ?? true,
       socks_user: '',
       socks_pass: '',
+      portal_password: '',
     })
     // 仅在弹窗打开或切换编辑目标时初始化，避免父组件重渲染/后台刷新冲掉未保存输入
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, userId, reset])
 
   const enabledVal = watch('enabled')
+  const password = watch('portal_password')
 
   const onSubmit = async (values: FormValues) => {
+    const problem = values.portal_password && portalPasswordError(values.portal_password)
+    if (problem) {
+      setError('portal_password', { message: problem })
+      return
+    }
     try {
       if (isEdit && user) {
         await updateMut.mutateAsync({
           name: values.name,
+          portal_password: values.portal_password || undefined,
           note: values.note,
           enabled: values.enabled,
         })
@@ -117,6 +132,7 @@ export function UserFormDialog({
         }
         await createMut.mutateAsync({
           name: values.name,
+          portal_password: values.portal_password || undefined,
           note: values.note || undefined,
           socks_user: socksUser || undefined,
           socks_pass: socksPass || undefined,
@@ -134,6 +150,10 @@ export function UserFormDialog({
         return
       }
       if (err instanceof ApiError && err.status === 400) {
+        if (err.code === 'weak_password' || err.code === 'password_too_long') {
+          setError('portal_password', { message: '门户密码须至少 8 个字符且不超过 72 字节' })
+          return
+        }
         if (err.message.includes('Socks5 用户名')) {
           setError('socks_user', { message: err.message })
           return
@@ -180,6 +200,33 @@ export function UserFormDialog({
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="uf-note">备注（可选）</Label>
           <Input id="uf-note" placeholder="设备说明或用途" {...register('note')} />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="uf-portal-password">门户登录密码（可选）</Label>
+          <div className="flex items-center gap-1.5">
+            <Input id="uf-portal-password" type={showPassword ? 'text' : 'password'}
+              autoComplete="new-password" spellCheck={false} className="min-w-0 flex-1 tabular-mono"
+              placeholder={isEdit ? '留空不修改' : '至少 8 个字符'} {...register('portal_password')} />
+            <Button variant="ghost" size="icon-sm" aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              onClick={() => setShowPassword((v) => !v)}>
+              {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            </Button>
+            <Button variant="ghost" size="icon-sm" disabled={!password} aria-label="复制门户密码"
+              onClick={async () => {
+                if (await copyText(password)) toast.success('门户密码已复制')
+                else toast.error('复制失败，请手动复制')
+              }}><Copy className="size-4" /></Button>
+            <Button variant="outline" size="sm" disabled={isPending} onClick={() => {
+              setValue('portal_password', generatePortalPassword(), { shouldDirty: true, shouldValidate: true })
+              setShowPassword(true)
+            }}>随机生成</Button>
+          </div>
+          {errors.portal_password ? <p className="text-xs text-destructive">{errors.portal_password.message}</p> : (
+            <p className="text-xs text-muted-foreground">{isEdit
+              ? '填写后将重置密码并注销旧门户会话，不改变登录开关。'
+              : '填写后将开启门户登录。密码仅在此处可见，请在创建前复制。'}</p>
+          )}
         </div>
 
         {!isEdit && (

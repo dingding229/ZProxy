@@ -1,3 +1,4 @@
+import { localDay, planExpiryDate, planExpirySeconds } from '@/lib/planExpiry'
 import { useMemo, useState, type FormEvent } from 'react'
 import {
   ArrowDown,
@@ -65,13 +66,13 @@ export function UserPlansCard({ userId }: { userId: number }) {
   // Grant plan dialog
   const [grantOpen, setGrantOpen] = useState(false)
   const [grantPlanId, setGrantPlanId] = useState('')
-  const [grantDurationDays, setGrantDurationDays] = useState('')
+  const [grantExpiry, setGrantExpiry] = useState('')
   const [grantPriority, setGrantPriority] = useState('0')
   const [grantNote, setGrantNote] = useState('')
 
   // Renew dialog
   const [renewTarget, setRenewTarget] = useState<UserPlan | null>(null)
-  const [renewDays, setRenewDays] = useState('')
+  const [renewExpiry, setRenewExpiry] = useState('')
 
   // Add traffic dialog
   const [trafficTarget, setTrafficTarget] = useState<UserPlan | null>(null)
@@ -88,7 +89,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
   const openGrantDialog = () => {
     const first = templates[0]
     setGrantPlanId(first ? String(first.id) : '')
-    setGrantDurationDays(first ? String(first.duration_days) : '30')
+    setGrantExpiry(planExpiryDate(first?.duration_days ?? 30))
     setGrantPriority(String(userPlans.length))
     setGrantNote('')
     setGrantOpen(true)
@@ -101,9 +102,9 @@ export function UserPlansCard({ userId }: { userId: number }) {
       toast.error('请选择要开通的套餐模板')
       return
     }
-    const dur = grantDurationDays.trim() === '' ? 0 : Number(grantDurationDays)
-    if (!Number.isInteger(dur) || dur < 0) {
-      toast.error('有效天数须为非负整数（0 表示永久）')
+    const expires_at = planExpirySeconds(grantExpiry)
+    if (expires_at === null) {
+      toast.error('请选择有效的到期日期或勾选永久')
       return
     }
     const prio = Number(grantPriority || 0)
@@ -114,7 +115,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
     try {
       await createMut.mutateAsync({
         plan_id: pid,
-        ...(dur === 0 ? { expires_at: 0 } : { duration_days: dur }),
+        expires_at,
         priority: prio,
         note: grantNote.trim(),
       })
@@ -144,13 +145,13 @@ export function UserPlansCard({ userId }: { userId: number }) {
   const handleConfirmRenew = async (e: FormEvent) => {
     e.preventDefault()
     if (!renewTarget) return
-    const daysNum = renewDays.trim() === '' ? 0 : Number(renewDays)
-    if (!Number.isInteger(daysNum) || daysNum < 0 || daysNum > 36500) {
-      toast.error('续期天数须为 0–36500 的整数（留空或 0 表示按模板默认时长续期）')
+    const expires_at = planExpirySeconds(renewExpiry)
+    if (expires_at === null) {
+      toast.error('请选择有效的到期日期或勾选永久')
       return
     }
     try {
-      await renewMut.mutateAsync({ id: renewTarget.id, days: daysNum })
+      await renewMut.mutateAsync({ id: renewTarget.id, expires_at })
       toast.success(`已为「${renewTarget.plan_name}」续期`)
       setRenewTarget(null)
     } catch (err) {
@@ -220,7 +221,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
               持有任意套餐后，用户可访问入站由生效中套餐并集决定；多份套餐覆盖同一入站时按优先级升序扣费
             </CardDescription>
           </div>
-          <Button variant="default" size="xs" onClick={openGrantDialog}>
+          <Button variant="default" size="xs" disabled={plansQ.isLoading} onClick={openGrantDialog}>
             <Plus />
             开通套餐
           </Button>
@@ -329,7 +330,7 @@ export function UserPlansCard({ userId }: { userId: number }) {
                         )}
                       >
                         {up.expires_at > 0
-                          ? `到期：${formatShortDate(up.expires_at)}（${exp.label}）`
+                          ? `到期：${localDay(new Date(up.expires_at * 1000))}（${exp.label}）`
                           : '有效期：永久'}
                       </span>
                     </div>
@@ -345,9 +346,11 @@ export function UserPlansCard({ userId }: { userId: number }) {
                     <Button
                       variant="outline"
                       size="xs"
+                      disabled={plansQ.isLoading}
                       onClick={() => {
                         setRenewTarget(up)
-                        setRenewDays('')
+                        const template = templates.find((t) => t.id === up.plan_id)
+                        setRenewExpiry(template ? planExpiryDate(template.duration_days, up.expires_at) : '')
                       }}
                     >
                       <CalendarPlus className="size-3" />
@@ -406,8 +409,8 @@ export function UserPlansCard({ userId }: { userId: number }) {
         templates={templates}
         grantPlanId={grantPlanId}
         onGrantPlanIdChange={setGrantPlanId}
-        grantDurationDays={grantDurationDays}
-        onGrantDurationDaysChange={setGrantDurationDays}
+        grantExpiry={grantExpiry}
+        onGrantExpiryChange={setGrantExpiry}
         grantPriority={grantPriority}
         onGrantPriorityChange={setGrantPriority}
         grantNote={grantNote}
@@ -419,8 +422,8 @@ export function UserPlansCard({ userId }: { userId: number }) {
       <RenewUserPlanDialog
         target={renewTarget}
         onClose={() => setRenewTarget(null)}
-        renewDays={renewDays}
-        onRenewDaysChange={setRenewDays}
+        renewExpiry={renewExpiry}
+        onRenewExpiryChange={setRenewExpiry}
         pending={renewMut.isPending}
         onSubmit={(e) => void handleConfirmRenew(e)}
       />

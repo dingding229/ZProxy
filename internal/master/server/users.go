@@ -189,6 +189,8 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	admin, _, _ := auth.SessionFromContext(r.Context())
 	var req struct {
+		PortalPassword *string `json:"portal_password"`
+
 		Name           string `json:"name"`
 		Note           string `json:"note"`
 		MaxOnlineIPs   *int   `json:"max_online_ips"`
@@ -244,6 +246,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		u.SocksPass = req.SocksPass
 	}
+	if req.PortalPassword != nil && *req.PortalPassword == "" {
+		req.PortalPassword = nil
+	}
+	hash, valid := s.portalPasswordHash(w, r, req.PortalPassword)
+	if !valid {
+		return
+	}
+	if hash != nil {
+		u.PasswordHash = *hash
+		u.LoginEnabled = true
+	}
 	u.MaxOnlineIPs = req.MaxOnlineIPs
 	u.OnlineIPAction = normAction
 	created, err := s.store.CreateUser(r.Context(), u)
@@ -272,7 +285,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	s.schedulePlanAccessRulesPush()
 
 	s.audit(r.Context(), admin.Username, "user.create", created.Name, map[string]any{
-		"user_id": created.ID,
+		"user_id": created.ID, "password_set": hash != nil,
 	}, clientIPString(r))
 
 	writeJSON(w, http.StatusCreated, s.toUserDetailDTO(created))
@@ -314,6 +327,8 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		PortalPassword *string `json:"portal_password"`
+
 		Name              *string `json:"name"`
 		Note              *string `json:"note"`
 		Enabled           *bool   `json:"enabled"`
@@ -400,7 +415,14 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		updateExtAllowed = true
 	}
 
-	updated, err := s.store.UpdateUserWithSubEntries(r.Context(), id, name, note, enabled, subEntries)
+	if req.PortalPassword != nil && *req.PortalPassword == "" {
+		req.PortalPassword = nil
+	}
+	hash, valid := s.portalPasswordHash(w, r, req.PortalPassword)
+	if !valid {
+		return
+	}
+	updated, err := s.store.UpdateUserWithPortalPassword(r.Context(), id, name, note, enabled, subEntries, hash)
 	if err != nil {
 		if errors.Is(err, store.ErrPortRangeExhausted) {
 			writeError(w, http.StatusConflict, "port_range_exhausted", "port range exhausted: not enough free ports for users")
@@ -459,7 +481,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 
 	auditDetail := map[string]any{
 		"user_id": updated.ID,
-		"enabled": updated.Enabled,
+		"enabled": updated.Enabled, "password_reset": hash != nil,
 	}
 	if updateExtAllowed {
 		auditDetail["ext_sources_allowed"] = updated.ExtSourcesAllowed

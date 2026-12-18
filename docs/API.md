@@ -302,6 +302,8 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | `POST /api/users/{id}/reset-credentials` | 重置用户全部协议凭据（含自定义的 Socks5 用户名和密码）并推送配置，同时断开旧连接。 |
 | `POST /api/users/{id}/reset-sub-token` | 更换用户的 `sub_token`，旧订阅链接立即失效。 |
 
+`POST /api/users` 与 `PUT /api/users/{id}` 均接受可选 `portal_password`（至少 8 个字符、UTF-8 最多 72 字节，与门户密码设置接口一致）。新建时提供非空密码会同时开启门户登录；编辑时提供非空密码会重置密码、递增凭据版本并注销已有门户会话，不改变门户登录开关。省略或传空字符串时不设置或不修改。密码只保存 bcrypt 哈希，门户密码及哈希均不回传；审计仅以 `password_set` / `password_reset` 标记密码操作。该字段独立于代理协议密码。长度不合规返回 `400 weak_password`（不足 8 个字符）或 `400 password_too_long`（超过 72 字节）。
+
 创建用户示例（`POST /api/users`）：
 ```json
 // 请求
@@ -353,11 +355,11 @@ REALITY 诱饵站点与回落目标说明（DCY1）：
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/users/{id}/plans` | 列出指定用户持有的全部套餐实例（按 `priority ASC, id ASC`），含当前周期 `period_start`/`period_end`/`used_bytes`/`extra_bytes`。 |
-| `POST /api/users/{id}/plans` | 为用户开通一份套餐（`201 Created`，可多份并存）：`{"plan_id": 1, "duration_days": 30, "priority": 0, "note": ""}`，也支持显式 `starts_at`/`expires_at`。 |
+| `POST /api/users/{id}/plans` | 为用户开通一份套餐（`201 Created`，可多份并存）：`{"plan_id": 1, "duration_days": 30, "priority": 0, "note": ""}`，也支持显式 `starts_at`/`expires_at`。`expires_at` 为 Unix 秒，优先于 `duration_days`，须晚于当前时间或为 `0`（永久）。 |
 | `GET /api/user-plans/{id}` | 获取单个用户套餐详情。 |
 | `PUT /api/user-plans/{id}` | 修改单个用户套餐（`quota_bytes`/`rate_mbps`/`max_conns`/`expires_at`/`priority`/`note` 等）。 |
 | `DELETE /api/user-plans/{id}` | 删除单个用户套餐并重新评估节点配置。 |
-| `POST /api/user-plans/{id}/renew` | 续期：`{"days": 30}`（`0` 按模板默认天数）；若当前为 `expired` 自动恢复 `active`。 |
+| `POST /api/user-plans/{id}/renew` | 续期：可传 `expires_at` 指定新的绝对到期时间（Unix 秒，必须晚于当前时间；`0` 为永久）。保留 `{"days": 30}`，`days=0` 或未指定时按模板默认天数；不可同时传入两个参数。若当前为 `expired` 自动恢复 `active`。管理页面开通和续期均以管理员浏览器本地日期的 23:59:59 换算 Unix 秒，两者均不得超过 2100-12-31 23:59:59 UTC。 |
 | `POST /api/user-plans/{id}/add-traffic` | 本周期临时追加额度：`{"bytes": 1073741824}`；若当前为 `exhausted` 且加额后未超额自动恢复 `active`。 |
 | `POST /api/user-plans/{id}/reset-usage` | 清零当前周期 `used_bytes` 并重置 80%/100% 告警标记；若当前为 `exhausted` 自动恢复 `active`。 |
 | `POST /api/user-plans/{id}/enable` | 启用该用户套餐。 |

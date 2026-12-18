@@ -73,6 +73,10 @@ func (s *Server) handleCreateUserPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "plan_id is required")
 		return
 	}
+	if req.ExpiresAt != nil && *req.ExpiresAt != 0 && *req.ExpiresAt <= store.Now() {
+		writeError(w, http.StatusBadRequest, "bad_request", "到期时间须晚于当前时间，永久请填 0")
+		return
+	}
 	loc := s.store.LoadTimezone(r.Context())
 	created, affectedNodes, err := s.store.CreateUserPlan(r.Context(), store.CreateUserPlanRequest{
 		UserID:       uid,
@@ -271,21 +275,34 @@ func (s *Server) handleRenewUserPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Days int `json:"days"`
+		Days      *int   `json:"days"`
+		ExpiresAt *int64 `json:"expires_at"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
-	if req.Days < 0 || req.Days > 36500 {
+	if req.Days != nil && req.ExpiresAt != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "days 与 expires_at 不能同时提交")
+		return
+	}
+	days := 0
+	if req.Days != nil {
+		days = *req.Days
+	}
+	if days < 0 || days > 36500 {
 		writeError(w, http.StatusBadRequest, "bad_request", "days must be between 0 and 36500")
 		return
 	}
 	loc := s.store.LoadTimezone(r.Context())
-	updated, affectedNodes, err := s.store.RenewUserPlan(r.Context(), id, req.Days, store.Now(), loc)
+	updated, affectedNodes, err := s.store.RenewUserPlanWithExpiry(r.Context(), id, days, req.ExpiresAt, store.Now(), loc)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "user plan not found")
+			return
+		}
+		if errors.Is(err, store.ErrInvalidUserPlan) {
+			writeError(w, http.StatusBadRequest, "bad_request", "到期时间须晚于当前时间，永久请填 0")
 			return
 		}
 		if errors.Is(err, store.ErrLimitExceeded) {

@@ -2407,6 +2407,7 @@ async function main() {
       await runInteractionTopologyReal(authCtx, { baseUrl: BASE_URL, waitForPageReady }),
       await runInteractionPortalUI1(browser, authCtx),
       await runInteractionExtSub(browser, authCtx),
+      await runInteractionUserPwd(browser, authCtx),
       await runInteractionSP1StatusPage(browser, authCtx),
     ]
 
@@ -10778,6 +10779,68 @@ async function runInteractionSmall4(authCtx) {
   } catch (err) {
     issues.push(err.message || String(err))
   } finally {
+    await page.close()
+  }
+  return { name, ok: issues.length === 0, issues }
+}
+
+
+async function runInteractionUserPwd(browser, authCtx) {
+  const name = 'interaction:userpwd-portal-and-expiry'
+  const page = await authCtx.newPage()
+  const portalCtx = await browser.newContext()
+  const issues = []
+  let step = '打开新建用户'
+  try {
+    await page.goto(`${BASE_URL}/users`, { waitUntil: 'load', timeout: 25000 })
+    await page.getByRole('button', { name: '新建用户' }).first().click()
+    const username = `Demo HK ${Date.now()}`
+    await page.locator('#uf-name').fill(username)
+    step = '生成门户密码'
+    await page.getByRole('button', { name: '随机生成', exact: true }).click()
+    const field = page.locator('#uf-portal-password')
+    const generated = await field.inputValue()
+    if (generated.length !== 16 || await field.getAttribute('type') !== 'text') throw new Error(step)
+    await page.getByRole('button', { name: '隐藏密码', exact: true }).click()
+    step = '创建用户'
+    const [created] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/api/users') && r.request().method() === 'POST'),
+      page.locator('button[form="user-form"]').click(),
+    ])
+    if (created.status() !== 201) throw new Error(step)
+    const { id } = await created.json()
+    await page.locator('#uf-name').waitFor({ state: 'hidden' })
+    step = '使用随机密码登录门户'
+    const portal = await portalCtx.newPage()
+    await portal.goto(`${BASE_URL}/portal`, { waitUntil: 'load', timeout: 25000 })
+    await portal.locator('#portal-username').fill(username)
+    await portal.locator('#portal-password').fill(generated)
+    await portal.locator('button[type="submit"]').first().click()
+    await portal.getByRole('button', { name: '外部订阅' }).first().waitFor({ timeout: 12000 })
+    step = '选择套餐到期日期'
+    await page.goto(`${BASE_URL}/users/${id}`, { waitUntil: 'load', timeout: 25000 })
+    await page.getByRole('button', { name: '开通套餐', exact: true }).click()
+    const grant = page.locator('#grant-user-plan-form')
+    await grant.getByRole('button', { name: '+30 天', exact: true }).click()
+    const day = await page.evaluate(() => {
+      const d = new Date()
+      d.setDate(d.getDate() + 45)
+      return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
+    })
+    await grant.locator('#grant-expiry').fill(day)
+    step = '核对套餐到期时间和日期展示'
+    const [assigned] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(`/api/users/${id}/plans`) && r.request().method() === 'POST'),
+      page.locator('button[form="grant-user-plan-form"]').click(),
+    ])
+    const expected = await page.evaluate((v) => new Date(`${v}T23:59:59`).getTime() / 1000, day)
+    if (assigned.status() !== 201 || (await assigned.json()).expires_at !== expected) throw new Error(step)
+    await page.getByText(`到期：${day}（剩`).first().waitFor({ state: 'visible', timeout: 12000 })
+  } catch {
+    // Never echo browser input or a Playwright call log containing a generated password.
+    issues.push(`USERPWD: ${step}失败`)
+  } finally {
+    await portalCtx.close()
     await page.close()
   }
   return { name, ok: issues.length === 0, issues }
