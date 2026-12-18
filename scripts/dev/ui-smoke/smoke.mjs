@@ -6085,6 +6085,18 @@ async function runInteractionExtSub(browser, authCtx) {
     await portalPage.getByRole('button', { name: '外部订阅' }).first().click()
     await portalPage.getByText('我的备用节点').first().waitFor({ state: 'visible', timeout: 10000 })
 
+    // EXTNODE：真实删除一个节点，再从已移除列表恢复，来源本身始终保留。
+    await portalPage.getByRole('button', { name: '节点', exact: true }).first().click()
+    const extNodes = portalPage.getByRole('dialog', { name: /解析节点预览/ })
+    await extNodes.getByRole('button', { name: '删除', exact: true }).first().click({ timeout: 10000 })
+    await portalPage.getByRole('dialog', { name: /删除 1 个节点/ }).getByRole('button', { name: '确认删除' }).click()
+    await extNodes.getByRole('button', { name: /已移除 1 个/ }).click({ timeout: 10000 })
+    await extNodes.getByRole('button', { name: '恢复', exact: true }).click()
+    await extNodes.getByRole('button', { name: /已移除 0 个/ }).waitFor({ timeout: 10000 })
+    await extNodes.getByText(/有效 3 个/).first().waitFor({ timeout: 10000 })
+    await extNodes.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await extNodes.waitFor({ state: 'hidden', timeout: 8000 })
+
     // 5. 管理端用户详情「订阅与凭据」页查看「外部订阅（只读）」卡片并测试权限切换
     await adminPage.goto(`${BASE_URL}/users/${uid}?tab=credentials`, { waitUntil: 'load', timeout: 25000 })
     await waitForPageReady(adminPage)

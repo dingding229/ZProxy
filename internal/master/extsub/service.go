@@ -568,7 +568,7 @@ func (s *Service) refreshSourceLocked(ctx context.Context, userID, sourceID int6
 	}
 
 	expectedGen := src.ConfigGen
-	opts := ParseOptionsJSON(src.OptionsJSON)
+	opts := sourceOptions(src)
 	now := store.Now()
 
 	if src.Kind == store.ExtSourceKindManual {
@@ -818,7 +818,7 @@ func (s *Service) ReprocessSourceFromRawCache(ctx context.Context, src store.Use
 	if cache.RawJSONEnc == "" {
 		return false, nil
 	}
-	opts := ParseOptionsJSON(cur.OptionsJSON)
+	opts := sourceOptions(cur)
 	// D06：纯本地选项重处理不覆盖上游 last_fetch_at
 	if err := s.reprocessRawEncIfMatch(ctx, dbInstID, cur.UserID, cur.ID, cur.ConfigGen, store.Now(), cache.RawJSONEnc, opts, false); err != nil {
 		return false, err

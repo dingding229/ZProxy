@@ -96,6 +96,7 @@ export const extSourceItemSchema = z.object({
   last_status: extSourceStatusSchema.default('never'),
   last_error: z.string().optional().default(''),
   syncing: z.boolean().optional().default(false),
+  removed_count: z.number().int().default(0),
   node_count: z.number().int().default(0),
   skipped_count: z.number().int().default(0),
   created_at: z.number().int().optional().default(0),
@@ -110,6 +111,8 @@ export const extSourceDetailSchema = extSourceItemSchema.extend({
 export type ExtSourceDetail = z.infer<typeof extSourceDetailSchema>
 
 export const extNodePreviewItemSchema = z.object({
+  key: z.string().default(''),
+  removed: z.boolean().default(false),
   line: z.number().int().optional().default(0),
   name: z.string(),
   type: z.string(),
@@ -351,7 +354,7 @@ export function usePortalExtSourceNodes(id: number | null, enabled = true) {
   return useQuery({
     queryKey: extSourceKeys.portalNodes(id ?? 0),
     queryFn: ({ signal }) =>
-      requestJSON(`api/portal/ext-sources/${id}/nodes`, extNodePreviewListSchema, {
+      requestJSON(`api/portal/ext-sources/${id}/nodes?manage=1`, extNodePreviewListSchema, {
         portal: true,
         signal,
       }),
@@ -380,5 +383,23 @@ export function useAdminUserExtSources(userId: number, enabled = true) {
         signal,
       }),
     enabled: enabled && Number.isInteger(userId) && userId > 0,
+  })
+}
+
+export function useEditExtNodes() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, action, keys }: { id: number; action: 'remove' | 'restore'; keys: string[] }) =>
+      request(`api/portal/ext-sources/${id}/nodes/${action}`, {
+        method: 'POST', body: { keys }, portal: true,
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: extSourceKeys.portalList }),
+        qc.invalidateQueries({ queryKey: ['portal', 'subscription'] }),
+        qc.invalidateQueries({ queryKey: ['portal', 'sub-order'] }),
+        qc.invalidateQueries({ queryKey: ['users', 'ext-sources'] }),
+      ])
+    },
   })
 }

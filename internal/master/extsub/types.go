@@ -106,6 +106,7 @@ type RenameRule struct {
 
 // Options 表示单个外部来源的处理流水线选项。
 type Options struct {
+	removed      map[string]bool
 	Prefix       string       `json:"prefix,omitempty"`
 	Suffix       string       `json:"suffix,omitempty"`
 	IncludeRegex string       `json:"include_regex,omitempty"`
@@ -180,13 +181,16 @@ type SkippedNode struct {
 
 // ParsedBundle 是一次解析并经过来源流水线处理后的完整结果（存入 user_ext_cache）。
 type ParsedBundle struct {
-	Nodes   []subscription.Node `json:"nodes"`
-	Skipped []SkippedNode       `json:"skipped"`
+	positions []int               // 原始行或数组下标，仅手动编辑使用，不进缓存
+	Nodes     []subscription.Node `json:"nodes"`
+	Skipped   []SkippedNode       `json:"skipped"`
 }
 
 // PreviewNodeDTO 对应第 7 节接口契约：
 // [{name,type,server,port,supported_targets[],skipped_reason?,line?}]
 type PreviewNodeDTO struct {
+	Key              string   `json:"key,omitempty"`
+	Removed          bool     `json:"removed,omitempty"`
 	Line             int      `json:"line,omitempty"`
 	Name             string   `json:"name"`
 	Type             string   `json:"type"`

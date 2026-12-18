@@ -380,6 +380,7 @@ func parseMixedLinesDetailed(text string, onlyProxySection bool) ParseResult {
 			switch kind {
 			case lineResultNode:
 				out.Nodes = append(out.Nodes, node)
+				out.positions = append(out.positions, idx)
 			case lineResultUnsupported:
 				unsupportedCount++
 				addSkipped(sk)
@@ -394,6 +395,7 @@ func parseMixedLinesDetailed(text string, onlyProxySection bool) ParseResult {
 				activeLines--
 			case lineResultNode:
 				out.Nodes = append(out.Nodes, node)
+				out.positions = append(out.positions, idx)
 			case lineResultUnsupported:
 				unsupportedCount++
 				addSkipped(sk)

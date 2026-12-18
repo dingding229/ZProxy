@@ -41,6 +41,8 @@ type UserExtSource struct {
 	Enabled            bool
 	Sort               int
 	OptionsJSON        string
+	RemovedJSON        string
+	ResetRemoved       bool // 仅编辑手动内容时使用
 	RefreshIntervalMin int
 	ConfigGen          int64
 	LastFetchAt        int64
@@ -64,7 +66,7 @@ type UserExtCache struct {
 
 const extSourceColumns = `id, user_id, kind, name, url_enc, content_enc, ua_mode, enabled, sort,
 	options_json, refresh_interval_min, config_gen, last_fetch_at, last_status, last_error,
-	node_count, skipped_count, created_at, updated_at`
+	node_count, skipped_count, created_at, updated_at, removed_json`
 
 func scanExtSource(scan func(...any) error) (UserExtSource, error) {
 	var src UserExtSource
@@ -73,7 +75,7 @@ func scanExtSource(scan func(...any) error) (UserExtSource, error) {
 		&src.ID, &src.UserID, &src.Kind, &src.Name, &src.URLEnc, &src.ContentEnc,
 		&src.UAMode, &enabled, &src.Sort, &src.OptionsJSON, &src.RefreshIntervalMin,
 		&src.ConfigGen, &src.LastFetchAt, &src.LastStatus, &src.LastError,
-		&src.NodeCount, &src.SkippedCount, &src.CreatedAt, &src.UpdatedAt,
+		&src.NodeCount, &src.SkippedCount, &src.CreatedAt, &src.UpdatedAt, &src.RemovedJSON,
 	)
 	if err != nil {
 		return UserExtSource{}, err
@@ -303,11 +305,11 @@ func (s *Store) UpdateUserExtSource(ctx context.Context, src UserExtSource, bump
 			       last_fetch_at = 0, last_status = ?, last_error = '',
 			       node_count = 0, skipped_count = 0,
 			       config_gen = config_gen + ?, updated_at = ?
-			 WHERE id = ? AND user_id = ?`,
+			 WHERE id = ? AND user_id = ? AND (? = 0 OR config_gen = ?)`,
 			src.Kind, src.Name, src.URLEnc, src.ContentEnc, src.UAMode,
 			boolToInt(src.Enabled), src.OptionsJSON, src.RefreshIntervalMin,
 			ExtSourceStatusNever,
-			genInc, now, src.ID, src.UserID,
+			genInc, now, src.ID, src.UserID, src.ConfigGen, src.ConfigGen,
 		)
 	} else {
 		res, err = tx.ExecContext(ctx, `
@@ -315,10 +317,10 @@ func (s *Store) UpdateUserExtSource(ctx context.Context, src UserExtSource, bump
 			   SET kind = ?, name = ?, url_enc = ?, content_enc = ?, ua_mode = ?,
 			       enabled = ?, options_json = ?, refresh_interval_min = ?,
 			       config_gen = config_gen + ?, updated_at = ?
-			 WHERE id = ? AND user_id = ?`,
+			 WHERE id = ? AND user_id = ? AND (? = 0 OR config_gen = ?)`,
 			src.Kind, src.Name, src.URLEnc, src.ContentEnc, src.UAMode,
 			boolToInt(src.Enabled), src.OptionsJSON, src.RefreshIntervalMin,
-			genInc, now, src.ID, src.UserID,
+			genInc, now, src.ID, src.UserID, src.ConfigGen, src.ConfigGen,
 		)
 	}
 	if err != nil {
@@ -326,6 +328,11 @@ func (s *Store) UpdateUserExtSource(ctx context.Context, src UserExtSource, bump
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return UserExtSource{}, ErrNotFound
+	}
+	if clearIdentityCache || src.ResetRemoved {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_ext_sources SET removed_json='[]', original_content_enc='' WHERE id=? AND user_id=?`, src.ID, src.UserID); err != nil {
+			return UserExtSource{}, fmt.Errorf("store: reset removed nodes: %w", err)
+		}
 	}
 	if clearIdentityCache {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_ext_cache WHERE source_id = ?`, src.ID); err != nil {
@@ -713,5 +720,48 @@ func prefixedExtSourceColumns(alias string) string {
 		alias + `.url_enc, ` + alias + `.content_enc, ` + alias + `.ua_mode, ` + alias + `.enabled, ` +
 		alias + `.sort, ` + alias + `.options_json, ` + alias + `.refresh_interval_min, ` +
 		alias + `.config_gen, ` + alias + `.last_fetch_at, ` + alias + `.last_status, ` + alias + `.last_error, ` +
-		alias + `.node_count, ` + alias + `.skipped_count, ` + alias + `.created_at, ` + alias + `.updated_at`
+		alias + `.node_count, ` + alias + `.skipped_count, ` + alias + `.created_at, ` + alias + `.updated_at, ` + alias + `.removed_json`
+}
+
+// GetManualOriginal 单独读取恢复副本，订阅热路径不加载它。
+func (s *Store) GetManualOriginal(ctx context.Context, src UserExtSource) (string, error) {
+	var enc string
+	err := s.DB.QueryRowContext(ctx, `SELECT original_content_enc FROM user_ext_sources WHERE user_id=? AND id=? AND config_gen=?`, src.UserID, src.ID, src.ConfigGen).Scan(&enc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read manual recovery content: %w", err)
+	}
+	return enc, nil
+}
+
+// SaveExtNodeEdit 原子替换内容、排除键与两级缓存，不改上游拉取时间或 ETag。
+func (s *Store) SaveExtNodeEdit(ctx context.Context, instance string, src UserExtSource, original string, cache UserExtCache) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("store: begin external node edit: %w", err)
+	}
+	defer tx.Rollback()
+	if s.CurrentDBInstanceID() != instance {
+		return false, nil
+	}
+	r, err := tx.ExecContext(ctx, `UPDATE user_ext_sources SET content_enc=?,original_content_enc=?,removed_json=?,node_count=?,skipped_count=?,config_gen=config_gen+1,updated_at=? WHERE user_id=? AND id=? AND config_gen=?`, src.ContentEnc, original, src.RemovedJSON, src.NodeCount, src.SkippedCount, Now(), src.UserID, src.ID, src.ConfigGen)
+	if err != nil {
+		return false, fmt.Errorf("store: update removed external nodes: %w", err)
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	r, err = tx.ExecContext(ctx, `UPDATE user_ext_cache SET raw_json_enc=?,parsed_json_enc=?,config_gen=? WHERE source_id=? AND config_gen=?`, cache.RawJSONEnc, cache.ParsedJSONEnc, src.ConfigGen+1, src.ID, cache.ConfigGen)
+	if err != nil {
+		return false, fmt.Errorf("store: update external node cache: %w", err)
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: commit external node edit: %w", err)
+	}
+	return true, nil
 }

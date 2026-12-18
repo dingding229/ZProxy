@@ -87,7 +87,7 @@ export function UserExtSourcesCard({ user }: { user: UserDetail }) {
                   <TableHead>来源名称</TableHead>
                   <TableHead className="w-[1%]">类型</TableHead>
                   <TableHead>主机名（脱敏）</TableHead>
-                  <TableHead className="w-[1%]">节点 / 跳过</TableHead>
+                  <TableHead className="w-[1%]">节点 / 跳过 / 已移除</TableHead>
                   <TableHead className="w-[1%]">状态</TableHead>
                   <TableHead className="w-[1%]">最后拉取</TableHead>
                 </TableRow>
@@ -123,6 +123,7 @@ export function UserExtSourcesCard({ user }: { user: UserDetail }) {
                     </TableCell>
                     <TableCell className="tabular-mono w-[1%] whitespace-nowrap text-[12.5px]">
                       <span className="font-medium text-foreground">{src.node_count}</span>
+                      <span className="ml-1 text-muted-foreground">/ 已移除 {src.removed_count}</span>
                       {src.skipped_count > 0 && (
                         <span className="ml-1 text-warning">/ 跳过 {src.skipped_count}</span>
                       )}

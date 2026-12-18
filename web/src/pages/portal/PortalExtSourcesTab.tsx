@@ -567,6 +567,7 @@ export function PortalExtSourcesTab() {
       />
 
       <ExtSourceNodesDialog
+        key={nodesTarget?.id ?? 0}
         source={nodesTarget}
         onClose={() => setNodesTarget(null)}
       />

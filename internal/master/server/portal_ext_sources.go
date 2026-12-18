@@ -33,11 +33,17 @@ func (s *Server) registerExtSourceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/portal/ext-sources/{id}/refresh", s.withPortalAuth(s.handlePortalRefreshExtSource))
 	mux.HandleFunc("GET /api/portal/ext-sources/{id}/nodes", s.withPortalAuth(s.handlePortalListExtSourceNodes))
 
+	for _, action := range []string{"remove", "restore"} {
+		mux.HandleFunc("POST /api/portal/ext-sources/{id}/nodes/"+action, s.withPortalAuth(func(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+			s.portalManageNodes(w, r, user, action)
+		}))
+	}
 	// 门户订阅节点统一排序接口（SUBORDER）
 	s.registerSubOrderRoutes(mux)
 }
 
 type extSourceSummaryDTO struct {
+	RemovedCount       int            `json:"removed_count"`
 	ID                 int64          `json:"id"`
 	Kind               string         `json:"kind"`
 	Name               string         `json:"name"`
@@ -72,6 +78,7 @@ func (s *Server) toExtSourceSummaryDTO(src store.UserExtSource) extSourceSummary
 	}
 	syncing := s.extSub != nil && s.extSub.IsSourceSyncing(src.ID)
 	return extSourceSummaryDTO{
+		RemovedCount:       len(extsub.RemovedKeys(src)),
 		ID:                 src.ID,
 		Kind:               src.Kind,
 		Name:               src.Name,
@@ -520,6 +527,7 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 	uaChanged := false
 	upstreamChanged := identityChanged
 	var newManualPlain string
+	resetRemoved := false
 	if kind == store.ExtSourceKindURL {
 		contentEnc = ""
 		if req.URL != nil {
@@ -553,7 +561,13 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 	} else {
 		urlEnc = ""
 		if req.Content != nil {
-			if strings.TrimSpace(*req.Content) == "" {
+			previous, err := s.extSub.DecryptString(existing.ContentEnc)
+			if err != nil {
+				s.serverError(w, r, "read manual source", err)
+				return
+			}
+			resetRemoved = previous != *req.Content
+			if strings.TrimSpace(*req.Content) == "" && (resetRemoved || len(extsub.RemovedKeys(existing)) == 0) {
 				writeError(w, http.StatusBadRequest, "bad_request", "手动节点内容不能为空")
 				return
 			}
@@ -586,7 +600,8 @@ func (s *Server) handlePortalUpdateExtSource(w http.ResponseWriter, r *http.Requ
 	clearUpstreamRaw := kind == store.ExtSourceKindURL && !identityChanged && uaChanged
 
 	updated, err := s.store.UpdateUserExtSource(r.Context(), store.UserExtSource{
-		ID:                 existing.ID,
+		ID:        existing.ID,
+		ConfigGen: existing.ConfigGen, ResetRemoved: resetRemoved,
 		UserID:             user.ID,
 		Kind:               kind,
 		Name:               name,
@@ -777,6 +792,10 @@ func (s *Server) handlePortalRefreshExtSource(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handlePortalListExtSourceNodes(w http.ResponseWriter, r *http.Request, user store.User, _ store.UserSession) {
+	if r.URL.Query().Get("manage") == "1" {
+		s.portalManageNodes(w, r, user, "")
+		return
+	}
 	if _, ok := s.requireExtSourcesAllowed(w, r, user); !ok {
 		return
 	}
@@ -862,4 +881,38 @@ func (s *Server) handlePortalPreviewExtSource(w http.ResponseWriter, r *http.Req
 // 供测试和诊断确认资源 ID 格式化
 func formatExtSourceTarget(id int64) string {
 	return strconv.FormatInt(id, 10)
+}
+
+func (s *Server) portalManageNodes(w http.ResponseWriter, r *http.Request, user store.User, action string) {
+	if _, ok := s.requireExtSourcesAllowed(w, r, user); !ok {
+		return
+	}
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, 400, "bad_request", "无效来源")
+		return
+	}
+	var req struct {
+		Keys []string `json:"keys"`
+	}
+	if action != "" && (decodeJSON(r, &req) != nil || len(req.Keys) == 0 || len(req.Keys) > extsub.MaxRemovedNodes) {
+		writeError(w, 400, "bad_request", "每次请选择 1 至 2000 个节点")
+		return
+	}
+	rows, err := s.extSub.ManageNodes(r.Context(), user.ID, id, req.Keys, action == "restore")
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, 404, "not_found", "来源不存在")
+	case errors.Is(err, extsub.ErrStaleConfigGen):
+		writeError(w, 409, "source_changed", "来源或节点已变化，请刷新后重试")
+	case errors.Is(err, extsub.ErrInvalidInput):
+		writeError(w, 400, "bad_request", strings.TrimPrefix(err.Error(), extsub.ErrInvalidInput.Error()+": "))
+	case err != nil:
+		s.serverError(w, r, "portalManageNodes", err)
+	case action == "":
+		writeJSON(w, 200, rows)
+	default:
+		s.audit(r.Context(), "portal:"+user.Name, "portal.ext_nodes_"+action, formatExtSourceTarget(id), map[string]any{"source_id": id, "user_id": user.ID, "count": len(req.Keys)}, clientIPString(r))
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}
 }

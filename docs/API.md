@@ -870,14 +870,14 @@ Agent `conn.list.resp` 新增可选 `targets`、`targets_truncated`。每个入�
   - `portal_ext_sources_min_refresh_min`（int，默认 `30`，范围 `5–1440`）
   - `portal_ext_sources_default_refresh_min`（int，默认 `360`，范围 `min_refresh_min–10080`）
 - `PUT /api/users/{id}` 支持可选字段 `ext_sources_allowed`（`inherit` / `allow` / `deny`）；`GET /api/users/{id}` 返回 `ext_sources_allowed`、`ext_merge_enabled`、`ext_merge_position`。
-- `GET /api/users/{id}/ext-sources`：只读返回该用户的外部来源摘要列表（`url` 仅返回脱敏主机名 `url_host`，不暴露路径或 token）。
+- `GET /api/users/{id}/ext-sources`：只读返回该用户的外部来源摘要列表（`removed_count` 为已移除数量，不返回排除键或恢复内容；`url` 仅返回脱敏主机名 `url_host`，不暴露路径或 token）。
 
 ### 19.2 门户接口（需门户会话 `withPortalAuth`）
 
 - `GET /api/portal/ext-settings`：始终返回 `200` 与 `{feature_enabled, allowed, merge_enabled, merge_position, limits}`（其中 `allowed` 已按全局开关与用户覆写统一计算）。
 - 其余接口在 `!allowed` 时一律返回 `403`（`error.code = "feature_disabled"`）；访问他人资源 `id` 一律返回 `404`；创建/更新/预览接口的请求体上限为 `clamp(portal_ext_sources_max_bytes * 1.5, 1 MiB, 16 MiB)`：
   - `PUT /api/portal/ext-settings`：更新 `{merge_enabled?, merge_position?}`（`before` / `after`）。
-  - `GET /api/portal/ext-sources`：列出本人全部外部来源（含 `url_host`、节点数、跳过数、最近状态与错误）。
+  - `GET /api/portal/ext-sources`：列出本人全部外部来源（含 `url_host`、有效节点数 `node_count`、已移除数量 `removed_count`、跳过数、最近状态与错误）。
   - `POST /api/portal/ext-sources`：新建 `url` 或 `manual` 来源（`url` 类型创建后异步拉取，`manual` 同步解析）。
   - `GET /api/portal/ext-sources/{id}`：获取单条来源详情（含完整 `url` 或 `content`，仅本人可见）。
   - `PUT /api/portal/ext-sources/{id}`：更新来源配置。
@@ -885,6 +885,9 @@ Agent `conn.list.resp` 新增可选 `targets`、`targets_truncated`。每个入�
   - `POST /api/portal/ext-sources/reorder`：按 `{ids: [...]}` 调整顺序。
   - `POST /api/portal/ext-sources/{id}/refresh`：手动立即刷新（单来源每 5 分钟最多 1 次，超限返回 `429`）。
   - `GET /api/portal/ext-sources/{id}/nodes`：返回已缓存的解析节点预览 `[{name, type, server, port, supported_targets[], skipped_reason?}]`。
+  - `GET /api/portal/ext-sources/{id}/nodes?manage=1`：本人管理视图，仍返回预览数组。有效节点附不透明 `key`；已移除项另标 `removed: true`。跳过行无键，不可删除。键按原始连接配置摘要（不含展示名称）和相同配置的出现次序生成，不含明文凭据。
+  - `POST /api/portal/ext-sources/{id}/nodes/remove`、`POST /api/portal/ext-sources/{id}/nodes/restore`：本人单个或批量删除、恢复，JSON 请求 `{"keys":["<key>"]}`，成功 `200 {"ok":true}`。单次及单来源排除上限均为 2000 个。无权限 `403`，非本人来源 `404`，参数或数量错误 `400`，缓存或节点已变化 `409`。一次操作原子更新配置代次和缓存，立即影响个人订阅与节点排序；审计只记操作、用户、来源 ID 和数量，不记录键及内容。
+    - 链接来源刷新、改名或选项重处理后继续排除；若上游已撤下节点，该键不影响其他节点，可通过恢复清理。手动来源直接改写内容，保留一份加密原稿用于按原位置恢复。全部恢复、更换来源类型、链接或重新编辑手动内容时清空对应恢复数据。删除节点不会删除来源。
   - `POST /api/portal/ext-sources/preview`：不落库直接预览拉取/解析与流水线结果（每用户每分钟最多 6 次，超限返回 `429`）。
 
 ### 19.3 门户订阅节点统一排序（SUBORDER）

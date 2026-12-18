@@ -196,7 +196,7 @@ export function ExtSourceFormDialog({
         return null
       }
     } else {
-      if (!form.content.trim()) {
+      if (!form.content.trim() && !(isEdit && detailQ.data?.removed_count && detailQ.data.content === form.content)) {
         setFormErr('请粘贴至少一条节点 URI 或配置片段')
         return null
       }
@@ -294,7 +294,9 @@ export function ExtSourceFormDialog({
       dirty={isDirty}
       closeable={!busy}
       title={isEdit ? '编辑外部来源' : '添加外部来源'}
-      description="支持导入远程订阅链接或手动粘贴节点，保存后可按选项过滤、重命名并合并到你的个人订阅"
+      description={isEdit && detailQ.data?.removed_count
+        ? '更换来源链接、类型或改写手动内容会清空已移除列表。请先恢复需要保留的节点。'
+        : '支持导入远程订阅链接或手动粘贴节点，保存后可按选项过滤、重命名并合并到你的个人订阅'}
       footer={({ requestClose }) => (
         <>
           <Button

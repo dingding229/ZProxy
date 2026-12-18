@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { AlertCircle, Search } from 'lucide-react'
 import type { ExtNodePreviewItem } from '@/api/extSources'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -21,9 +23,17 @@ const TARGET_LABEL_MAP: Record<string, string> = {
 
 export function ExtSourceNodesTable({
   nodes,
+  edit,
   maxHeightClass = 'max-h-[320px]',
 }: {
   nodes: ExtNodePreviewItem[]
+  edit?: {
+    restore: boolean
+    busy: boolean
+    selected: Set<string>
+    toggle: (keys: string[], checked: boolean) => void
+    act: (keys: string[]) => void
+  }
   maxHeightClass?: string
 }) {
   const [kw, setKw] = useState('')
@@ -49,6 +59,7 @@ export function ExtSourceNodesTable({
     })
   }, [nodes, kw, showSkippedOnly])
 
+  const keys = filtered.filter((n) => n.key && !n.skipped_reason).map((n) => n.key)
   if (nodes.length === 0) {
     return (
       <div className="rounded-[8px] border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-[12.5px] text-muted-foreground">
@@ -61,10 +72,22 @@ export function ExtSourceNodesTable({
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          {edit ? (
+            <>
+              <Checkbox ariaLabel="全选当前筛选的节点" checked={keys.length > 0 && keys.every((k) => edit.selected.has(k))}
+                disabled={edit.busy || !keys.length} onChange={(checked) => edit.toggle(keys, checked)} />
+              <span>全选当前列表（{keys.length}）</span>
+              <Button variant={edit.restore ? 'outline' : 'destructive-outline'} size="xs"
+                disabled={!edit.selected.size || edit.busy} onClick={() => edit.act([...edit.selected])}>
+                {edit.restore ? '恢复' : '批量删除'} ({edit.selected.size})
+              </Button>
+            </>
+          ) : (
           <span className="font-medium text-foreground">
             识别 {summary.valid} 个，跳过 {summary.skipped} 行
           </span>
-          <Badge variant="success">有效 {summary.valid}</Badge>
+          )}
+          {!edit && <Badge variant="success">有效 {summary.valid}</Badge>}
           {summary.skipped > 0 && (
             <button
               type="button"
@@ -92,6 +115,27 @@ export function ExtSourceNodesTable({
       </div>
 
       <div className={`overflow-y-auto rounded-[8px] border border-border ${maxHeightClass}`}>
+        {edit ? (
+          <div className="divide-y divide-border">
+            {filtered.length === 0 && <p className="p-4 text-center text-xs text-muted-foreground">无匹配的节点</p>}
+            {filtered.map((n, idx) => (
+              <div key={n.key || `skipped-${idx}`} className="flex items-center gap-2.5 px-3 py-2 text-[13px]">
+                {n.key && <Checkbox ariaLabel={`选择 ${n.name}`} checked={edit.selected.has(n.key)}
+                  disabled={edit.busy} onChange={(checked) => edit.toggle([n.key], checked)} />}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium" title={n.name}>{n.name || `第 ${n.line} 行`}</div>
+                  <div className="truncate text-xs text-muted-foreground" title={`${n.server}:${n.port}`}>
+                    {n.type} {n.server && `${n.server}:${n.port}`}
+                  </div>
+                  {n.skipped_reason ? <span className="text-xs text-warning">跳过：{n.skipped_reason}</span> :
+                    <div className="text-[11px] text-muted-foreground">{n.supported_targets.map((t) => TARGET_LABEL_MAP[t] ?? t).join(' · ')}</div>}
+                </div>
+                {n.key && <Button size="xs" variant={edit.restore ? 'outline' : 'destructive-outline'}
+                  disabled={edit.busy} onClick={() => edit.act([n.key])}>{edit.restore ? '恢复' : '删除'}</Button>}
+              </div>
+            ))}
+          </div>
+        ) : (
         <Table>
           <TableHeader>
             <TableRow>
@@ -148,6 +192,7 @@ export function ExtSourceNodesTable({
             )}
           </TableBody>
         </Table>
+        )}
       </div>
     </div>
   )

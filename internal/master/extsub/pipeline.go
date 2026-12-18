@@ -29,6 +29,10 @@ func truncateNodeName(name string) string {
 // 4. udp_override
 // 5. 按来源去重（type + server + port + 关键凭据哈希）
 func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node, error) {
+	return applyIndexed(nodes, opts, nil)
+}
+
+func applyIndexed(nodes []subscription.Node, opts Options, selected *[]int) ([]subscription.Node, error) {
 	if err := ValidateOptions(opts); err != nil {
 		return nil, err
 	}
@@ -54,7 +58,14 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 	out := make([]subscription.Node, 0, len(nodes))
 	seen := make(map[string]struct{}, len(nodes))
 
-	for _, n := range nodes {
+	var keys []string
+	if len(opts.removed) > 0 {
+		keys = nodeKeys(nodes)
+	}
+	for idx, n := range nodes {
+		if len(keys) > 0 && opts.removed[keys[idx]] {
+			continue
+		}
 		name := truncateNodeName(strings.TrimSpace(n.Name))
 		if name == "" {
 			name = fmt.Sprintf("%s:%d", n.Server, n.Port)
@@ -109,6 +120,9 @@ func ApplyPipeline(nodes []subscription.Node, opts Options) ([]subscription.Node
 			seen[key] = struct{}{}
 		}
 
+		if selected != nil {
+			*selected = append(*selected, idx)
+		}
 		out = append(out, n)
 	}
 	return out, nil

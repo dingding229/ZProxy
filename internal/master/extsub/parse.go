@@ -1208,6 +1208,9 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 				})
 			}
 		}
+		if len(out.Nodes) > prevNodes {
+			out.positions = append(out.positions, idx)
+		}
 		if len(out.Nodes) == prevNodes && len(out.Skipped) == prevSkipped {
 			failedKnown++
 		}
@@ -1332,7 +1335,7 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 	unsupportedCount := 0
 	nonBuiltIn := 0
 	maxDecode := MaxRawParsedNodes + MaxSkippedNodes
-	for _, msg := range outboundMsgs {
+	for idx, msg := range outboundMsgs {
 		if nonBuiltIn >= maxDecode || len(out.Nodes) >= MaxRawParsedNodes {
 			break
 		}
@@ -1589,6 +1592,9 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 					Reason: fmt.Sprintf("不支持的协议: %s", typ),
 				})
 			}
+		}
+		if len(out.Nodes) > prevNodes {
+			out.positions = append(out.positions, idx)
 		}
 		if len(out.Nodes) == prevNodes && len(out.Skipped) == prevSkipped {
 			failedKnown++
