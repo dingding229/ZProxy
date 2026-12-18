@@ -14,6 +14,7 @@ import (
 )
 
 func TestProdFixAuditRoot(t *testing.T) {
+	allowCurrentUIDAsRootOwner(t)
 	root := makeTraversableRoot(t)
 	restricted := filepath.Join(root, "usr", "local")
 	if err := os.MkdirAll(restricted, 0o755); err != nil {
