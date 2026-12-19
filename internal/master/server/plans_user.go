@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -489,47 +488,6 @@ func (s *Server) handleListUserPlanPeriods(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"periods": periods})
-}
-
-// ---------- 事件 ----------
-
-func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	var f store.EventFilter
-	f.Type = strings.TrimSpace(q.Get("type"))
-	if raw := q.Get("user_id"); raw != "" {
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
-			f.UserID = v
-		}
-	}
-	if raw := q.Get("node_id"); raw != "" {
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
-			f.NodeID = v
-		}
-	}
-	if raw := q.Get("limit"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			f.Limit = v
-		}
-	}
-	if raw := q.Get("offset"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 || v > maxQueryOffset {
-			writeError(w, http.StatusBadRequest, "bad_request", "offset must be between 0 and 50000")
-			return
-		}
-		f.Offset = v
-	}
-
-	events, total, err := s.store.ListEvents(r.Context(), f)
-	if err != nil {
-		s.serverError(w, r, "handleListEvents", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"events": events,
-		"total":  total,
-	})
 }
 
 func (s *Server) loadUserPlanSummariesForDetail(ctx context.Context, userID int64) []store.UserPlanSummary {

@@ -19,16 +19,15 @@ import (
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
-	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/backup"
 	"zproxy/internal/master/certs"
 	"zproxy/internal/master/cfips"
 	"zproxy/internal/master/config"
-	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/plans"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/routing"
@@ -372,7 +371,8 @@ func run(cfgPath string) error {
 		)
 	}
 
-	errCol := errlog.New(st)
+	opsRepo := st.OpsRepository()
+	errCol := ops.NewCollector(opsRepo)
 	errCol.Start(ctx)
 	defer errCol.Close()
 	logFanout.Add(errCol.Handler())
@@ -447,9 +447,14 @@ func run(cfgPath string) error {
 	}
 	certSvc := certs.NewService(st, cfg.DataDir, log, certOpts...)
 	routingCrypto := routing.NewCryptoManager(st, cfg.DataDir, log)
-	alertSvc := alerts.NewService(st, cfg.DataDir, log)
-	alerts.SetDefault(alertSvc)
-	defer alerts.SetDefault(nil)
+	alertSvc := ops.NewService(opsRepo, st, ops.SecretCodec{
+		LoadOrCreateSecretKey: auth.LoadOrCreateSecretKey,
+		DeriveSubKey:          auth.DeriveSubKey,
+		EncryptSecret:         auth.EncryptSecret,
+		DecryptSecret:         auth.DecryptSecret,
+	}, cfg.DataDir, log)
+	ops.SetDefault(alertSvc)
+	defer ops.SetDefault(nil)
 
 	authSvc := auth.NewService(st, &cfg, log)
 	authSvc.RegisterKeyMismatchHook(certSvc.HandleKeyMismatch)
@@ -726,7 +731,7 @@ func run(cfgPath string) error {
 }
 
 func resolveVersionIssues(ctx context.Context, st *store.Store, log *slog.Logger) {
-	if n, err := st.AutoResolveOldVersionErrors(ctx, strings.TrimSpace(buildinfo.Version)); err != nil {
+	if n, err := st.OpsRepository().AutoResolveOldVersionErrors(ctx, strings.TrimSpace(buildinfo.Version)); err != nil {
 		log.Warn("resolve old version issues failed", "err", err)
 	} else if n > 0 {
 		log.Info("resolved old version issues", "count", n)
@@ -791,7 +796,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		}
 	}
 	eventsCutoff := now - int64(eventsKeepDays)*86400
-	if n, err := st.CleanupOldEvents(ctx, eventsCutoff); err != nil {
+	if n, err := st.OpsRepository().CleanupOldEvents(ctx, eventsCutoff); err != nil {
 		recordErr(err)
 		log.Warn("cleanup old events failed", "err", err)
 	} else if n > 0 {
@@ -811,7 +816,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log.Info("cleaned old sub_fetch_ips rows", "count", n)
 	}
 	alertCutoff := now - 45*86400
-	if n, err := st.CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
+	if n, err := st.OpsRepository().CleanupOldAlertDeliveries(ctx, alertCutoff); err != nil {
 		recordErr(err)
 		log.Warn("cleanup old alert_deliveries failed", "err", err)
 	} else if n > 0 {
@@ -831,7 +836,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 			auditKeepDays = d
 		}
 	}
-	if n, err := st.CleanupOldAuditLogs(ctx, now-int64(auditKeepDays)*86400); err != nil {
+	if n, err := st.OpsRepository().CleanupOldAuditLogs(ctx, now-int64(auditKeepDays)*86400); err != nil {
 		recordErr(err)
 		log.Warn("cleanup old audit_logs failed", "err", err)
 	} else if n > 0 {
@@ -901,7 +906,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 	resolveVersionIssues(ctx, st, log)
 	if autoResolveDays := st.LoadErrorLogAutoResolveDays(ctx); autoResolveDays > 0 {
 		resolveCutoff := now - int64(autoResolveDays)*86400
-		if n, err := st.AutoResolveStaleErrorLogs(ctx, resolveCutoff); err != nil {
+		if n, err := st.OpsRepository().AutoResolveStaleErrorLogs(ctx, resolveCutoff); err != nil {
 			recordErr(err)
 			log.Warn("auto resolve stale error_logs failed", "days", autoResolveDays, "err", err)
 		} else if n > 0 {
@@ -909,7 +914,7 @@ func runDailyCleanup(ctx context.Context, st *store.Store, log *slog.Logger) {
 		}
 	}
 	errLogCutoff := now - int64(store.ErrorLogRetentionDays)*86400
-	if n, err := st.CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
+	if n, err := st.OpsRepository().CleanupErrorLogs(ctx, errLogCutoff, store.ErrorLogMaxRows); err != nil {
 		recordErr(err)
 		log.Warn("cleanup old error_logs failed", "err", err)
 	} else if n > 0 {

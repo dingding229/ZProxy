@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/wire"
 )
 
@@ -321,12 +322,12 @@ func (s *Store) CreateNodeAtomic(ctx context.Context, p CreateNodeAtomicParams) 
 		return Node{}, herr
 	}
 	if p.AuditActor != "" {
-		if aerr := CreateAuditLogTx(ctx, tx, p.AuditActor, "node.create", created.Name, map[string]any{
+		if aerr := ops.InsertAuditTx(ctx, tx, p.AuditActor, "node.create", created.Name, map[string]any{
 			"node_id":      created.ID,
 			"address":      created.Address,
 			"egress_ips":   created.EgressIPs,
 			"country_code": created.CountryCode,
-		}, p.AuditIP); aerr != nil {
+		}, p.AuditIP, Now()); aerr != nil {
 			return Node{}, aerr
 		}
 	}
@@ -725,13 +726,8 @@ func (s *Store) UpdateNodeHello(ctx context.Context, id int64, agentVersion, sys
 	return nil
 }
 
-// NodeOfflineCheckInfo 是节点离线巡检所需的轻量投影（避免每 15 秒反序列化 sysinfo_json）。
-type NodeOfflineCheckInfo struct {
-	ID         int64
-	Name       string
-	Enabled    bool
-	LastSeenAt int64
-}
+// Deprecated: 使用 mod/ops。
+type NodeOfflineCheckInfo = ops.NodeOfflineCheckInfo
 
 // ListNodeOfflineCheckInfo 仅查询节点离线巡检所需的 4 个轻量列。
 func (s *Store) ListNodeOfflineCheckInfo(ctx context.Context) ([]NodeOfflineCheckInfo, error) {

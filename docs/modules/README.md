@@ -1,6 +1,8 @@
 # 主控模块说明目录
 
-按[模块化拆分方案](../plans/modularization.md)，每次迁移一个模块时，在 `internal/master/mod/<模块名>/README.md` 维护下列内容，并在这里添加链接。B0 仅建立共享数据库层 `internal/platform/db`，业务模块尚未迁移。
+按[模块化拆分方案](../plans/modularization.md)，每次迁移一个模块时，在 `internal/master/mod/<模块名>/README.md` 维护下列内容，并在这里添加链接。B0 已建立共享数据库层 `internal/platform/db`。
+
+- [ops：审计、事件、运行问题与告警](../../internal/master/mod/ops/README.md)（B1）
 
 ## README 模板
 

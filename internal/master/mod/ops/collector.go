@@ -1,5 +1,4 @@
-// Package errlog 实现问题库（error_logs）的内存聚合、批量异步入库、slog.Handler 接入与系统错误告警触发。
-package errlog
+package ops
 
 import (
 	"context"
@@ -9,20 +8,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/logx"
-	"zproxy/internal/master/alerts"
-	"zproxy/internal/master/store"
 )
 
 const (
-	DefaultFlushInterval   = 5 * time.Second
-	DefaultMaxBuffer       = 1024
-	DefaultMaxDetail       = store.ErrorLogMaxDetailSize
 	burstWindowMin         = 10               // 10 分钟滑动计数环
 	burstThreshold         = 20               // 10 分钟内超过 20 次触发告警
 	alertMapPruneThreshold = 2048             // 超过该阈值后按时间清理过期项
@@ -31,38 +23,6 @@ const (
 )
 
 type skipCollectorKey struct{}
-
-// WithSkipCollector 标记该上下文中的日志不再触发问题库入库（防止递归或去重）。
-func WithSkipCollector(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, skipCollectorKey{}, true)
-}
-
-// Entry 表示一条待聚合入库的问题记录。
-type Entry struct {
-	Source        string
-	NodeID        int64
-	NodeName      string
-	AgentVersion  string
-	Level         string // warn | error
-	Component     string
-	Message       string
-	Fingerprint   string
-	Count         int64
-	FirstAt       int64
-	LastAt        int64
-	LastRequestID string
-	Detail        string
-}
-
-// Stats 返回收集器的内部运行统计。
-type Stats struct {
-	Dropped     uint64 `json:"dropped"`
-	WriteErrors uint64 `json:"write_errors"`
-	Buffered    int    `json:"buffered"`
-}
 
 // burstRing 是固定 10 分钟粒度的计数环，避免切片分配与扩容。
 type burstRing struct {
@@ -93,69 +53,13 @@ func (b *burstRing) add(nowMin int64, delta int32) int32 {
 	return sum
 }
 
-// Option 配置 Collector。
-type Option func(*Collector)
-
-func WithMaxBuffer(n int) Option {
-	return func(c *Collector) {
-		if n > 0 {
-			c.maxBuffer = n
-		}
-	}
-}
-
-func WithNow(fn func() time.Time) Option {
-	return func(c *Collector) {
-		if fn != nil {
-			c.now = fn
-		}
-	}
-}
-
-func WithAlertEmitter(fn func(ctx context.Context, ev alerts.Event)) Option {
-	return func(c *Collector) {
-		c.emitAlert = fn
-	}
-}
-
-// Collector 聚合来自主控 slog、Agent 上报与前端上报的 Warn/Error 并批量写入 error_logs。
-type Collector struct {
-	store         *store.Store
-	flushInterval time.Duration
-	maxBuffer     int
-	now           func() time.Time
-	emitAlert     func(ctx context.Context, ev alerts.Event)
-
-	mu          sync.Mutex
-	buf         map[string]*Entry
-	flushMu     sync.Mutex // 串行化后台 flush / FlushNow / Close
-	dropped     atomic.Uint64
-	writeErrors atomic.Uint64
-	lastErrAt   atomic.Int64
-	paused      atomic.Bool
-	closed      atomic.Bool
-
-	alertMu         sync.Mutex
-	recentHits      map[string]*burstRing
-	lastAlertDay    map[string]int32 // YYYYMMDD 整数，避免字符串分配
-	lastRecentPrune time.Time
-	lastAlertPrune  time.Time
-
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	notifyCh chan struct{}
-	started  atomic.Bool
-}
-
-// New 创建一个问题库收集器。
-func New(st *store.Store, opts ...Option) *Collector {
+func newCollector(st *Repository, opts ...CollectorOption) *Collector {
 	c := &Collector{
 		store:         st,
 		flushInterval: DefaultFlushInterval,
 		maxBuffer:     DefaultMaxBuffer,
 		now:           time.Now,
-		emitAlert:     alerts.Emit,
+		emitAlert:     Emit,
 		buf:           make(map[string]*Entry),
 		recentHits:    make(map[string]*burstRing),
 		lastAlertDay:  make(map[string]int32),
@@ -269,8 +173,8 @@ func (c *Collector) Record(e Entry) {
 	}
 	nowUnix := c.now().Unix()
 	src := strings.ToLower(strings.TrimSpace(e.Source))
-	if src != store.ErrorSourceAgent && src != store.ErrorSourceWeb {
-		src = store.ErrorSourceMaster
+	if src != ErrorSourceAgent && src != ErrorSourceWeb {
+		src = ErrorSourceMaster
 	}
 	lvl := strings.ToLower(strings.TrimSpace(e.Level))
 	if lvl != "error" {
@@ -290,7 +194,7 @@ func (c *Collector) Record(e Entry) {
 		// Master node issues are keyed by normalized message and server, not
 		// the logging caller, request, user or the server's mutable display name.
 		component := comp
-		if src == store.ErrorSourceMaster && e.NodeID > 0 {
+		if src == ErrorSourceMaster && e.NodeID > 0 {
 			component = ""
 		}
 		fp = logx.Fingerprint(src, e.NodeID, component, msg)
@@ -418,13 +322,13 @@ func (c *Collector) flush(ctx context.Context) error {
 	c.buf = make(map[string]*Entry)
 	c.mu.Unlock()
 
-	upserts := make([]store.ErrorLogUpsert, len(drained))
+	upserts := make([]ErrorLogUpsert, len(drained))
 	for i, e := range drained {
 		masterVer := ""
-		if e.Source == store.ErrorSourceMaster {
+		if e.Source == ErrorSourceMaster {
 			masterVer = buildinfo.Version
 		}
-		upserts[i] = store.ErrorLogUpsert{
+		upserts[i] = ErrorLogUpsert{
 			Source:        e.Source,
 			NodeID:        e.NodeID,
 			Level:         e.Level,
@@ -472,7 +376,7 @@ func dayInt(t time.Time) int32 {
 	return int32(y*10000 + int(m)*100 + d)
 }
 
-func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.ErrorLogUpsertResult) {
+func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res ErrorLogUpsertResult) {
 	now := c.now()
 	nowMin := now.Unix() / 60
 	today := dayInt(now)
@@ -547,7 +451,7 @@ func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.Erro
 	subjectName := "主控"
 	subjectKind := "system"
 	subjectID := "master"
-	if e.Source == store.ErrorSourceAgent {
+	if e.Source == ErrorSourceAgent {
 		subjectKind = "node"
 		subjectID = strconv.FormatInt(e.NodeID, 10)
 		if e.NodeName != "" {
@@ -555,7 +459,7 @@ func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.Erro
 		} else {
 			subjectName = fmt.Sprintf("服务器 #%d", e.NodeID)
 		}
-	} else if e.Source == store.ErrorSourceWeb {
+	} else if e.Source == ErrorSourceWeb {
 		subjectName = "前端网页"
 		subjectID = "web"
 	}
@@ -576,10 +480,10 @@ func (c *Collector) maybeEmitAlert(ctx context.Context, e *Entry, res store.Erro
 		fields["请求编号"] = e.LastRequestID
 	}
 
-	c.emitAlert(ctx, alerts.Event{
-		Type:     alerts.EventSystemError,
-		Severity: alerts.SeverityCritical,
-		Subject: alerts.Subject{
+	c.emitAlert(ctx, Event{
+		Type:     EventSystemError,
+		Severity: SeverityCritical,
+		Subject: Subject{
 			Kind: subjectKind,
 			ID:   subjectID,
 			Name: subjectName,
@@ -731,7 +635,7 @@ func (h *slogHandler) Handle(ctx context.Context, r slog.Record) error {
 	}
 
 	h.c.Record(Entry{
-		Source:        store.ErrorSourceMaster,
+		Source:        ErrorSourceMaster,
 		NodeID:        nodeID,
 		Level:         lvl,
 		Component:     component,

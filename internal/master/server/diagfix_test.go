@@ -188,7 +188,7 @@ func TestDiagfixD_ErrorLogAutoResolveAndOldVersionTag(t *testing.T) {
 	if days := st.LoadErrorLogAutoResolveDays(ctx); days != store.DefaultErrorLogAutoResolveDays {
 		t.Fatalf("default auto resolve days = %d, want %d", days, store.DefaultErrorLogAutoResolveDays)
 	}
-	resolvedCnt, err := st.AutoResolveStaleErrorLogs(ctx, now-7*86400)
+	resolvedCnt, err := st.OpsRepository().AutoResolveStaleErrorLogs(ctx, now-7*86400)
 	if err != nil {
 		t.Fatalf("AutoResolveStaleErrorLogs: %v", err)
 	}

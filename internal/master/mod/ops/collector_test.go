@@ -1,4 +1,4 @@
-package errlog
+package ops_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/alerts"
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 	"zproxy/internal/master/store/storetest"
 )
@@ -31,8 +32,8 @@ func TestCollectorAggregationResolveAndAlert(t *testing.T) {
 	var emitted []alerts.Event
 
 	now := time.Unix(1700000000, 0)
-	col := New(st,
-		WithNow(func() time.Time { return now }),
+	col := NewCollector(st.OpsRepository(),
+		WithCollectorNow(func() time.Time { return now }),
 		WithAlertEmitter(func(_ context.Context, ev alerts.Event) {
 			alertMu.Lock()
 			emitted = append(emitted, ev)
@@ -80,7 +81,7 @@ func TestCollectorAggregationResolveAndAlert(t *testing.T) {
 	if err := st.ResolveErrorLog(context.Background(), got.ID, true); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	unresolved, _ := st.CountUnresolvedErrors(context.Background())
+	unresolved, _ := st.OpsRepository().CountUnresolvedErrors(context.Background())
 	if unresolved != 0 {
 		t.Fatalf("unresolved = %d, want 0", unresolved)
 	}
@@ -104,7 +105,7 @@ func TestCollectorAggregationResolveAndAlert(t *testing.T) {
 
 func TestCollectorBufferOverflowAndSkipContext(t *testing.T) {
 	st := openTestStore(t)
-	col := New(st, WithMaxBuffer(2))
+	col := NewCollector(st.OpsRepository(), WithMaxBuffer(2))
 	col.Record(Entry{Source: "master", Level: "error", Message: "err alpha"})
 	col.Record(Entry{Source: "master", Level: "error", Message: "err beta"})
 	col.Record(Entry{Source: "master", Level: "error", Message: "err gamma"})
@@ -124,7 +125,7 @@ func TestCollectorBufferOverflowAndSkipContext(t *testing.T) {
 
 func TestCollectorRequeueOnFlushFailureAndErrorTitles(t *testing.T) {
 	st := openTestStore(t)
-	col := New(st)
+	col := NewCollector(st.OpsRepository())
 	logger := slog.New(col.Handler())
 
 	// 1. serverError 的标题应为 "op: err" 而非 "http server error"
@@ -165,15 +166,15 @@ func TestCollectorRequeueOnFlushFailureAndErrorTitles(t *testing.T) {
 
 func TestBM07_AlertMapsHardCap(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	col := New(nil,
-		WithNow(func() time.Time { return now }),
+	col := NewCollector(nil,
+		WithCollectorNow(func() time.Time { return now }),
 		WithAlertEmitter(func(_ context.Context, _ alerts.Event) {}),
 	)
 
 	// 同一分钟内灌入 6000 个不同指纹错误，recentHits 与 lastAlertDay 必须受硬上限约束
 	for i := 0; i < 6000; i++ {
 		fp := fmt.Sprintf("fp-%d", i)
-		col.maybeEmitAlert(context.Background(), &Entry{
+		MaybeEmitAlertForTest(col, context.Background(), &Entry{
 			Source:      store.ErrorSourceAgent,
 			NodeID:      1,
 			Level:       "error",
@@ -184,22 +185,19 @@ func TestBM07_AlertMapsHardCap(t *testing.T) {
 		}, store.ErrorLogUpsertResult{IsNew: true})
 	}
 
-	col.alertMu.Lock()
-	recentLen := len(col.recentHits)
-	dayLen := len(col.lastAlertDay)
-	col.alertMu.Unlock()
+	recentLen, dayLen := col.AlertMapSizesForTest()
 
-	if recentLen > alertMapHardCap {
-		t.Fatalf("recentHits exceeded hard cap: got %d, cap %d", recentLen, alertMapHardCap)
+	if recentLen > AlertMapHardCapForTest {
+		t.Fatalf("recentHits exceeded hard cap: got %d, cap %d", recentLen, AlertMapHardCapForTest)
 	}
-	if dayLen > alertMapHardCap {
-		t.Fatalf("lastAlertDay exceeded hard cap: got %d, cap %d", dayLen, alertMapHardCap)
+	if dayLen > AlertMapHardCapForTest {
+		t.Fatalf("lastAlertDay exceeded hard cap: got %d, cap %d", dayLen, AlertMapHardCapForTest)
 	}
 }
 
 func TestProdFixServerFingerprint(t *testing.T) {
 	st := openTestStore(t)
-	c := New(st)
+	c := NewCollector(st.OpsRepository())
 	log := slog.New(c.Handler())
 	for _, id := range []int{1, 2} {
 		for _, req := range []string{"a", "b"} {

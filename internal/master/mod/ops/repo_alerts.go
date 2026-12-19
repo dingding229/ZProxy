@@ -1,4 +1,4 @@
-package store
+package ops
 
 import (
 	"context"
@@ -7,66 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"zproxy/internal/platform/db"
 )
 
-const (
-	AlertChannelTelegram = "telegram"
-	AlertChannelWebhook  = "webhook"
-
-	AlertDeliverySent   = "sent"
-	AlertDeliveryFailed = "failed"
-)
-
-type AlertChannel struct {
-	ID           int64           `json:"id"`
-	Name         string          `json:"name"`
-	Type         string          `json:"type"`
-	Enabled      bool            `json:"enabled"`
-	ConfigJSON   json.RawMessage `json:"config_json"`
-	SecretEnc    string          `json:"-"`
-	NeedsReentry bool            `json:"needs_reentry"`
-	CreatedAt    int64           `json:"created_at"`
-	UpdatedAt    int64           `json:"updated_at"`
-}
-
-type AlertRule struct {
-	EventType       string          `json:"event_type"`
-	Enabled         bool            `json:"enabled"`
-	ChannelIDs      []int64         `json:"channel_ids"`
-	ThresholdJSON   json.RawMessage `json:"threshold_json"`
-	CooldownMinutes int             `json:"cooldown_minutes"`
-	UpdatedAt       int64           `json:"updated_at"`
-}
-
-type AlertDelivery struct {
-	ID          int64           `json:"id"`
-	EventType   string          `json:"event_type"`
-	Severity    string          `json:"severity"`
-	SubjectKind string          `json:"subject_kind"`
-	SubjectID   string          `json:"subject_id"`
-	SubjectName string          `json:"subject_name"`
-	Message     string          `json:"message"`
-	PayloadJSON json.RawMessage `json:"payload_json"`
-	DedupKey    string          `json:"dedup_key"`
-	ChannelID   int64           `json:"channel_id"`
-	ChannelName string          `json:"channel_name"`
-	ChannelType string          `json:"channel_type"`
-	Status      string          `json:"status"`
-	Attempts    int             `json:"attempts"`
-	Error       string          `json:"error"`
-	CreatedAt   int64           `json:"created_at"`
-}
-
-type AlertDeliveryFilter struct {
-	EventType string
-	ChannelID int64
-	Status    string
-	Limit     int
-	Offset    int
-}
-
-func (s *Store) ListAlertChannels(ctx context.Context) ([]AlertChannel, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+func (s *Repository) ListAlertChannels(ctx context.Context) ([]AlertChannel, error) {
+	rows, err := s.base.DB.QueryContext(ctx, `
 		SELECT id, name, type, enabled, config_json, secret_enc, needs_reentry, created_at, updated_at
 		FROM alert_channels
 		ORDER BY id ASC`)
@@ -89,35 +35,35 @@ func (s *Store) ListAlertChannels(ctx context.Context) ([]AlertChannel, error) {
 	return out, nil
 }
 
-func (s *Store) GetAlertChannel(ctx context.Context, id int64) (AlertChannel, error) {
-	row := s.DB.QueryRowContext(ctx, `
+func (s *Repository) GetAlertChannel(ctx context.Context, id int64) (AlertChannel, error) {
+	row := s.base.DB.QueryRowContext(ctx, `
 		SELECT id, name, type, enabled, config_json, secret_enc, needs_reentry, created_at, updated_at
 		FROM alert_channels
 		WHERE id = ?`, id)
 	ch, err := scanAlertChannel(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return AlertChannel{}, ErrNotFound
+			return AlertChannel{}, db.ErrNotFound
 		}
 		return AlertChannel{}, fmt.Errorf("store: get alert channel %d: %w", id, err)
 	}
 	return ch, nil
 }
 
-func (s *Store) CreateAlertChannel(ctx context.Context, ch AlertChannel) (AlertChannel, error) {
-	now := Now()
+func (s *Repository) CreateAlertChannel(ctx context.Context, ch AlertChannel) (AlertChannel, error) {
+	now := s.now()
 	cfgRaw := "{}"
 	if len(ch.ConfigJSON) > 0 && json.Valid(ch.ConfigJSON) {
 		cfgRaw = string(ch.ConfigJSON)
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	res, err := s.base.DB.ExecContext(ctx, `
 		INSERT INTO alert_channels (name, type, enabled, config_json, secret_enc, needs_reentry, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ch.Name, ch.Type, boolToInt(ch.Enabled), cfgRaw, ch.SecretEnc, boolToInt(ch.NeedsReentry), now, now,
+		ch.Name, ch.Type, db.BoolToInt(ch.Enabled), cfgRaw, ch.SecretEnc, db.BoolToInt(ch.NeedsReentry), now, now,
 	)
 	if err != nil {
-		if isUniqueErr(err) {
-			return AlertChannel{}, ErrConflict
+		if db.IsUniqueErr(err) {
+			return AlertChannel{}, db.ErrConflict
 		}
 		return AlertChannel{}, fmt.Errorf("store: create alert channel: %w", err)
 	}
@@ -128,35 +74,35 @@ func (s *Store) CreateAlertChannel(ctx context.Context, ch AlertChannel) (AlertC
 	return s.GetAlertChannel(ctx, id)
 }
 
-func (s *Store) UpdateAlertChannel(ctx context.Context, ch AlertChannel) (AlertChannel, error) {
-	now := Now()
+func (s *Repository) UpdateAlertChannel(ctx context.Context, ch AlertChannel) (AlertChannel, error) {
+	now := s.now()
 	cfgRaw := "{}"
 	if len(ch.ConfigJSON) > 0 && json.Valid(ch.ConfigJSON) {
 		cfgRaw = string(ch.ConfigJSON)
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	res, err := s.base.DB.ExecContext(ctx, `
 		UPDATE alert_channels
 		SET name = ?, type = ?, enabled = ?, config_json = ?, secret_enc = ?, needs_reentry = ?, updated_at = ?
 		WHERE id = ?`,
-		ch.Name, ch.Type, boolToInt(ch.Enabled), cfgRaw, ch.SecretEnc, boolToInt(ch.NeedsReentry), now, ch.ID,
+		ch.Name, ch.Type, db.BoolToInt(ch.Enabled), cfgRaw, ch.SecretEnc, db.BoolToInt(ch.NeedsReentry), now, ch.ID,
 	)
 	if err != nil {
-		if isUniqueErr(err) {
-			return AlertChannel{}, ErrConflict
+		if db.IsUniqueErr(err) {
+			return AlertChannel{}, db.ErrConflict
 		}
 		return AlertChannel{}, fmt.Errorf("store: update alert channel %d: %w", ch.ID, err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return AlertChannel{}, ErrNotFound
+		return AlertChannel{}, db.ErrNotFound
 	}
 	return s.GetAlertChannel(ctx, ch.ID)
 }
 
-func (s *Store) MarkAlertChannelNeedsReentry(ctx context.Context, id int64) error {
-	_, err := s.DB.ExecContext(ctx, `
+func (s *Repository) MarkAlertChannelNeedsReentry(ctx context.Context, id int64) error {
+	_, err := s.base.DB.ExecContext(ctx, `
 		UPDATE alert_channels SET needs_reentry = 1, updated_at = ? WHERE id = ?`,
-		Now(), id,
+		s.now(), id,
 	)
 	if err != nil {
 		return fmt.Errorf("store: mark alert channel needs_reentry %d: %w", id, err)
@@ -164,14 +110,14 @@ func (s *Store) MarkAlertChannelNeedsReentry(ctx context.Context, id int64) erro
 	return nil
 }
 
-func (s *Store) DeleteAlertChannel(ctx context.Context, id int64) error {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM alert_channels WHERE id = ?`, id)
+func (s *Repository) DeleteAlertChannel(ctx context.Context, id int64) error {
+	res, err := s.base.DB.ExecContext(ctx, `DELETE FROM alert_channels WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete alert channel %d: %w", id, err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return db.ErrNotFound
 	}
 	return nil
 }
@@ -194,8 +140,8 @@ func scanAlertChannel(sc interface{ Scan(dest ...any) error }) (AlertChannel, er
 	return ch, nil
 }
 
-func (s *Store) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
-	rows, err := s.DB.QueryContext(ctx, `
+func (s *Repository) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
+	rows, err := s.base.DB.QueryContext(ctx, `
 		SELECT event_type, enabled, channel_ids_json, threshold_json, cooldown_minutes, updated_at
 		FROM alert_rules
 		ORDER BY event_type ASC`)
@@ -218,23 +164,23 @@ func (s *Store) ListAlertRules(ctx context.Context) ([]AlertRule, error) {
 	return out, nil
 }
 
-func (s *Store) GetAlertRule(ctx context.Context, eventType string) (AlertRule, error) {
-	row := s.DB.QueryRowContext(ctx, `
+func (s *Repository) GetAlertRule(ctx context.Context, eventType string) (AlertRule, error) {
+	row := s.base.DB.QueryRowContext(ctx, `
 		SELECT event_type, enabled, channel_ids_json, threshold_json, cooldown_minutes, updated_at
 		FROM alert_rules
 		WHERE event_type = ?`, eventType)
 	r, err := scanAlertRule(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return AlertRule{}, ErrNotFound
+			return AlertRule{}, db.ErrNotFound
 		}
 		return AlertRule{}, fmt.Errorf("store: get alert rule %s: %w", eventType, err)
 	}
 	return r, nil
 }
 
-func (s *Store) UpsertAlertRule(ctx context.Context, r AlertRule) (AlertRule, error) {
-	now := Now()
+func (s *Repository) UpsertAlertRule(ctx context.Context, r AlertRule) (AlertRule, error) {
+	now := s.now()
 	cids := r.ChannelIDs
 	if cids == nil {
 		cids = []int64{}
@@ -247,7 +193,7 @@ func (s *Store) UpsertAlertRule(ctx context.Context, r AlertRule) (AlertRule, er
 	if len(r.ThresholdJSON) > 0 && json.Valid(r.ThresholdJSON) {
 		threshRaw = string(r.ThresholdJSON)
 	}
-	_, err = s.DB.ExecContext(ctx, `
+	_, err = s.base.DB.ExecContext(ctx, `
 		INSERT INTO alert_rules (event_type, enabled, channel_ids_json, threshold_json, cooldown_minutes, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(event_type) DO UPDATE SET
@@ -256,7 +202,7 @@ func (s *Store) UpsertAlertRule(ctx context.Context, r AlertRule) (AlertRule, er
 			threshold_json = excluded.threshold_json,
 			cooldown_minutes = excluded.cooldown_minutes,
 			updated_at = excluded.updated_at`,
-		r.EventType, boolToInt(r.Enabled), string(cidsBytes), threshRaw, r.CooldownMinutes, now,
+		r.EventType, db.BoolToInt(r.Enabled), string(cidsBytes), threshRaw, r.CooldownMinutes, now,
 	)
 	if err != nil {
 		return AlertRule{}, fmt.Errorf("store: upsert alert rule %s: %w", r.EventType, err)
@@ -286,16 +232,16 @@ func scanAlertRule(sc interface{ Scan(dest ...any) error }) (AlertRule, error) {
 	return r, nil
 }
 
-func (s *Store) CreateAlertDelivery(ctx context.Context, d AlertDelivery) (int64, error) {
+func (s *Repository) CreateAlertDelivery(ctx context.Context, d AlertDelivery) (int64, error) {
 	createdAt := d.CreatedAt
 	if createdAt <= 0 {
-		createdAt = Now()
+		createdAt = s.now()
 	}
 	payloadRaw := "{}"
 	if len(d.PayloadJSON) > 0 && json.Valid(d.PayloadJSON) {
 		payloadRaw = string(d.PayloadJSON)
 	}
-	res, err := s.DB.ExecContext(ctx, `
+	res, err := s.base.DB.ExecContext(ctx, `
 		INSERT INTO alert_deliveries (
 			event_type, severity, subject_kind, subject_id, subject_name,
 			message, payload_json, dedup_key,
@@ -317,7 +263,7 @@ func (s *Store) CreateAlertDelivery(ctx context.Context, d AlertDelivery) (int64
 	return id, nil
 }
 
-func (s *Store) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) ([]AlertDelivery, int, error) {
+func (s *Repository) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) ([]AlertDelivery, int, error) {
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
@@ -350,7 +296,7 @@ func (s *Store) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) 
 	}
 
 	var total int
-	if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM alert_deliveries "+where, args...).Scan(&total); err != nil {
+	if err := s.base.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM alert_deliveries "+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("store: count alert deliveries: %w", err)
 	}
 
@@ -360,7 +306,7 @@ func (s *Store) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) 
 		status, attempts, error, created_at
 		FROM alert_deliveries ` + where + ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.DB.QueryContext(ctx, q, qargs...)
+	rows, err := s.base.DB.QueryContext(ctx, q, qargs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list alert deliveries: %w", err)
 	}
@@ -391,12 +337,12 @@ func (s *Store) ListAlertDeliveries(ctx context.Context, f AlertDeliveryFilter) 
 }
 
 // HasSentAlertDelivery 判断指定 dedup_key 是否已有 status='sent' 的发送记录（用于持久化单次告警去重）。
-func (s *Store) HasSentAlertDelivery(ctx context.Context, dedupKey string) (bool, error) {
+func (s *Repository) HasSentAlertDelivery(ctx context.Context, dedupKey string) (bool, error) {
 	if dedupKey == "" {
 		return false, nil
 	}
 	var exists int
-	err := s.DB.QueryRowContext(ctx,
+	err := s.base.DB.QueryRowContext(ctx,
 		`SELECT 1 FROM alert_deliveries WHERE dedup_key = ? AND status = 'sent' LIMIT 1`,
 		dedupKey,
 	).Scan(&exists)
@@ -410,8 +356,8 @@ func (s *Store) HasSentAlertDelivery(ctx context.Context, dedupKey string) (bool
 }
 
 // CleanupOldAlertDeliveries 分批删除早于 cutoffUnix 的告警发送历史（默认保留 45 天）。
-func (s *Store) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64) (int64, error) {
-	n, err := s.deleteBatched(ctx, "alert_deliveries", "created_at < ?", cutoffUnix)
+func (s *Repository) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64) (int64, error) {
+	n, err := s.base.DeleteBatched(ctx, "alert_deliveries", "created_at < ?", cutoffUnix)
 	if err != nil {
 		return n, fmt.Errorf("store: cleanup alert deliveries: %w", err)
 	}
@@ -419,9 +365,9 @@ func (s *Store) CleanupOldAlertDeliveries(ctx context.Context, cutoffUnix int64)
 }
 
 // CheckAdminLoginIPHistory 查询指定管理员之前是否已有登录记录，以及是否从该 IP 登录过。
-func (s *Store) CheckAdminLoginIPHistory(ctx context.Context, username, ip string) (hasPriorLogins bool, seenIP bool, err error) {
+func (s *Repository) CheckAdminLoginIPHistory(ctx context.Context, username, ip string) (hasPriorLogins bool, seenIP bool, err error) {
 	var prior int
-	if err := s.DB.QueryRowContext(ctx,
+	if err := s.base.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM audit_logs WHERE actor = ? AND action = 'auth.login')`,
 		username,
 	).Scan(&prior); err != nil {
@@ -431,7 +377,7 @@ func (s *Store) CheckAdminLoginIPHistory(ctx context.Context, username, ip strin
 		return false, false, nil
 	}
 	var matched int
-	if err := s.DB.QueryRowContext(ctx,
+	if err := s.base.DB.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM audit_logs WHERE actor = ? AND action = 'auth.login' AND ip = ?)`,
 		username, ip,
 	).Scan(&matched); err != nil {

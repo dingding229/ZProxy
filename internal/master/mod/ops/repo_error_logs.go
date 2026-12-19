@@ -1,4 +1,4 @@
-package store
+package ops
 
 import (
 	"context"
@@ -7,86 +7,17 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"zproxy/internal/platform/db"
 )
-
-const (
-	ErrorSourceMaster = "master"
-	ErrorSourceAgent  = "agent"
-	ErrorSourceWeb    = "web"
-
-	ErrorLogRetentionDays          = 30
-	ErrorLogMaxRows                = 5000
-	ErrorLogMaxDetailSize          = 8192
-	SettingErrorLogAutoResolveDays = "error_logs_auto_resolve_days"
-	DefaultErrorLogAutoResolveDays = 7
-)
-
-// ErrorLog 表示问题库中的一条聚合错误/警告记录。
-type ErrorLog struct {
-	ID                   int64  `json:"id"`
-	Source               string `json:"source"`
-	NodeID               int64  `json:"node_id"`
-	NodeName             string `json:"node_name,omitempty"`
-	Level                string `json:"level"`
-	Component            string `json:"component"`
-	Message              string `json:"message"`
-	Fingerprint          string `json:"fingerprint"`
-	Count                int64  `json:"count"`
-	FirstAt              int64  `json:"first_at"`
-	LastAt               int64  `json:"last_at"`
-	LastRequestID        string `json:"last_request_id"`
-	Detail               string `json:"detail"`
-	ResolvedAt           int64  `json:"resolved_at"`
-	MasterVersion        string `json:"master_version,omitempty"`
-	AgentVersion         string `json:"agent_version,omitempty"`
-	CurrentAgentVersion  string `json:"-"`
-	ResolutionReason     string `json:"resolution_reason,omitempty"`
-	OccurredInOldVersion string `json:"occurred_in_old_version,omitempty"`
-}
-
-// ErrorLogUpsert 是批量写入/聚合问题库的输入项。
-type ErrorLogUpsert struct {
-	Source        string
-	NodeID        int64
-	Level         string
-	Component     string
-	Message       string
-	Fingerprint   string
-	Count         int64
-	FirstAt       int64
-	LastAt        int64
-	LastRequestID string
-	Detail        string
-	MasterVersion string
-	AgentVersion  string
-}
-
-// ErrorLogUpsertResult 返回写入后的聚合状态，供告警判定使用。
-type ErrorLogUpsertResult struct {
-	ID          int64
-	Fingerprint string
-	IsNew       bool
-	Count       int64
-}
-
-// ErrorLogFilter 是查询问题库的筛选条件。
-type ErrorLogFilter struct {
-	Source   string // "" | master | agent | web
-	Level    string // "" | warn | error
-	NodeID   int64  // 0 表示不限
-	Resolved string // "" | all | unresolved | resolved
-	Query    string // 关键字（匹配 message / component / last_request_id）
-	Limit    int
-	Offset   int
-}
 
 // UpsertErrorLogs 在单个事务中批量写入或按 fingerprint 聚合错误记录。
 // 已解决的问题再次出现会自动重置 resolved_at = 0。
-func (s *Store) UpsertErrorLogs(ctx context.Context, items []ErrorLogUpsert) ([]ErrorLogUpsertResult, error) {
+func (s *Repository) UpsertErrorLogs(ctx context.Context, items []ErrorLogUpsert) ([]ErrorLogUpsertResult, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.base.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("error_logs: begin tx: %w", err)
 	}
@@ -98,7 +29,7 @@ func (s *Store) UpsertErrorLogs(ctx context.Context, items []ErrorLogUpsert) ([]
 		if cnt <= 0 {
 			cnt = 1
 		}
-		now := Now()
+		now := s.now()
 		firstAt := it.FirstAt
 		if firstAt <= 0 {
 			firstAt = now
@@ -200,7 +131,7 @@ func buildErrorLogWhere(f ErrorLogFilter, prefix string) (string, []any) {
 }
 
 // ListErrorLogs 按筛选条件分页列出问题库记录。
-func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog, int, error) {
+func (s *Repository) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog, int, error) {
 	if f.Limit <= 0 || f.Limit > 200 {
 		f.Limit = 50
 	}
@@ -211,7 +142,7 @@ func (s *Store) ListErrorLogs(ctx context.Context, f ErrorLogFilter) ([]ErrorLog
 	where, args := buildErrorLogWhere(f, "e.")
 
 	var total int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs e`+where, args...).Scan(&total); err != nil {
+	if err := s.base.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs e`+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("error_logs: count: %w", err)
 	}
 
@@ -225,7 +156,7 @@ ORDER BY e.last_at DESC, e.id DESC
 LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any(nil), args...), f.Limit, f.Offset)
 
-	rows, err := s.DB.QueryContext(ctx, query, queryArgs...)
+	rows, err := s.base.DB.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("error_logs: list: %w", err)
 	}
@@ -247,32 +178,32 @@ LIMIT ? OFFSET ?`
 }
 
 // ResolveErrorLog 标记问题为已解决或重新打开。
-func (s *Store) ResolveErrorLog(ctx context.Context, id int64, resolved bool) error {
+func (s *Repository) ResolveErrorLog(ctx context.Context, id int64, resolved bool) error {
 	var ts int64
 	if resolved {
-		ts = Now()
+		ts = s.now()
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, old_version_since = 0, resolution_reason = '' WHERE id = ?`, ts, id)
+	res, err := s.base.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, old_version_since = 0, resolution_reason = '' WHERE id = ?`, ts, id)
 	if err != nil {
 		return fmt.Errorf("error_logs: resolve %d: %w", id, err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return db.ErrNotFound
 	}
 	return nil
 }
 
 // ResolveAllErrorLogs 将符合筛选条件的未解决问题全部标记为已解决（与 ListErrorLogs 共用 WHERE 语义）。
-func (s *Store) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int64, error) {
-	now := Now()
+func (s *Repository) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int64, error) {
+	now := s.now()
 	f.Resolved = "unresolved"
 	where, whereArgs := buildErrorLogWhere(f, "")
 	args := make([]any, 0, len(whereArgs)+1)
 	args = append(args, now)
 	args = append(args, whereArgs...)
 
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = ''`+where, args...)
+	res, err := s.base.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = ''`+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("error_logs: resolve all: %w", err)
 	}
@@ -281,37 +212,37 @@ func (s *Store) ResolveAllErrorLogs(ctx context.Context, f ErrorLogFilter) (int6
 }
 
 // CountUnresolvedErrorLogs 返回符合筛选条件的未解决问题总数（与 ResolveAllErrorLogs 共用 WHERE 语义，FIX107-B11）。
-func (s *Store) CountUnresolvedErrorLogs(ctx context.Context, f ErrorLogFilter) (int, error) {
+func (s *Repository) CountUnresolvedErrorLogs(ctx context.Context, f ErrorLogFilter) (int, error) {
 	f.Resolved = "unresolved"
 	where, args := buildErrorLogWhere(f, "")
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs`+where, args...).Scan(&n); err != nil {
+	if err := s.base.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs`+where, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("error_logs: count filtered unresolved: %w", err)
 	}
 	return n, nil
 }
 
 // CountUnresolvedErrors 返回未解决的 error 级问题数（用于侧栏红点徽章）。
-func (s *Store) CountUnresolvedErrors(ctx context.Context) (int, error) {
+func (s *Repository) CountUnresolvedErrors(ctx context.Context) (int, error) {
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'error' AND resolved_at = 0`).Scan(&n); err != nil {
+	if err := s.base.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'error' AND resolved_at = 0`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("error_logs: count unresolved: %w", err)
 	}
 	return n, nil
 }
 
 // CountUnresolvedWarnings 返回未解决的 warn 级问题数（用于日志中心区分错误与警告数量）。
-func (s *Store) CountUnresolvedWarnings(ctx context.Context) (int, error) {
+func (s *Repository) CountUnresolvedWarnings(ctx context.Context) (int, error) {
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'warn' AND resolved_at = 0`).Scan(&n); err != nil {
+	if err := s.base.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_logs WHERE level = 'warn' AND resolved_at = 0`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("error_logs: count unresolved warnings: %w", err)
 	}
 	return n, nil
 }
 
 // LoadErrorLogAutoResolveDays 读取「N 天未再出现自动标记为已解决」天数（默认 7，0 表示关闭，上限不超过保留天数 ErrorLogRetentionDays）。
-func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
-	raw, err := s.GetSetting(ctx, SettingErrorLogAutoResolveDays)
+func (s *Repository) LoadErrorLogAutoResolveDays(ctx context.Context) int {
+	raw, err := s.base.GetSetting(ctx, SettingErrorLogAutoResolveDays)
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return DefaultErrorLogAutoResolveDays
 	}
@@ -327,12 +258,12 @@ func (s *Store) LoadErrorLogAutoResolveDays(ctx context.Context) int {
 
 // AutoResolveOldVersionErrors only resolves quiet issues from a superseded
 // version. Missing historical Agent versions cannot be inferred from a node.
-func (s *Store) AutoResolveOldVersionErrors(ctx context.Context, master string) (int64, error) {
-	return s.resolveVersionIssuesAt(ctx, master, Now())
+func (s *Repository) AutoResolveOldVersionErrors(ctx context.Context, master string) (int64, error) {
+	return s.ResolveVersionIssuesAt(ctx, master, s.now())
 }
 
-func (s *Store) resolveVersionIssuesAt(ctx context.Context, master string, now int64) (int64, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+func (s *Repository) ResolveVersionIssuesAt(ctx context.Context, master string, now int64) (int64, error) {
+	tx, err := s.base.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("version resolution transaction: %w", err)
 	}
@@ -363,11 +294,11 @@ func (s *Store) resolveVersionIssuesAt(ctx context.Context, master string, now i
 }
 
 // AutoResolveStaleErrorLogs 将最近出现时间早于 cutoff 的未解决问题自动标记为已解决（DIAGFIX-D）。
-func (s *Store) AutoResolveStaleErrorLogs(ctx context.Context, cutoff int64) (int64, error) {
+func (s *Repository) AutoResolveStaleErrorLogs(ctx context.Context, cutoff int64) (int64, error) {
 	if cutoff <= 0 {
 		return 0, nil
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = 'stale' WHERE resolved_at = 0 AND last_at < ?`, Now(), cutoff)
+	res, err := s.base.DB.ExecContext(ctx, `UPDATE error_logs SET resolved_at = ?, resolution_reason = 'stale' WHERE resolved_at = 0 AND last_at < ?`, s.now(), cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("error_logs: auto resolve stale: %w", err)
 	}
@@ -376,10 +307,10 @@ func (s *Store) AutoResolveStaleErrorLogs(ctx context.Context, cutoff int64) (in
 }
 
 // CleanupErrorLogs 清理超过保留期（cutoff 之前）或超出上限（maxRows）的旧问题记录。
-func (s *Store) CleanupErrorLogs(ctx context.Context, cutoff int64, maxRows int) (int64, error) {
+func (s *Repository) CleanupErrorLogs(ctx context.Context, cutoff int64, maxRows int) (int64, error) {
 	var totalDeleted int64
 	if cutoff > 0 {
-		res, err := s.DB.ExecContext(ctx, `DELETE FROM error_logs WHERE last_at < ?`, cutoff)
+		res, err := s.base.DB.ExecContext(ctx, `DELETE FROM error_logs WHERE last_at < ?`, cutoff)
 		if err != nil {
 			return 0, fmt.Errorf("error_logs: cleanup cutoff: %w", err)
 		}
@@ -388,7 +319,7 @@ func (s *Store) CleanupErrorLogs(ctx context.Context, cutoff int64, maxRows int)
 		}
 	}
 	if maxRows > 0 {
-		res, err := s.DB.ExecContext(ctx, `
+		res, err := s.base.DB.ExecContext(ctx, `
 DELETE FROM error_logs
 WHERE id NOT IN (
 	SELECT id FROM error_logs ORDER BY last_at DESC, id DESC LIMIT ?
@@ -404,8 +335,8 @@ WHERE id NOT IN (
 }
 
 // SQLiteDiagnostics 返回 SQLite quick_check 结果、迁移版本与各表行数（供诊断包使用）。
-func (s *Store) SQLiteDiagnostics(ctx context.Context) (string, int64, map[string]int64, error) {
-	db := s.DB
+func (s *Repository) SQLiteDiagnostics(ctx context.Context) (string, int64, map[string]int64, error) {
+	db := s.base.DB
 	var qc string
 	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&qc); err != nil {
 		qc = "error: " + err.Error()

@@ -1,4 +1,4 @@
-package alerts
+package ops
 
 import (
 	"context"
@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"zproxy/internal/master/store"
 )
 
-func toChannelView(ch store.AlertChannel) ChannelView {
+func toChannelView(ch AlertChannel) ChannelView {
 	hasSecret := ch.SecretEnc != ""
 	return ChannelView{
 		ID:           ch.ID,
@@ -28,7 +26,7 @@ func toChannelView(ch store.AlertChannel) ChannelView {
 
 func validateChannelConfig(chType string, raw json.RawMessage) (json.RawMessage, error) {
 	switch chType {
-	case store.AlertChannelTelegram:
+	case AlertChannelTelegram:
 		var cfg TelegramConfig
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return nil, fmt.Errorf("invalid telegram config: %w", err)
@@ -46,7 +44,7 @@ func validateChannelConfig(chType string, raw json.RawMessage) (json.RawMessage,
 		b, _ := json.Marshal(cfg)
 		return b, nil
 
-	case store.AlertChannelWebhook:
+	case AlertChannelWebhook:
 		var cfg WebhookConfig
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return nil, fmt.Errorf("invalid webhook config: %w", err)
@@ -86,7 +84,7 @@ func (s *Service) CreateChannel(ctx context.Context, in ChannelInput) (ChannelVi
 		return ChannelView{}, err
 	}
 	secret := strings.TrimSpace(in.Secret)
-	if chType == store.AlertChannelTelegram && secret == "" {
+	if chType == AlertChannelTelegram && secret == "" {
 		return ChannelView{}, errors.New("telegram bot_token (secret) is required")
 	}
 	secretEnc, err := s.encryptSecret(secret)
@@ -97,7 +95,7 @@ func (s *Service) CreateChannel(ctx context.Context, in ChannelInput) (ChannelVi
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	created, err := s.store.CreateAlertChannel(ctx, store.AlertChannel{
+	created, err := s.store.CreateAlertChannel(ctx, AlertChannel{
 		Name:       name,
 		Type:       chType,
 		Enabled:    enabled,
@@ -141,7 +139,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 	secretEnc := existing.SecretEnc
 	needsReentry := existing.NeedsReentry
 	// SEC-05：Telegram 修改 api_base_url 时禁止继承已存 bot_token，防止掩码密钥外泄至新目标
-	if chType == store.AlertChannelTelegram && strings.TrimSpace(in.Secret) == "" {
+	if chType == AlertChannelTelegram && strings.TrimSpace(in.Secret) == "" {
 		var oldCfg, newCfg TelegramConfig
 		_ = json.Unmarshal(existing.ConfigJSON, &oldCfg)
 		_ = json.Unmarshal(cfgJSON, &newCfg)
@@ -150,7 +148,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 		}
 	}
 	if in.ClearSecret {
-		if chType == store.AlertChannelTelegram {
+		if chType == AlertChannelTelegram {
 			return ChannelView{}, errors.New("telegram bot_token cannot be cleared")
 		}
 		secretEnc = ""
@@ -169,7 +167,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id int64, in ChannelInput) 
 		enabled = *in.Enabled
 	}
 
-	updated, err := s.store.UpdateAlertChannel(ctx, store.AlertChannel{
+	updated, err := s.store.UpdateAlertChannel(ctx, AlertChannel{
 		ID:           existing.ID,
 		Name:         name,
 		Type:         chType,
@@ -195,7 +193,7 @@ func (s *Service) ListRules(ctx context.Context) ([]RuleView, error) {
 	if err != nil {
 		return nil, err
 	}
-	byType := make(map[string]store.AlertRule, len(saved))
+	byType := make(map[string]AlertRule, len(saved))
 	for _, r := range saved {
 		byType[r.EventType] = r
 	}
@@ -344,7 +342,7 @@ func (s *Service) UpdateRule(ctx context.Context, eventType string, in RuleUpdat
 		cooldown = 0
 	}
 
-	if _, err := s.store.UpsertAlertRule(ctx, store.AlertRule{
+	if _, err := s.store.UpsertAlertRule(ctx, AlertRule{
 		EventType:       eventType,
 		Enabled:         enabled,
 		ChannelIDs:      cids,

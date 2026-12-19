@@ -1,24 +1,18 @@
-package alerts
+package ops
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"zproxy/internal/master/auth"
-	"zproxy/internal/master/store"
 	"zproxy/internal/safego"
 )
 
 const (
-	AlertKeyPurpose       = "zproxy-alert-channel-v1"
 	defaultMaxRetries     = 3
 	defaultRetryBaseDelay = 1 * time.Second
 	defaultHTTPTimeout    = 10 * time.Second
@@ -28,136 +22,15 @@ const (
 	lastSentMaxAgeSec     = 7 * 24 * 3600
 )
 
-var (
-	ErrChannelNeedsReentry = errors.New("alerts: channel secret requires re-entry")
-	ErrUnknownEventType    = errors.New("alerts: unknown event type")
-)
-
-// ChannelView 是返回给 API/前端的安全渠道视图（不包含明文或密文凭据）。
-type ChannelView struct {
-	ID           int64           `json:"id"`
-	Name         string          `json:"name"`
-	Type         string          `json:"type"`
-	Enabled      bool            `json:"enabled"`
-	Config       json.RawMessage `json:"config"`
-	HasSecret    bool            `json:"has_secret"`
-	SecretMasked string          `json:"secret_masked"`
-	NeedsReentry bool            `json:"needs_reentry"`
-	CreatedAt    int64           `json:"created_at"`
-	UpdatedAt    int64           `json:"updated_at"`
-}
-
-// ChannelInput 是创建/更新渠道的请求输入。
-type ChannelInput struct {
-	Name        string          `json:"name"`
-	Type        string          `json:"type"`
-	Enabled     *bool           `json:"enabled,omitempty"`
-	Config      json.RawMessage `json:"config"`
-	Secret      string          `json:"secret,omitempty"`
-	ClearSecret bool            `json:"clear_secret,omitempty"`
-}
-
-// RuleUpdateInput 是更新单条告警规则的请求输入。
-type RuleUpdateInput struct {
-	Enabled         *bool           `json:"enabled,omitempty"`
-	ChannelIDs      []int64         `json:"channel_ids,omitempty"`
-	Threshold       json.RawMessage `json:"threshold,omitempty"`
-	CooldownMinutes *int            `json:"cooldown_minutes,omitempty"`
-}
-
-// TestResult 是测试渠道发送的返回结果。
-type TestResult struct {
-	OK       bool   `json:"ok"`
-	Status   string `json:"status"`
-	Attempts int    `json:"attempts"`
-	Error    string `json:"error,omitempty"`
-}
-
-type Option func(*Service)
-
-func WithNow(fn func() time.Time) Option {
-	return func(s *Service) {
-		if fn != nil {
-			s.now = fn
-		}
-	}
-}
-
-func WithHTTPClient(c *http.Client) Option {
-	return func(s *Service) {
-		if c != nil {
-			s.httpClient = c
-		}
-	}
-}
-
-func WithRetryBaseDelay(d time.Duration) Option {
-	return func(s *Service) {
-		if d >= 0 {
-			s.retryBaseDelay = d
-		}
-	}
-}
-
-func WithSyncDispatch(syncMode bool) Option {
-	return func(s *Service) {
-		s.syncDispatch = syncMode
-	}
-}
-
-func WithIsNodeOnline(fn func(nodeID int64) bool) Option {
-	return func(s *Service) {
-		s.isNodeOnline = fn
-	}
-}
-
-type Service struct {
-	store           *store.Store
-	dataDir         string
-	log             *slog.Logger
-	now             func() time.Time
-	httpClient      *http.Client
-	telegramBaseURL string
-	retryBaseDelay  time.Duration
-	maxRetries      int
-	syncDispatch    bool
-	isNodeOnline    func(nodeID int64) bool
-
-	keyMu           sync.Mutex
-	masterKey       []byte
-	masterKeyPinned bool
-	alertKey        []byte
-
-	ruleMu          sync.RWMutex
-	ruleGen         uint64
-	ruleCache       map[string]RuleView
-	ruleCacheLoaded bool
-	ruleLoadHook    func() // 仅测试用：在 ListRules 返回后、回填缓存前触发屏障
-
-	dedupMu  sync.Mutex
-	lastSent map[string]int64
-
-	// 监控状态
-	monMu             sync.Mutex
-	offlineSince      map[int64]int64
-	alertedOffline    map[int64]bool
-	seenOnline        map[int64]bool
-	probeFailCounts   map[string]int
-	loginFailAttempts map[[32]byte][]int64
-
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	wg         sync.WaitGroup
-	monWg      sync.WaitGroup
-}
-
-func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Option) *Service {
+func newService(st *Repository, reader MonitorReader, codec SecretCodec, dataDir string, log *slog.Logger, opts ...Option) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Service{
 		store:             st,
+		reader:            reader,
+		codec:             codec,
 		dataDir:           dataDir,
 		log:               log,
 		now:               time.Now,
@@ -212,13 +85,13 @@ func (s *Service) getAlertKey() ([]byte, error) {
 	mk := s.masterKey
 	if len(mk) == 0 {
 		var err error
-		mk, err = auth.LoadOrCreateSecretKey(s.dataDir)
+		mk, err = s.codec.LoadOrCreateSecretKey(s.dataDir)
 		if err != nil {
 			return nil, err
 		}
 		s.masterKey = mk
 	}
-	s.alertKey = auth.DeriveSubKey(mk, AlertKeyPurpose)
+	s.alertKey = s.codec.DeriveSubKey(mk, AlertKeyPurpose)
 	return s.alertKey, nil
 }
 
@@ -249,7 +122,7 @@ func (s *Service) encryptSecret(plain string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return auth.EncryptSecret(k, []byte(plain))
+	return s.codec.EncryptSecret(k, []byte(plain))
 }
 
 func (s *Service) decryptSecret(encoded string) (string, error) {
@@ -260,7 +133,7 @@ func (s *Service) decryptSecret(encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b, err := auth.DecryptSecret(k, encoded)
+	b, err := s.codec.DecryptSecret(k, encoded)
 	if err != nil {
 		return "", err
 	}
@@ -394,7 +267,7 @@ func isOncePerKeyAlert(eventType string) bool {
 	}
 }
 
-func (s *Service) selectTargetChannels(ctx context.Context, ruleChannelIDs []int64) ([]store.AlertChannel, error) {
+func (s *Service) selectTargetChannels(ctx context.Context, ruleChannelIDs []int64) ([]AlertChannel, error) {
 	all, err := s.store.ListAlertChannels(ctx)
 	if err != nil {
 		return nil, err
@@ -406,7 +279,7 @@ func (s *Service) selectTargetChannels(ctx context.Context, ruleChannelIDs []int
 			allowed[id] = true
 		}
 	}
-	out := make([]store.AlertChannel, 0, len(all))
+	out := make([]AlertChannel, 0, len(all))
 	for _, ch := range all {
 		if !ch.Enabled || ch.NeedsReentry {
 			continue
@@ -444,14 +317,14 @@ func (s *Service) TestChannel(ctx context.Context, channelID int64) (TestResult,
 	nowUnix := s.now().Unix()
 	status, attempts, errMsg := s.deliverWithRetry(ctx, ch, ev, "", nowUnix, 0)
 	return TestResult{
-		OK:       status == store.AlertDeliverySent,
+		OK:       status == AlertDeliverySent,
 		Status:   status,
 		Attempts: attempts,
 		Error:    errMsg,
 	}, nil
 }
 
-func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, ev Event, dedupKey string, ts int64, maxRetries int) (status string, attempts int, errMsg string) {
+func (s *Service) deliverWithRetry(ctx context.Context, ch AlertChannel, ev Event, dedupKey string, ts int64, maxRetries int) (status string, attempts int, errMsg string) {
 	payload := WebhookPayload{
 		Event:      ev.Type,
 		Severity:   ev.Severity,
@@ -469,8 +342,8 @@ func (s *Service) deliverWithRetry(ctx context.Context, ch store.AlertChannel, e
 		if err != nil {
 			s.log.Warn("decrypt alert channel secret failed", "channel_id", ch.ID, "name", ch.Name, "err", err)
 			errMsg = "decrypt channel secret failed"
-			s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliveryFailed, 1, errMsg, ts)
-			return store.AlertDeliveryFailed, 1, errMsg
+			s.recordDelivery(ch, ev, payloadBytes, dedupKey, AlertDeliveryFailed, 1, errMsg, ts)
+			return AlertDeliveryFailed, 1, errMsg
 		}
 		secret = dec
 	}
@@ -489,8 +362,8 @@ retryLoop:
 		sendErr = s.deliverOnce(reqCtx, ch, secret, ev, payloadBytes, ts, sentChats)
 		cancel()
 		if sendErr == nil {
-			s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliverySent, attempts, "", ts)
-			return store.AlertDeliverySent, attempts, ""
+			s.recordDelivery(ch, ev, payloadBytes, dedupKey, AlertDeliverySent, attempts, "", ts)
+			return AlertDeliverySent, attempts, ""
 		}
 		if attempt < totalAttempts && s.retryBaseDelay > 0 {
 			backoff := s.retryBaseDelay << uint(attempt-1)
@@ -514,19 +387,19 @@ retryLoop:
 		"attempts", attempts,
 		"err", errMsg,
 	)
-	s.recordDelivery(ch, ev, payloadBytes, dedupKey, store.AlertDeliveryFailed, attempts, errMsg, ts)
-	return store.AlertDeliveryFailed, attempts, errMsg
+	s.recordDelivery(ch, ev, payloadBytes, dedupKey, AlertDeliveryFailed, attempts, errMsg, ts)
+	return AlertDeliveryFailed, attempts, errMsg
 }
 
-func (s *Service) deliverOnce(ctx context.Context, ch store.AlertChannel, secret string, ev Event, payloadBytes []byte, ts int64, sentChats map[string]bool) error {
+func (s *Service) deliverOnce(ctx context.Context, ch AlertChannel, secret string, ev Event, payloadBytes []byte, ts int64, sentChats map[string]bool) error {
 	switch ch.Type {
-	case store.AlertChannelWebhook:
+	case AlertChannelWebhook:
 		var cfg WebhookConfig
 		if err := json.Unmarshal(ch.ConfigJSON, &cfg); err != nil {
 			return fmt.Errorf("parse webhook config: %w", err)
 		}
 		return s.sendWebhook(ctx, cfg, secret, payloadBytes)
-	case store.AlertChannelTelegram:
+	case AlertChannelTelegram:
 		var cfg TelegramConfig
 		if err := json.Unmarshal(ch.ConfigJSON, &cfg); err != nil {
 			return fmt.Errorf("parse telegram config: %w", err)
@@ -537,8 +410,8 @@ func (s *Service) deliverOnce(ctx context.Context, ch store.AlertChannel, secret
 	}
 }
 
-func (s *Service) recordDelivery(ch store.AlertChannel, ev Event, payloadBytes []byte, dedupKey, status string, attempts int, errMsg string, ts int64) {
-	if _, err := s.store.CreateAlertDelivery(context.Background(), store.AlertDelivery{
+func (s *Service) recordDelivery(ch AlertChannel, ev Event, payloadBytes []byte, dedupKey, status string, attempts int, errMsg string, ts int64) {
+	if _, err := s.store.CreateAlertDelivery(context.Background(), AlertDelivery{
 		EventType:   ev.Type,
 		Severity:    string(ev.Severity),
 		SubjectKind: ev.Subject.Kind,

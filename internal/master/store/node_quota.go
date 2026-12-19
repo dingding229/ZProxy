@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/wire"
 )
 
@@ -532,11 +533,7 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, eventType string, nodeID int
 	if len(b) == 0 {
 		b = []byte("{}")
 	}
-	_, err := tx.ExecContext(ctx,
-		`INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
-		 VALUES (?, 0, 0, ?, ?, ?)`,
-		eventType, nodeID, string(b), nowUnix,
-	)
+	err := ops.InsertEventTx(ctx, tx, eventType, 0, 0, nodeID, string(b), nowUnix)
 	if err != nil {
 		return fmt.Errorf("store: insert event %s: %w", eventType, err)
 	}

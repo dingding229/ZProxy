@@ -1,48 +1,10 @@
-package alerts
+package ops
 
 import (
 	"encoding/json"
 	"fmt"
 	"sort"
 )
-
-// EventSpec 描述单类事件的静态元数据与默认规则配置。
-type EventSpec struct {
-	Type            string          `json:"event_type"`
-	Category        string          `json:"category"` // node | user | cert | probe | security | access
-	Label           string          `json:"label"`
-	Description     string          `json:"description"`
-	DefaultEnabled  bool            `json:"default_enabled"`
-	DefaultCooldown int             `json:"default_cooldown_minutes"`
-	DefaultThresh   json.RawMessage `json:"default_threshold"`
-	IsRecovery      bool            `json:"is_recovery"`
-	ThresholdKind   string          `json:"threshold_kind"` // none | minutes | percents | days | consecutive | login_failed
-}
-
-// RuleView 是返回给前端的完整事件规则视图（合并默认元数据与持久化配置）。
-type RuleView struct {
-	EventType       string          `json:"event_type"`
-	Category        string          `json:"category"`
-	Label           string          `json:"label"`
-	Description     string          `json:"description"`
-	IsRecovery      bool            `json:"is_recovery"`
-	ThresholdKind   string          `json:"threshold_kind"`
-	Enabled         bool            `json:"enabled"`
-	ChannelIDs      []int64         `json:"channel_ids"`
-	Threshold       json.RawMessage `json:"threshold"`
-	CooldownMinutes int             `json:"cooldown_minutes"`
-	UpdatedAt       int64           `json:"updated_at"`
-}
-
-// ThresholdConfig 解析各类型阈值配置。
-type ThresholdConfig struct {
-	Minutes       int   `json:"minutes,omitempty"`
-	Percents      []int `json:"percents,omitempty"`
-	Days          int   `json:"days,omitempty"`
-	Consecutive   int   `json:"consecutive,omitempty"`
-	Count         int   `json:"count,omitempty"`
-	WindowMinutes int   `json:"window_minutes,omitempty"`
-}
 
 var eventSpecs = []EventSpec{
 	{
@@ -266,21 +228,18 @@ var eventSpecByType = func() map[string]EventSpec {
 	return m
 }()
 
-// AllEventSpecs 返回按界面展示顺序排列的全部事件元数据。
-func AllEventSpecs() []EventSpec {
+func allEventSpecs() []EventSpec {
 	out := make([]EventSpec, len(eventSpecs))
 	copy(out, eventSpecs)
 	return out
 }
 
-// LookupEventSpec 查询指定事件类型的静态定义。
-func LookupEventSpec(eventType string) (EventSpec, bool) {
+func lookupEventSpec(eventType string) (EventSpec, bool) {
 	s, ok := eventSpecByType[eventType]
 	return s, ok
 }
 
-// ValidateThreshold 校验并规范化指定事件类型的阈值 JSON。
-func ValidateThreshold(spec EventSpec, raw json.RawMessage) (json.RawMessage, error) {
+func validateThreshold(spec EventSpec, raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return spec.DefaultThresh, nil
 	}

@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"zproxy/internal/master/alerts"
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
@@ -28,10 +30,10 @@ func newTestService(t *testing.T, opts ...Option) (*Service, *store.Store, strin
 	baseOpts := []Option{
 		WithSyncDispatch(true),
 		WithRetryBaseDelay(1 * time.Millisecond),
-		WithHTTPClient(&http.Client{Timeout: defaultHTTPTimeout}),
+		WithHTTPClient(&http.Client{Timeout: DefaultHTTPTimeoutForTest}),
 	}
 	baseOpts = append(baseOpts, opts...)
-	svc := NewService(st, dir, nil, baseOpts...)
+	svc := alerts.NewService(st, dir, nil, baseOpts...)
 	return svc, st, dir
 }
 
@@ -131,7 +133,7 @@ func TestWebhookSignatureAndTelegramMock(t *testing.T) {
 		t.Fatalf("unexpected telegram path: %s", tgPaths[0])
 	}
 
-	deliveries, total, err := st.ListAlertDeliveries(ctx, store.AlertDeliveryFilter{})
+	deliveries, total, err := st.OpsRepository().ListAlertDeliveries(ctx, store.AlertDeliveryFilter{})
 	if err != nil {
 		t.Fatalf("list deliveries: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestDeduplicationRecoveryAndRetries(t *testing.T) {
 	if got := attempts.Load(); got != 9 { // 5 + 4
 		t.Fatalf("expected 4 attempts on permanent failure, got total=%d", got)
 	}
-	failedList, _, err := st.ListAlertDeliveries(ctx, store.AlertDeliveryFilter{Status: store.AlertDeliveryFailed})
+	failedList, _, err := st.OpsRepository().ListAlertDeliveries(ctx, store.AlertDeliveryFilter{Status: store.AlertDeliveryFailed})
 	if err != nil {
 		t.Fatalf("list failed deliveries: %v", err)
 	}

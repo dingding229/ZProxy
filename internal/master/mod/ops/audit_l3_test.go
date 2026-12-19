@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"context"
@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"zproxy/internal/master/alerts"
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 )
 
@@ -32,7 +34,7 @@ func TestAlertSSRFBlockedAndSanitizeError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	svc := NewService(st, dir, nil, WithSyncDispatch(true), WithRetryBaseDelay(0))
+	svc := alerts.NewService(st, dir, nil, WithSyncDispatch(true), WithRetryBaseDelay(0))
 	enabled := true
 	ch, err := svc.CreateChannel(ctx, ChannelInput{
 		Name:    "loopback-wh",
@@ -51,7 +53,7 @@ func TestAlertSSRFBlockedAndSanitizeError(t *testing.T) {
 		t.Fatalf("expected loopback webhook to be blocked by SSRF protection")
 	}
 
-	sanitized := sanitizeError(errors.New("Post https://user:secretpass@hooks.example.com/notify?token=abc123: dial failed"), "tok1")
+	sanitized := SanitizeErrorForTest(errors.New("Post https://user:secretpass@hooks.example.com/notify?token=abc123: dial failed"), "tok1")
 	if strings.Contains(sanitized, "secretpass") || strings.Contains(sanitized, "abc123") {
 		t.Fatalf("sanitizeError leaked credentials/query: %q", sanitized)
 	}
@@ -79,13 +81,13 @@ func TestAlertRetryCancelledImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create channel: %v", err)
 	}
-	ch, err := st.GetAlertChannel(context.Background(), chView.ID)
+	ch, err := st.OpsRepository().GetAlertChannel(context.Background(), chView.ID)
 	if err != nil {
 		t.Fatalf("get channel: %v", err)
 	}
 
 	start := time.Now()
-	status, attempts, _ := svc.deliverWithRetry(ctx, ch, Event{Type: EventNodeOffline}, "k", time.Now().Unix(), 3)
+	status, attempts, _ := DeliverForTest(svc, ctx, ch, Event{Type: EventNodeOffline}, "k", time.Now().Unix(), 3)
 	elapsed := time.Since(start)
 	if status != store.AlertDeliveryFailed || attempts != 1 {
 		t.Fatalf("expected failed after 1 attempt on cancel, got status=%s attempts=%d", status, attempts)
@@ -99,7 +101,7 @@ func TestAlertRetryCancelledImmediately(t *testing.T) {
 func TestAlertReloadKeyCache(t *testing.T) {
 	ctx := context.Background()
 	svc, _, dir := newTestService(t)
-	enc1, err := svc.encryptSecret("hello")
+	enc1, err := EncryptForTest(svc, "hello")
 	if err != nil {
 		t.Fatalf("encrypt1: %v", err)
 	}
@@ -110,7 +112,7 @@ func TestAlertReloadKeyCache(t *testing.T) {
 		t.Fatalf("overwrite secret.key: %v", err)
 	}
 	svc.ReloadKeyCache()
-	if _, err := svc.decryptSecret(enc1); err == nil {
+	if _, err := DecryptForTest(svc, enc1); err == nil {
 		t.Fatalf("expected decrypt to fail after secret.key changed and ReloadKeyCache called")
 	}
 	_ = ctx
@@ -152,8 +154,8 @@ func TestAlertTelegramPartialRetryNoDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create channel: %v", err)
 	}
-	ch, _ := st.GetAlertChannel(ctx, chView.ID)
-	status, att, _ := svc.deliverWithRetry(ctx, ch, Event{Type: EventNodeOffline}, "k", time.Now().Unix(), 2)
+	ch, _ := st.OpsRepository().GetAlertChannel(ctx, chView.ID)
+	status, att, _ := DeliverForTest(svc, ctx, ch, Event{Type: EventNodeOffline}, "k", time.Now().Unix(), 2)
 	if status != store.AlertDeliverySent || att != 2 {
 		t.Fatalf("expected sent on attempt 2, got status=%s attempts=%d", status, att)
 	}

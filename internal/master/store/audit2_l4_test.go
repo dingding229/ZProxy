@@ -116,7 +116,7 @@ func TestAudit2_DB04_DB23_HistoryCleanups(t *testing.T) {
 		t.Fatalf("insert user_plan_usage: %v", err)
 	}
 
-	if n1, err := st.CleanupOldAuditLogs(ctx, cutoff); err != nil || n1 != 1 {
+	if n1, err := st.OpsRepository().CleanupOldAuditLogs(ctx, cutoff); err != nil || n1 != 1 {
 		t.Fatalf("CleanupOldAuditLogs: n=%d err=%v", n1, err)
 	}
 	if n2, err := st.CleanupOldAgentUpgrades(ctx, cutoff); err != nil || n2 != 1 {
@@ -134,7 +134,7 @@ func TestAudit2_DB05_CheckAdminLoginIPHistory(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
 
-	hasHist, seenIP, err := st.CheckAdminLoginIPHistory(ctx, "admin", "1.2.3.4")
+	hasHist, seenIP, err := st.OpsRepository().CheckAdminLoginIPHistory(ctx, "admin", "1.2.3.4")
 	if err != nil || hasHist || seenIP {
 		t.Fatalf("empty history expected (false,false), got (%v,%v,%v)", hasHist, seenIP, err)
 	}
@@ -142,11 +142,11 @@ func TestAudit2_DB05_CheckAdminLoginIPHistory(t *testing.T) {
 	if err := st.CreateAuditLog(ctx, "admin", "auth.login", "admin", map[string]any{}, "1.2.3.4"); err != nil {
 		t.Fatalf("insert audit: %v", err)
 	}
-	hasHist, seenIP, err = st.CheckAdminLoginIPHistory(ctx, "admin", "1.2.3.4")
+	hasHist, seenIP, err = st.OpsRepository().CheckAdminLoginIPHistory(ctx, "admin", "1.2.3.4")
 	if err != nil || !hasHist || !seenIP {
 		t.Fatalf("same ip expected (true,true), got (%v,%v,%v)", hasHist, seenIP, err)
 	}
-	hasHist, seenIP, err = st.CheckAdminLoginIPHistory(ctx, "admin", "5.6.7.8")
+	hasHist, seenIP, err = st.OpsRepository().CheckAdminLoginIPHistory(ctx, "admin", "5.6.7.8")
 	if err != nil || !hasHist || seenIP {
 		t.Fatalf("new ip expected (true,false), got (%v,%v,%v)", hasHist, seenIP, err)
 	}

@@ -219,17 +219,17 @@ func TestResolveAllErrorLogsWithFilter(t *testing.T) {
 	}
 
 	// 1. 按 level=error + q=acme：只命中 rf-1 与 rf-3
-	n, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
+	n, err := st.OpsRepository().ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
 	if err != nil || n != 2 {
 		t.Fatalf("resolve level=error q=acme: n=%d err=%v, want 2", n, err)
 	}
 	// 2. 再次以相同条件调用应返回 0（不重复修改已解决行）
-	n2, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
+	n2, err := st.OpsRepository().ResolveAllErrorLogs(ctx, ErrorLogFilter{Level: "error", Query: "acme"})
 	if err != nil || n2 != 0 {
 		t.Fatalf("repeat resolve: n=%d err=%v, want 0", n2, err)
 	}
 	// 3. 按 q=req-xyz（命中 last_request_id）：只命中 rf-4
-	n3, err := st.ResolveAllErrorLogs(ctx, ErrorLogFilter{Query: "req-xyz"})
+	n3, err := st.OpsRepository().ResolveAllErrorLogs(ctx, ErrorLogFilter{Query: "req-xyz"})
 	if err != nil || n3 != 1 {
 		t.Fatalf("resolve q=req-xyz: n=%d err=%v, want 1", n3, err)
 	}

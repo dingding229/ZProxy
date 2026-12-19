@@ -598,7 +598,7 @@ func (s *Server) handleDiagnosticsZip(w http.ResponseWriter, r *http.Request) {
 
 	// 6. SQLite quick_check、迁移版本与各表行数
 	if s.store != nil {
-		qc, migVer, counts, err := s.store.SQLiteDiagnostics(ctx)
+		qc, migVer, counts, err := s.store.OpsRepository().SQLiteDiagnostics(ctx)
 		diagDB := map[string]any{
 			"quick_check":       qc,
 			"migration_version": migVer,

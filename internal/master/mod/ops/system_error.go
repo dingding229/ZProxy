@@ -1,9 +1,8 @@
-package alerts
+package ops
 
-import "encoding/json"
-
-// EventSystemError 系统错误告警事件类型（LOG1）。
-const EventSystemError = "system_error"
+import (
+	"encoding/json"
+)
 
 func init() {
 	spec := EventSpec{

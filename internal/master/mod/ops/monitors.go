@@ -1,4 +1,4 @@
-package alerts
+package ops
 
 import (
 	"context"
@@ -96,7 +96,7 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 		return
 	}
 
-	nodes, err := s.store.ListNodeOfflineCheckInfo(ctx)
+	nodes, err := s.reader.ListNodeOfflineCheckInfo(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("alerts: list nodes for offline check failed", "err", err)
@@ -214,7 +214,7 @@ func (s *Service) CheckNodesOffline(ctx context.Context) {
 
 // CheckCertificatesExpiring 扫描所有证书，对距离到期不足阈值的证书发出告警。
 func (s *Service) CheckCertificatesExpiring(ctx context.Context) {
-	certs, err := s.store.ListCertificates(ctx)
+	certs, err := s.reader.AlertCertificates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("alerts: list certificates failed", "err", err)
@@ -280,20 +280,9 @@ func certExpiringTier(remainSec int64, firstTierDays int) int {
 	return best
 }
 
-// DefaultService 返回当前注册为默认分发器的 *Service（未注册或非 *Service 时返回 nil）。
-func DefaultService() *Service {
-	defaultMu.RLock()
-	e := defaultEmitter
-	defaultMu.RUnlock()
-	if svc, ok := e.(*Service); ok {
-		return svc
-	}
-	return nil
-}
-
 // CheckNodeQuotaAlerts 检查指定节点的月流量额度是否达到设定百分比阈值。
 func (s *Service) CheckNodeQuotaAlerts(ctx context.Context, nodeID int64) {
-	node, err := s.store.GetNode(ctx, nodeID)
+	node, err := s.reader.AlertQuotaNode(ctx, nodeID)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("check node quota alerts: get node failed", "node_id", nodeID, "err", err)
@@ -304,8 +293,7 @@ func (s *Service) CheckNodeQuotaAlerts(ctx context.Context, nodeID int64) {
 		return
 	}
 	now := s.now()
-	loc := s.store.LoadTimezone(ctx)
-	st, _, _, err := s.store.BuildNodeQuotaSummary(ctx, node, now, loc)
+	st, err := node.Summary(ctx, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("check node quota alerts: build summary failed", "node_id", nodeID, "err", err)
@@ -383,8 +371,8 @@ func (s *Service) RecordProbeResults(ctx context.Context, nodeID int64, nodeName
 
 		if count >= limit {
 			targetName := fmt.Sprintf("target#%d", r.TargetID)
-			if t, err := s.store.GetProbeTarget(ctx, r.TargetID); err == nil && t.Name != "" {
-				targetName = t.Name
+			if name, err := s.reader.AlertProbeName(ctx, r.TargetID); err == nil && name != "" {
+				targetName = name
 			}
 			s.Emit(ctx, Event{
 				Type:     EventProbeFailed,

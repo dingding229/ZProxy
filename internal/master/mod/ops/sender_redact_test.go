@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	. "zproxy/internal/master/mod/ops"
 )
 
 type errRoundTripper struct{ err error }
@@ -15,11 +17,9 @@ func (e errRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestFXE_E18_SendWebhookRedactsPathSecrets(t *testing.T) {
-	svc := &Service{
-		httpClient: &http.Client{Transport: errRoundTripper{err: errors.New("dial tcp: connection refused")}},
-	}
+	svc, _, _ := newTestService(t, WithHTTPClient(&http.Client{Transport: errRoundTripper{err: errors.New("dial tcp: connection refused")}}))
 	webhookURL := "https://discord.com/api/webhooks/123456789/SUPER_SECRET_WEBHOOK_TOKEN_XYZ"
-	err := svc.sendWebhook(context.Background(), WebhookConfig{URL: webhookURL}, "hmac-secret-999", []byte(`{"ok":1}`))
+	err := SendWebhookForTest(svc, context.Background(), WebhookConfig{URL: webhookURL}, "hmac-secret-999", []byte(`{"ok":1}`))
 	if err == nil {
 		t.Fatal("expected error from failing transport")
 	}

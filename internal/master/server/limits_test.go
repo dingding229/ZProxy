@@ -183,14 +183,14 @@ func TestDeepPaginationCaps(t *testing.T) {
 
 	// alerts deliveries offset > maxQueryOffset
 	rr := httptest.NewRecorder()
-	s.handleListAlertDeliveries(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/alerts/deliveries?offset=%d", maxQueryOffset+1), "", admin))
+	s.opsHTTP.HandleListAlertDeliveries(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/alerts/deliveries?offset=%d", maxQueryOffset+1), "", admin))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("alerts deliveries offset cap: status = %d, want 400", rr.Code)
 	}
 
 	// events offset > maxQueryOffset
 	rr = httptest.NewRecorder()
-	s.handleListEvents(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/events?offset=%d", maxQueryOffset+1), "", admin))
+	s.opsHTTP.HandleListEvents(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/events?offset=%d", maxQueryOffset+1), "", admin))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("events offset cap: status = %d, want 400", rr.Code)
 	}
@@ -211,7 +211,7 @@ func TestDeepPaginationCaps(t *testing.T) {
 
 	// error_logs offset > maxQueryOffset
 	rr = httptest.NewRecorder()
-	s.handleListErrorLogs(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/system/error-logs?offset=%d", maxQueryOffset+1), "", admin))
+	s.opsHTTP.HandleListErrorLogs(rr, authedReq(http.MethodGet, fmt.Sprintf("/api/system/error-logs?offset=%d", maxQueryOffset+1), "", admin))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("error_logs offset cap: status = %d, want 400", rr.Code)
 	}

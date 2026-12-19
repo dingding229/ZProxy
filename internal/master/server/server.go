@@ -36,6 +36,7 @@ import (
 	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/ipgeo"
+	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/plans"
 	"zproxy/internal/master/releasesync"
 	"zproxy/internal/master/routing"
@@ -104,16 +105,16 @@ type Server struct {
 	upgradeInFlight      atomic.Bool
 	accessRulesPush      accessRulesDebouncer
 
-	startedAt        time.Time
-	errCollector     *errlog.Collector
-	watchdog         *watchdog.Registry
-	logLevel         *slog.LevelVar
-	baseLogLevel     slog.Level
-	logLevelMu       sync.Mutex
-	debugExpiresAt   int64
-	debugResetTimer  *time.Timer
-	debugTimerGen    uint64
-	clientErrLimiter *clientErrorLimiter
+	startedAt       time.Time
+	errCollector    *errlog.Collector
+	watchdog        *watchdog.Registry
+	logLevel        *slog.LevelVar
+	baseLogLevel    slog.Level
+	logLevelMu      sync.Mutex
+	debugExpiresAt  int64
+	debugResetTimer *time.Timer
+	debugTimerGen   uint64
+	opsHTTP         *ops.HTTP
 
 	diagSem              chan struct{}
 	exportSem            chan struct{}
@@ -252,15 +253,14 @@ func WithWarpClient(w *routing.WarpClient) Option {
 func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub, log *slog.Logger, opts ...Option) *Server {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:              cfg,
-		store:            st,
-		auth:             authSvc,
-		hub:              h,
-		log:              log,
-		baseCtx:          baseCtx,
-		baseCancel:       baseCancel,
-		startedAt:        time.Now(),
-		clientErrLimiter: newClientErrorLimiter(),
+		cfg:        cfg,
+		store:      st,
+		auth:       authSvc,
+		hub:        h,
+		log:        log,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		startedAt:  time.Now(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -528,6 +528,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 			s.OnDatabaseRestored(s.baseCtx)
 		})
 	}
+	s.opsHTTP = s.newOpsHTTP()
 	s.handler = s.routes()
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -636,10 +637,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/conns", s.handleListAllConns)
 	mux.HandleFunc("GET /api/stats/overview", s.handleStatsOverview)
 	mux.HandleFunc("GET /api/stats/sub-nodes", s.handleStatsSubNodes) // ?range=today|7d|month
-	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic)     // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
+	mux.HandleFunc("GET /api/stats/traffic", s.handleStatsTraffic)    // ?user_id=&node_id=&inbound_id=&group_by=&from=&to=&granularity=hour|day
 	s.registerTrafficDimensionRoutes(mux)
 	s.registerAccessStatsRoutes(mux)
-	mux.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("POST /api/settings/cloudflare-ips/update", s.handleUpdateCloudflareIPs)
@@ -655,7 +655,7 @@ func (s *Server) routes() http.Handler {
 	s.registerInstallRoutes(mux)
 	s.registerRoutingRoutes(mux)
 	s.registerPlanRoutes(mux)
-	s.registerAlertRoutes(mux)
+	s.registerOpsRoutes(mux)
 	s.registerConfigHistoryRoutes(mux)
 	s.registerSubLeakRoutes(mux)
 	s.registerV9BRoutes(mux)

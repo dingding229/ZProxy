@@ -31,17 +31,17 @@ func TestProdFixOldVersionResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := Now()
-	if count, e := s.resolveVersionIssuesAt(ctx, "2", now); e != nil || count != 0 {
+	if count, e := s.OpsRepository().ResolveVersionIssuesAt(ctx, "2", now); e != nil || count != 0 {
 		t.Fatal("resolved immediately on upgrade", count, e)
 	}
-	if count, e := s.resolveVersionIssuesAt(ctx, "2", now+86399); e != nil || count != 0 {
+	if count, e := s.OpsRepository().ResolveVersionIssuesAt(ctx, "2", now+86399); e != nil || count != 0 {
 		t.Fatal("resolved before grace period", count, e)
 	}
 	items[2].LastAt = now + 86399
 	if _, e := s.UpsertErrorLogs(ctx, items[2:3]); e != nil {
 		t.Fatal(e)
 	}
-	if count, e := s.resolveVersionIssuesAt(ctx, "2", now+86400); e != nil || count != 2 {
+	if count, e := s.OpsRepository().ResolveVersionIssuesAt(ctx, "2", now+86400); e != nil || count != 2 {
 		t.Fatalf("resolved=%d: %v", count, e)
 	}
 	rows, _, err := s.ListErrorLogs(ctx, ErrorLogFilter{})
@@ -58,7 +58,7 @@ func TestProdFixOldVersionResolution(t *testing.T) {
 			t.Fatal("unexpected resolution", i, v.ResolutionReason)
 		}
 	}
-	if count, e := s.CountUnresolvedErrors(ctx); e != nil || count != 4 {
+	if count, e := s.OpsRepository().CountUnresolvedErrors(ctx); e != nil || count != 4 {
 		t.Fatal("badge count", count, e)
 	}
 	items[3].AgentVersion = "2"

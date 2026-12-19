@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/wire"
 )
 
@@ -623,11 +625,7 @@ func (s *Store) UpdateUserPlanStateFlagsAndBumpNodesTx(
 				raw = string(b)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO events (type, user_id, user_plan_id, node_id, payload_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			ev.Type, ev.UserID, ev.UserPlanID, ev.NodeID, raw, now,
-		); err != nil {
+		if err := ops.InsertEventTx(ctx, tx, ev.Type, ev.UserID, ev.UserPlanID, ev.NodeID, raw, now); err != nil {
 			return false, nil, fmt.Errorf("store: create plan event %s in tx: %w", ev.Type, err)
 		}
 	}

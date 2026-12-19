@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"zproxy/internal/master/alerts"
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 )
 
@@ -18,7 +20,7 @@ func TestM10RuleCacheGenerationPreventsStaleBackfill(t *testing.T) {
 	}
 	defer st.Close()
 
-	svc := NewService(st, t.TempDir(), nil)
+	svc := alerts.NewService(st, t.TempDir(), nil)
 	defer svc.Stop()
 
 	// 初始化规则 cooldown = 10
@@ -30,12 +32,10 @@ func TestM10RuleCacheGenerationPreventsStaleBackfill(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	svc.ruleMu.Lock()
-	svc.ruleLoadHook = func() {
+	svc.SetRuleLoadHookForTest(func() {
 		close(entered)
 		<-release
-	}
-	svc.ruleMu.Unlock()
+	})
 
 	done := make(chan struct{})
 	go func() {
@@ -45,9 +45,7 @@ func TestM10RuleCacheGenerationPreventsStaleBackfill(t *testing.T) {
 
 	<-entered
 	// 并发更新规则 cooldown = 45（内部会 InvalidateRuleCache 并递增 ruleGen）
-	svc.ruleMu.Lock()
-	svc.ruleLoadHook = nil
-	svc.ruleMu.Unlock()
+	svc.SetRuleLoadHookForTest(nil)
 	cd45 := 45
 	if _, err := svc.UpdateRule(ctx, EventNodeOffline, RuleUpdateInput{CooldownMinutes: &cd45}); err != nil {
 		t.Fatal(err)
@@ -72,7 +70,7 @@ func TestBM08_StopCancelsMonitorsWithoutOuterCtxCancel(t *testing.T) {
 	}
 	defer st.Close()
 
-	svc := NewService(st, t.TempDir(), nil)
+	svc := alerts.NewService(st, t.TempDir(), nil)
 	// 传入不可取消的外层 ctx，单独调用 Stop() 也必须立即退出监控协程而不永久阻塞
 	svc.Start(context.Background())
 

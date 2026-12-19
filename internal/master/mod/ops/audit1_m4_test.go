@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"zproxy/internal/master/alerts"
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 )
 
@@ -38,7 +40,7 @@ func TestM4OncePerKeyAlertDedupSurvivesRestart(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	newSvc := func() *Service {
-		return NewService(st, dir, nil,
+		return alerts.NewService(st, dir, nil,
 			WithNow(func() time.Time { return now }),
 			WithHTTPClient(ts.Client()),
 			WithRetryBaseDelay(0),
@@ -89,19 +91,19 @@ func TestM4OncePerKeyAlertDedupSurvivesRestart(t *testing.T) {
 	}
 
 	// 3. 验证证书到期分档（14/7/3/1/0）
-	if got := certExpiringTier(13*86400, 14); got != 14 {
+	if got := CertExpiringTierForTest(13*86400, 14); got != 14 {
 		t.Fatalf("13d -> want tier 14, got %d", got)
 	}
-	if got := certExpiringTier(6*86400, 14); got != 7 {
+	if got := CertExpiringTierForTest(6*86400, 14); got != 7 {
 		t.Fatalf("6d -> want tier 7, got %d", got)
 	}
-	if got := certExpiringTier(2*86400, 14); got != 3 {
+	if got := CertExpiringTierForTest(2*86400, 14); got != 3 {
 		t.Fatalf("2d -> want tier 3, got %d", got)
 	}
-	if got := certExpiringTier(12*3600, 14); got != 1 {
+	if got := CertExpiringTierForTest(12*3600, 14); got != 1 {
 		t.Fatalf("12h -> want tier 1, got %d", got)
 	}
-	if got := certExpiringTier(-10, 14); got != 0 {
+	if got := CertExpiringTierForTest(-10, 14); got != 0 {
 		t.Fatalf("-10s -> want tier 0, got %d", got)
 	}
 }

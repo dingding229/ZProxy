@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,7 +14,6 @@ func (s *Server) registerAuthTOTPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/totp/enable", s.handleTOTPEnable)
 	mux.HandleFunc("POST /api/auth/totp/disable", s.handleTOTPDisable)
 	mux.HandleFunc("POST /api/auth/totp/recovery-codes", s.handleTOTPRegenerateRecoveryCodes)
-	mux.HandleFunc("GET /api/auth/login-history", s.handleLoginHistory)
 }
 
 func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
@@ -267,70 +265,4 @@ func (s *Server) handleTOTPRegenerateRecoveryCodes(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, map[string]any{
 		"recovery_codes": codes,
 	})
-}
-
-type loginHistoryDTO struct {
-	ID                int64  `json:"id"`
-	Time              int64  `json:"time"`
-	Actor             string `json:"actor"`
-	Action            string `json:"action"`
-	IP                string `json:"ip"`
-	UserAgent         string `json:"user_agent"`
-	Result            string `json:"result"`
-	Reason            string `json:"reason"`
-	RecoveryCodesLeft *int   `json:"recovery_codes_left,omitempty"`
-}
-
-func (s *Server) handleLoginHistory(w http.ResponseWriter, r *http.Request) {
-	limit, beforeID, errMsg := parseCursorPagination(r, 50)
-	if errMsg != "" {
-		writeError(w, http.StatusBadRequest, "bad_request", errMsg)
-		return
-	}
-
-	logs, err := s.store.ListAdminLoginHistory(r.Context(), limit, beforeID)
-	if err != nil {
-		s.serverError(w, r, "handleLoginHistory", err)
-		return
-	}
-
-	out := make([]loginHistoryDTO, 0, len(logs))
-	for _, l := range logs {
-		var detail struct {
-			UserAgent         string `json:"user_agent"`
-			Reason            string `json:"reason"`
-			Method            string `json:"method"`
-			Via               string `json:"via"`
-			RecoveryCodesLeft *int   `json:"recovery_codes_left"`
-		}
-		if l.DetailJSON != "" {
-			_ = json.Unmarshal([]byte(l.DetailJSON), &detail)
-		}
-
-		result := "success"
-		if l.Action == "auth.login_failed" {
-			result = "failed"
-		}
-		reason := detail.Reason
-		if reason == "" {
-			if detail.Method != "" {
-				reason = detail.Method
-			} else if detail.Via != "" {
-				reason = detail.Via
-			}
-		}
-
-		out = append(out, loginHistoryDTO{
-			ID:                l.ID,
-			Time:              l.CreatedAt,
-			Actor:             l.Actor,
-			Action:            l.Action,
-			IP:                l.IP,
-			UserAgent:         detail.UserAgent,
-			Result:            result,
-			Reason:            reason,
-			RecoveryCodesLeft: detail.RecoveryCodesLeft,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"history": out})
 }

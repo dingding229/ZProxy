@@ -1,4 +1,4 @@
-package alerts
+package ops
 
 import (
 	"bytes"
@@ -22,42 +22,13 @@ import (
 	"zproxy/internal/master/safehttp"
 )
 
-const (
-	DefaultTelegramAPIBase = "https://api.telegram.org"
-	SignatureHeader        = "X-ZProxy-Signature"
-)
-
-// TelegramConfig 保存 Telegram Bot 渠道的非敏感配置（bot_token 单独加密存储）。
-type TelegramConfig struct {
-	ChatID     string `json:"chat_id"`
-	APIBaseURL string `json:"api_base_url,omitempty"`
-}
-
-// WebhookConfig 保存通用 Webhook 渠道的非敏感配置（secret 单独加密存储）。
-type WebhookConfig struct {
-	URL string `json:"url"`
-}
-
-// WebhookPayload 是发送给 Webhook 的标准 JSON 负载。
-type WebhookPayload struct {
-	Event      string            `json:"event"`
-	Severity   Severity          `json:"severity"`
-	IsRecovery bool              `json:"is_recovery"`
-	Subject    Subject           `json:"subject"`
-	Message    string            `json:"message"`
-	Fields     map[string]string `json:"fields,omitempty"`
-	Timestamp  int64             `json:"timestamp"`
-}
-
-// SignWebhookPayload 计算 Webhook HMAC-SHA256 签名头值（sha256=<hex>）。
-func SignWebhookPayload(secret string, body []byte) string {
+func signWebhookPayload(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// MaskSecret 对敏感凭据做脱敏展示，日志与 API 均不得暴露明文。
-func MaskSecret(hasSecret bool) string {
+func maskSecret(hasSecret bool) string {
 	if !hasSecret {
 		return ""
 	}

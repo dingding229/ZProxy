@@ -20,6 +20,7 @@ fi
 remote "docker run --rm --name zproxy-go-\$\$ \
   -v $REMOTE_DIR:/src -w /src \
   -v zproxy-gomod:/go/pkg/mod -v zproxy-gocache:/root/.cache/go-build \
+  -e ZPROXY_ARCH_ENFORCE=$(printf %q "${ZPROXY_ARCH_ENFORCE:-0}") \
   -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=${CGO_ENABLED:-0} \
   $GO_IMAGE go $(quote_args "${GO_ARGS[@]}")"
 if [[ "${1:-}" == "mod" || "${1:-}" == "get" ]]; then

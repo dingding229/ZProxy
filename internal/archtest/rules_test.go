@@ -60,3 +60,39 @@ const q = "DELETE FROM ignored"`)
 		t.Fatalf("unexpected writes: %v", r.tables)
 	}
 }
+
+func TestArchOpsTableOwnership(t *testing.T) {
+	root := t.TempDir()
+	const fixture = `package demo
+func writes() {
+	_ = "INSERT INTO audit_logs (id) VALUES (?)"
+	_ = "INSERT OR IGNORE INTO main.events (id) VALUES (?)"
+	_ = "UPDATE error_logs AS e SET count=1"
+	_ = "DELETE FROM alert_channels"
+	_ = "REPLACE INTO alert_rules (event_type) VALUES (?)"
+	r.DeleteBatched(ctx, "alert_deliveries", "created_at < ?", cutoff)
+	_ = "SELECT * FROM audit_logs"
+}`
+	for _, pkg := range []string{modules + "ops", "internal/master/store"} {
+		dir := filepath.Join(root, filepath.FromSlash(pkg))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "repo.go"), []byte(fixture), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.violations) != 6 {
+		t.Fatalf("expected six violations: %v", r.violations)
+	}
+	for _, table := range []string{"audit_logs", "events", "error_logs", "alert_channels", "alert_rules", "alert_deliveries"} {
+		want := "internal/master/store writes " + table + " owned by " + modules + "ops"
+		if !strings.Contains(strings.Join(r.violations, "\n"), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}

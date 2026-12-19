@@ -1,4 +1,4 @@
-package alerts
+package ops_test
 
 import (
 	"crypto/sha256"
@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	. "zproxy/internal/master/mod/ops"
 	"zproxy/internal/master/store"
 )
 
@@ -31,7 +32,7 @@ func TestHarden1AdminFailureThreshold(t *testing.T) {
 	for _, reason := range []string{"rate_limited", "account_locked"} {
 		s.RecordAdminLoginFailure(t.Context(), "Demo", ip, reason)
 	}
-	if len(s.loginFailAttempts) != 0 {
+	if len(s.LoginCountersForTest()) != 0 {
 		t.Fatal("blocked requests allocated failure counters")
 	}
 	for range 4 {
@@ -39,11 +40,11 @@ func TestHarden1AdminFailureThreshold(t *testing.T) {
 	}
 	s.RecordAdminLoginFailure(t.Context(), "Demo", "192.0.2.10", "invalid_credentials")
 	key := sha256.Sum256([]byte("Demo|" + ip))
-	if len(s.loginFailAttempts[key]) != 4 || sent.Load() != 0 {
+	if len(s.LoginCountersForTest()[key]) != 4 || sent.Load() != 0 {
 		t.Fatal("incorrect per-IP count or premature alert")
 	}
 	s.RecordAdminLoginFailure(t.Context(), "Demo", ip, "invalid_credentials")
-	if len(s.loginFailAttempts[key]) != 5 || sent.Load() != 1 {
+	if len(s.LoginCountersForTest()[key]) != 5 || sent.Load() != 1 {
 		t.Fatal("expected one alert on fifth failure")
 	}
 }

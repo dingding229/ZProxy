@@ -1,6 +1,7 @@
 package archtest
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"maps"
@@ -12,17 +13,30 @@ import (
 )
 
 // DML only. Ignore UPSERT's DO UPDATE SET and trigger/DDL clauses. This is a
-// write inventory, not an SQL parser or a table-ownership enforcement rule.
+// write inventory, not an SQL parser. Validate known owners at each detected write.
 const tableName = `(?:main\.)?["` + "`" + `\[]?([a-z_]\w*)["` + "`" + `\]]?`
 
 var writeTable = regexp.MustCompile(`(?i)\b(?:(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|delete\s+from)\s+` + tableName + `|update(?:\s+or\s+\w+)?\s+` + tableName + `(?:\s+as\s+\w+)?\s+set\b)`)
 
-func (r *report) recordSQL(pkg string, n ast.Node) {
+var tableOwners = map[string]string{
+	"audit_logs":       modules + "ops",
+	"events":           modules + "ops",
+	"error_logs":       modules + "ops",
+	"alert_channels":   modules + "ops",
+	"alert_rules":      modules + "ops",
+	"alert_deliveries": modules + "ops",
+}
+
+func (r *report) recordSQL(pkg string, n ast.Node, fset *token.FileSet) {
 	add := func(table string) {
 		if r.tables[pkg] == nil {
 			r.tables[pkg] = make(map[string]bool)
 		}
-		r.tables[pkg][strings.ToLower(table)] = true
+		table = strings.ToLower(table)
+		r.tables[pkg][table] = true
+		if owner, ok := tableOwners[table]; ok && owner != pkg {
+			r.violations = append(r.violations, fmt.Sprintf("%s: %s writes %s owned by %s", fset.Position(n.Pos()), pkg, table, owner))
+		}
 	}
 	switch v := n.(type) {
 	case *ast.BasicLit:

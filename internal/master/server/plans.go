@@ -32,7 +32,6 @@ func (s *Server) registerPlanRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/user-plans/{id}/disable", s.handleSetUserPlanDisabled(true))
 	mux.HandleFunc("GET /api/user-plans/{id}/periods", s.handleListUserPlanPeriods)
 
-	mux.HandleFunc("GET /api/events", s.handleListEvents)
 }
 
 func validatePlanFields(name string, quotaBytes int64, periodKind string, periodDays, resetDay int, countMode string, multiplier, rateMbps float64, maxConns, durationDays int) (string, string, string) {

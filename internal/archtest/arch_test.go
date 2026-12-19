@@ -37,7 +37,7 @@ func module(pkg string) string {
 // Shared packages that stay at their original paths during the migration.
 var shared = []string{
 	"internal/platform", "internal/wire", "internal/core", "internal/release", "internal/logx",
-	"internal/buildinfo", "internal/master/safehttp", "internal/master/ipgeo", "internal/master/config",
+	"internal/buildinfo", "internal/safego", "internal/watchdog", "internal/master/safehttp", "internal/master/ipgeo", "internal/master/config",
 }
 
 // Rules apply to production imports, including files for other build targets.
@@ -152,7 +152,7 @@ func scan(root string) (report, error) {
 					}
 				}
 			}
-			r.recordSQL(src.pkg, n)
+			r.recordSQL(src.pkg, n, fset)
 			return true
 		})
 	}
