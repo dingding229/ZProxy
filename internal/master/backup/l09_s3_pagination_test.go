@@ -103,7 +103,7 @@ func TestL09_S3ListIncompleteSkipsPruneDelete(t *testing.T) {
 		t.Fatalf("expected 3 partial files, got %d", len(files))
 	}
 
-	if err := pruneRemoteFiles(context.Background(), cli, 1); !errors.Is(err, ErrRemoteListIncomplete) {
+	if err := pruneRemoteFiles(context.Background(), cli, 1, ""); !errors.Is(err, ErrRemoteListIncomplete) {
 		t.Fatalf("pruneRemoteFiles err = %v, want ErrRemoteListIncomplete", err)
 	}
 	if got := deleteCalls.Load(); got != 0 {

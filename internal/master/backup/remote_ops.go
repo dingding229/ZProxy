@@ -258,7 +258,7 @@ func (s *Service) uploadWithConfig(ctx context.Context, localName string, cfg Re
 	}
 
 	// 按远程保留份数清理旧远程备份（列表不完整时严禁删除并告警；其他清理失败仅记录警告）
-	if pruneErr := pruneRemoteFiles(ctx, rs, cfg.Keep); pruneErr != nil {
+	if pruneErr := pruneRemoteFiles(ctx, rs, cfg.Keep, remoteName); pruneErr != nil {
 		s.log.Warn("prune remote backups failed", "remote_type", cfg.Type, "keep", cfg.Keep, "err", pruneErr)
 		if errors.Is(pruneErr, ErrRemoteListIncomplete) {
 			alertCtx, alertCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -322,7 +322,7 @@ func (s *Service) finishUploadResult(ctx context.Context, res RemoteUploadResult
 	return res, err
 }
 
-func pruneRemoteFiles(ctx context.Context, rs RemoteStore, keep int) error {
+func pruneRemoteFiles(ctx context.Context, rs RemoteStore, keep int, uploaded string) error {
 	if keep < MinRemoteKeep {
 		keep = MinRemoteKeep
 	}
@@ -332,6 +332,14 @@ func pruneRemoteFiles(ctx context.Context, rs RemoteStore, keep int) error {
 	}
 	if len(files) <= keep {
 		return nil
+	}
+	// List 按修改时间（秒）、文件名降序。重传旧备份时，文件名不能反映上传顺序；
+	// 仅在保留边界同秒时优先保留刚上传的对象，不挤掉修改时间更晚的对象。
+	for i := keep; i < len(files) && files[i].UpdatedAt == files[keep-1].UpdatedAt; i++ {
+		if files[i].Name == uploaded {
+			files[keep-1], files[i] = files[i], files[keep-1]
+			break
+		}
 	}
 	var firstErr error
 	for _, f := range files[keep:] {

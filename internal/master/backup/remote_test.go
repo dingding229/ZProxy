@@ -197,7 +197,8 @@ func (m *mockWebDAV) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.mu.Lock()
 		m.files[cleanPath] = data
-		m.modTimes[cleanPath] = time.Now().UTC()
+		// WebDAV 的 HTTP 日期只有秒精度。固定为同一秒，覆盖连续上传及重传旧文件的保留边界。
+		m.modTimes[cleanPath] = time.Date(2026, 12, 10, 4, 2, 0, 0, time.UTC)
 		m.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	case http.MethodGet:
@@ -333,24 +334,33 @@ func TestWebDAVRemoteUploadRetryPruneRestoreAndAlerts(t *testing.T) {
 		t.Fatalf("set marker 2: %v", err)
 	}
 	clk = clk.Add(time.Minute)
-	if _, err := svc.RunAutoBackup(ctx); err != nil {
+	fi2, err := svc.RunAutoBackup(ctx)
+	if err != nil {
 		t.Fatalf("RunAutoBackup 2: %v", err)
 	}
 	clk = clk.Add(time.Minute)
-	if _, err := svc.RunAutoBackup(ctx); err != nil {
+	fi3, err := svc.RunAutoBackup(ctx)
+	if err != nil {
 		t.Fatalf("RunAutoBackup 3: %v", err)
 	}
 	remoteFiles, err := svc.ListRemote(ctx)
 	if err != nil {
 		t.Fatalf("ListRemote: %v", err)
 	}
-	if len(remoteFiles) != 2 {
-		t.Fatalf("expected 2 remote files after prune(keep=2), got %d: %+v", len(remoteFiles), remoteFiles)
+	if len(remoteFiles) != 2 || remoteFiles[0].Name != fi3.Name+encSuffix || remoteFiles[1].Name != fi2.Name+encSuffix {
+		t.Fatalf("expected only backups 3 and 2 after prune, got %+v", remoteFiles)
 	}
 
 	// 4. 从远程恢复第一份备份（重新上传 fi1 以便恢复到 before-change 状态）
 	if _, err := svc.UploadLocalToRemote(ctx, fi1.Name); err != nil {
 		t.Fatalf("UploadLocalToRemote fi1: %v", err)
+	}
+	remoteFiles, err = svc.ListRemote(ctx)
+	if err != nil {
+		t.Fatalf("ListRemote after reupload: %v", err)
+	}
+	if len(remoteFiles) != 2 || remoteFiles[0].Name != fi3.Name+encSuffix || remoteFiles[1].Name != fi1.Name+encSuffix {
+		t.Fatalf("same-second reupload should retain backups 3 and 1, got %+v", remoteFiles)
 	}
 	if _, err := svc.RestoreFromRemote(ctx, fi1.Name+encSuffix, ""); err != nil {
 		t.Fatalf("RestoreFromRemote: %v", err)
