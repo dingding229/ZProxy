@@ -75,14 +75,14 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		s.portal.limiter.RecordFailure("portal-ip:" + ip)
 		// SEC-03：对不存在的用户名同样按 (username, ip) 计失败，消除登录锁定差异导致的用户名枚举
 		s.portal.recordFail(req.Username, ip, now)
-		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
+		s.auditLoginFailure(r.Context(), "portal:", req.Username, "portal.login_failed", ua, ip, map[string]any{"reason": "invalid_credentials"})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		s.portal.limiter.RecordFailure("portal-ip:" + ip)
 		s.portal.recordFail(req.Username, ip, now)
-		s.audit(r.Context(), "portal:"+req.Username, "portal.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
+		s.auditLoginFailure(r.Context(), "portal:", req.Username, "portal.login_failed", ua, ip, map[string]any{"reason": "invalid_credentials"})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
@@ -231,7 +231,7 @@ func (s *Server) handlePortalLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			delete(s.portal.pendingLogin, req.PendingToken)
 			s.portal.mu.Unlock()
 		}
-		s.audit(r.Context(), "portal:"+user.Name, "portal.login_failed", user.Name, map[string]any{"reason": "invalid_totp", "user_agent": ua}, ip)
+		s.auditLoginFailure(r.Context(), "portal:", user.Name, "portal.login_failed", ua, ip, map[string]any{"reason": "invalid_totp"})
 		writeError(w, http.StatusUnauthorized, "invalid_totp", "invalid verification code")
 		return
 	}

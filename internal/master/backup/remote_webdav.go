@@ -41,17 +41,26 @@ func newWebDAVClient(cfg RemoteSettings) (*webdavClient, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("%w: invalid webdav endpoint", ErrInvalidSettings)
 	}
+	client := safehttp.NewClient(safehttp.Options{
+		Timeout:        10 * time.Minute,
+		AllowPrivateIP: cfg.AllowPrivateIP,
+		AllowLoopback:  cfg.AllowPrivateIP,
+		MaxRedirects:   3,
+	})
+	// 保留 safehttp 的跳数和协议限制，逐跳禁止 Basic 认证从 TLS 降级到明文。
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("%w: webdav redirect requires https", safehttp.ErrInvalidScheme)
+		}
+		return checkRedirect(req, via)
+	}
 	return &webdavClient{
 		baseURL:  u,
 		subPath:  strings.Trim(strings.TrimSpace(cfg.Path), "/"),
 		username: strings.TrimSpace(cfg.AccessKey),
 		password: cfg.SecretKey,
-		httpCli: safehttp.NewClient(safehttp.Options{
-			Timeout:        10 * time.Minute,
-			AllowPrivateIP: cfg.AllowPrivateIP,
-			AllowLoopback:  cfg.AllowPrivateIP,
-			MaxRedirects:   3,
-		}),
+		httpCli:  client,
 	}, nil
 }
 

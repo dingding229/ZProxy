@@ -143,7 +143,7 @@ type Service struct {
 	alertedOffline    map[int64]bool
 	seenOnline        map[int64]bool
 	probeFailCounts   map[string]int
-	loginFailAttempts map[string][]int64
+	loginFailAttempts map[[32]byte][]int64
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -170,7 +170,7 @@ func NewService(st *store.Store, dataDir string, log *slog.Logger, opts ...Optio
 		alertedOffline:    make(map[int64]bool),
 		seenOnline:        make(map[int64]bool),
 		probeFailCounts:   make(map[string]int),
-		loginFailAttempts: make(map[string][]int64),
+		loginFailAttempts: make(map[[32]byte][]int64),
 		baseCtx:           baseCtx,
 		baseCancel:        baseCancel,
 	}

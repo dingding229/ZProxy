@@ -56,13 +56,13 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidChallenge):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "invalid_totp", "detail": "invalid_challenge", "user_agent": ua}, ip)
+			s.auditLoginFailure(r.Context(), "", actor, "auth.login_failed", ua, ip, map[string]any{"reason": "invalid_totp", "detail": "invalid_challenge"})
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "invalid_challenge")
 			}
 			writeError(w, http.StatusUnauthorized, "invalid_challenge", "invalid or expired login challenge")
 		case errors.Is(err, auth.ErrInvalidTOTP):
-			s.audit(r.Context(), actor, "auth.login_failed", actor, map[string]any{"reason": "invalid_totp", "user_agent": ua}, ip)
+			s.auditLoginFailure(r.Context(), "", actor, "auth.login_failed", ua, ip, map[string]any{"reason": "invalid_totp"})
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), actor, ip, "invalid_totp")
 			}

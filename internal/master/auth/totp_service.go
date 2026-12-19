@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -336,7 +337,7 @@ func (s *Service) releaseLoginInFlight(ip string) {
 }
 
 func (s *Service) isUnknownUserLocked(username, ip string, now time.Time) bool {
-	key := username + "\x00" + ip
+	key := sha256.Sum256([]byte(username + "\x00" + ip))
 	s.lockoutMu.Lock()
 	defer s.lockoutMu.Unlock()
 	st, ok := s.unknownLockouts[key]
@@ -347,7 +348,7 @@ func (s *Service) isUnknownUserLocked(username, ip string, now time.Time) bool {
 }
 
 func (s *Service) recordUnknownUserFailure(username, ip string, now time.Time) {
-	key := username + "\x00" + ip
+	key := sha256.Sum256([]byte(username + "\x00" + ip))
 	s.lockoutMu.Lock()
 	defer s.lockoutMu.Unlock()
 	st := s.unknownLockouts[key]
@@ -381,6 +382,9 @@ func (s *Service) recordUnknownUserFailure(username, ip string, now time.Time) {
 
 // LoginStep1 执行密码校验。若管理员已启用 TOTP，则返回 challenge 而不签发会话。
 func (s *Service) LoginStep1(ctx context.Context, username, password, ip, userAgent string) (LoginResult, error) {
+	if len(username) > MaxAdminUsernameBytes {
+		return LoginResult{}, ErrInvalidCredentials
+	}
 	if !s.limiter.Allow(ip) {
 		return LoginResult{}, ErrRateLimited
 	}

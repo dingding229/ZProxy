@@ -696,7 +696,10 @@ func (s *Service) parseAndSaveCacheIfMatch(
 	etag string,
 	opts Options,
 ) error {
-	parsed := ParseContentDetailed(body)
+	parsed, err := parseContentContext(ctx, body)
+	if err != nil {
+		return err
+	}
 	// C07/D04：格式无法识别或全部节点解析失败时保留旧缓存，写入脱敏后的 last_error，绝不覆盖有效缓存
 	if parsed.Status == ParseUnrecognized || parsed.Status == ParseMalformed {
 		errMsg := parsed.Error
@@ -901,7 +904,10 @@ func (s *Service) PreviewDraft(ctx context.Context, kind, rawURL, content, uaMod
 		return nil, fmt.Errorf("%w: kind 须为 url 或 manual", ErrInvalidInput)
 	}
 
-	parsed := ParseContentDetailed(body)
+	parsed, err := parseContentContext(ctx, body)
+	if err != nil {
+		return nil, err
+	}
 	if parsed.Status == ParseUnrecognized || parsed.Status == ParseMalformed {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, parsed.Error)
 	}

@@ -118,7 +118,11 @@ func (s *Service) ManageNodes(ctx context.Context, userID, id int64, keys []stri
 		if err != nil {
 			return nil, err
 		}
-		raw = ParseContent([]byte(plain))
+		parsed, err := parseContentContext(ctx, []byte(plain))
+		if err != nil {
+			return nil, err
+		}
+		raw = parsed.Bundle
 	} else {
 		text, err := s.DecryptString(cache.RawJSONEnc)
 		if err != nil {
@@ -191,7 +195,10 @@ func (s *Service) ManageNodes(ctx context.Context, userID, id int64, keys []stri
 		if len(drop) == 0 {
 			original = ""
 		} else {
-			plain, err = trimManual(plain, drop, true)
+			plain, err = trimManualContext(ctx, plain, drop, true)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%w: 无法安全改写手动内容，请编辑来源", ErrInvalidInput)
 			}
@@ -200,7 +207,10 @@ func (s *Service) ManageNodes(ctx context.Context, userID, id int64, keys []stri
 		if len(plain) > lim.MaxBytes {
 			return nil, fmt.Errorf("%w: 手动内容超过限制", ErrInvalidInput)
 		}
-		next := ParseContentDetailed([]byte(plain))
+		next, err := parseContentContext(ctx, []byte(plain))
+		if err != nil {
+			return nil, err
+		}
 		if len(next.Bundle.Nodes) != len(ids)-len(drop) || next.Status == ParseMalformed || next.Status == ParseUnrecognized {
 			return nil, fmt.Errorf("%w: 修改后内容无法完整解析，请编辑来源", ErrInvalidInput)
 		}
@@ -267,6 +277,10 @@ func withoutIndices[T any](items []T, drop map[int]bool) []T {
 
 // 使用解析器记录的数组下标或行号，保留未识别条目和非代理配置。
 func trimManual(input string, drop map[int]bool, allowBase64 bool) (string, error) {
+	return trimManualContext(context.Background(), input, drop, allowBase64)
+}
+
+func trimManualContext(ctx context.Context, input string, drop map[int]bool, allowBase64 bool) (string, error) {
 	text := strings.TrimSpace(strings.TrimPrefix(input, "\ufeff"))
 	switch {
 	case strings.HasPrefix(text, "{"):
@@ -309,9 +323,9 @@ func trimManual(input string, drop map[int]bool, allowBase64 bool) (string, erro
 		}
 		b, err := yaml.Marshal(&doc)
 		return string(b), err
-	case allowBase64 && !hasSurgeProxySection(text) && !strings.Contains(text, "://") && !looksLikePlainProxyText(text):
-		if decoded, ok := decodeBase64Flexible(text); ok && looksLikeSubPayload(decoded) {
-			next, err := trimManual(decoded, drop, false)
+	case allowBase64 && !hasSurgeProxySection(ctx, text) && !strings.Contains(text, "://") && !looksLikePlainProxyText(ctx, text) && ctx.Err() == nil:
+		if decoded, ok := decodeBase64Flexible(text); ok && looksLikeSubPayload(ctx, decoded) {
+			next, err := trimManualContext(ctx, decoded, drop, false)
 			if err != nil {
 				return "", err
 			}
@@ -321,5 +335,17 @@ func trimManual(input string, drop map[int]bool, allowBase64 bool) (string, erro
 			return base64.StdEncoding.EncodeToString([]byte(next)), nil
 		}
 	}
-	return strings.Join(withoutIndices(strings.Split(text, "\n"), drop), "\n") + "\n", nil
+	var kept strings.Builder
+	idx := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if !drop[idx] {
+			kept.WriteString(line)
+			kept.WriteByte('\n')
+		}
+		idx++
+	}
+	return kept.String(), nil
 }

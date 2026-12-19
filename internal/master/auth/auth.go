@@ -203,7 +203,7 @@ type Service struct {
 	dummyHash    string
 
 	lockoutMu          sync.Mutex
-	unknownLockouts    map[string]unknownLockoutState
+	unknownLockouts    map[[32]byte]unknownLockoutState
 	inFlightMu         sync.Mutex
 	inFlight           map[string]int
 	totpMu             sync.Mutex
@@ -252,7 +252,7 @@ func NewService(st *store.Store, cfg *config.Config, log *slog.Logger, opts ...O
 		log:             log,
 		now:             time.Now,
 		bcryptCost:      bcrypt.DefaultCost,
-		unknownLockouts: make(map[string]unknownLockoutState),
+		unknownLockouts: make(map[[32]byte]unknownLockoutState),
 		inFlight:        make(map[string]int),
 		pendingSetups:   make(map[int64]pendingTOTPSetup),
 		challenges:      make(map[string]*totpChallenge),

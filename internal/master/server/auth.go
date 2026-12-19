@@ -643,6 +643,10 @@ func (s *Server) handleSetupAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.SetupKey = strings.TrimSpace(req.SetupKey)
+	if len(req.Username) > auth.MaxAdminUsernameBytes {
+		writeError(w, http.StatusUnauthorized, "invalid_setup_key", "invalid setup key")
+		return
+	}
 	req.Username = strings.TrimSpace(req.Username)
 	if req.SetupKey == "" || req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "setup_key, username and password are required")
@@ -660,7 +664,7 @@ func (s *Server) handleSetupAdmin(w http.ResponseWriter, r *http.Request) {
 			s.auditLogin429(r.Context(), "", req.Username, "auth.setup_failed", "rate_limited", ua, ip)
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidSetupKey):
-			s.audit(r.Context(), req.Username, "auth.setup_failed", req.Username, map[string]any{"reason": "invalid_setup_key", "user_agent": ua}, ip)
+			s.auditLoginFailure(r.Context(), "", req.Username, "auth.setup_failed", ua, ip, map[string]any{"reason": "invalid_setup_key"})
 			writeError(w, http.StatusUnauthorized, "invalid_setup_key", "invalid setup key")
 		case errors.Is(err, auth.ErrInvalidUsername):
 			writeError(w, http.StatusBadRequest, "invalid_username", "username must be 2-32 characters starting with a letter or digit (letters, digits, _, ., -)")
@@ -693,6 +697,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	if len(req.Username) > auth.MaxAdminUsernameBytes {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
+		return
+	}
 	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "username and password are required")
@@ -717,7 +725,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed login attempts, please try again later")
 		case errors.Is(err, auth.ErrInvalidCredentials):
-			s.audit(r.Context(), req.Username, "auth.login_failed", req.Username, map[string]any{"reason": "invalid_credentials", "user_agent": ua}, ip)
+			s.auditLoginFailure(r.Context(), "", req.Username, "auth.login_failed", ua, ip, map[string]any{"reason": "invalid_credentials"})
 			if s.alerts != nil {
 				s.alerts.RecordAdminLoginFailure(r.Context(), req.Username, ip, "invalid_credentials")
 			}

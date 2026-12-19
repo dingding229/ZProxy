@@ -197,17 +197,15 @@ func (s *Server) auditLogin429(ctx context.Context, actorPrefix, username, actio
 	if !emit {
 		return
 	}
-	safeUser := truncateAuditRunes(username, loginAuditMaxActorRunes)
-	actor := safeUser
-	if actorPrefix != "" {
-		actor = actorPrefix + safeUser
-	}
-	detail := map[string]any{
-		"reason":     reason,
-		"user_agent": truncateAuditRunes(ua, loginAuditMaxUARunes),
-	}
+	detail := map[string]any{"reason": reason}
 	if suppressed > 0 {
 		detail["suppressed"] = suppressed
 	}
-	s.audit(ctx, actor, action, safeUser, detail, ip)
+	s.auditLoginFailure(ctx, actorPrefix, username, action, ua, ip, detail)
+}
+
+func (s *Server) auditLoginFailure(ctx context.Context, actorPrefix, username, action, ua, ip string, detail map[string]any) {
+	safeUser := truncateAuditRunes(username, loginAuditMaxActorRunes)
+	detail["user_agent"] = truncateAuditRunes(ua, loginAuditMaxUARunes)
+	s.audit(ctx, actorPrefix+safeUser, action, safeUser, detail, ip)
 }

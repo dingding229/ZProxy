@@ -2,6 +2,7 @@ package alerts
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"strconv"
@@ -407,6 +408,10 @@ func (s *Service) RecordProbeResults(ctx context.Context, nodeID int64, nodeName
 
 // RecordAdminLoginFailure 记录管理员登录失败并在时间窗口内达到次数阈值时告警。
 func (s *Service) RecordAdminLoginFailure(ctx context.Context, username, ip, reason string) {
+	// 拒绝于限速/锁定阶段的请求没有校验密码，不为其分配或追加计数。
+	if reason == "rate_limited" || reason == "account_locked" {
+		return
+	}
 	th := s.RuleThreshold(ctx, EventAdminLoginFailed)
 	countLimit := th.Count
 	if countLimit <= 0 {
@@ -418,7 +423,7 @@ func (s *Service) RecordAdminLoginFailure(ctx context.Context, username, ip, rea
 	}
 	nowUnix := s.now().Unix()
 	cutoff := nowUnix - int64(winMin)*60
-	key := username + "|" + ip
+	key := sha256.Sum256([]byte(username + "|" + ip))
 
 	s.monMu.Lock()
 	prev := s.loginFailAttempts[key]

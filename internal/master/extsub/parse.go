@@ -1,6 +1,7 @@
 package extsub
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,10 +23,22 @@ func ParseContent(raw []byte) ParsedBundle {
 // ParseContentDetailed 自动识别输入格式并区分解析状态（C07）：
 // ParseOK / ParseEmptySource / ParseUnrecognized / ParseMalformed。
 func ParseContentDetailed(raw []byte) ParseResult {
-	return parseContentDetailedDepth(raw, 0)
+	return parseContentDetailedDepth(context.Background(), raw, 0)
 }
 
-func parseContentDetailedDepth(raw []byte, depth int) ParseResult {
+// 取消时不向调用方返回部分节点，避免覆盖完整缓存或改写手动来源。
+func parseContentContext(ctx context.Context, raw []byte) (ParseResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ParseResult{}, err
+	}
+	parsed := parseContentDetailedDepth(ctx, raw, 0)
+	if err := ctx.Err(); err != nil {
+		return ParseResult{}, err
+	}
+	return parsed, nil
+}
+
+func parseContentDetailedDepth(ctx context.Context, raw []byte, depth int) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	text := strings.TrimSpace(strings.TrimPrefix(string(raw), "\xef\xbb\xbf"))
 	if text == "" {
@@ -33,10 +46,7 @@ func parseContentDetailedDepth(raw []byte, depth int) ParseResult {
 	}
 
 	// 检测 HTML / 维护页 / 登录页（避免 HTTP 200 网页覆盖有效缓存）
-	lowerHead := strings.ToLower(text)
-	if len(lowerHead) > 512 {
-		lowerHead = lowerHead[:512]
-	}
+	lowerHead := strings.ToLower(text[:min(512, len(text))])
 	if strings.HasPrefix(lowerHead, "<!doctype html") ||
 		strings.HasPrefix(lowerHead, "<html") ||
 		strings.Contains(lowerHead, "<head>") ||
@@ -47,28 +57,28 @@ func parseContentDetailedDepth(raw []byte, depth int) ParseResult {
 
 	// 1. sing-box JSON
 	if strings.HasPrefix(text, "{") {
-		return parseSingBoxJSONDetailed([]byte(text))
+		return parseSingBoxJSONDetailed(ctx, []byte(text))
 	}
 
 	// 2. Clash / Mihomo YAML（包含 proxies: 或裸 YAML proxy 列表）
 	if looksLikeClashYAML(text) {
-		return parseClashYAMLDetailed([]byte(text))
+		return parseClashYAMLDetailed(ctx, []byte(text))
 	}
 
 	// 3. Surge / Loon 完整配置（含 [Proxy] 段时只取该段）
-	if hasSurgeProxySection(text) {
-		return parseMixedLinesDetailed(text, true)
+	if hasSurgeProxySection(ctx, text) {
+		return parseMixedLinesDetailed(ctx, text, true)
 	}
 
 	// 4. Base64 订阅内容（解码后支持 URI、Surge/Loon 行、Clash YAML、sing-box JSON）
-	if depth == 0 && !strings.Contains(text, "://") && !looksLikePlainProxyText(text) {
-		if decoded, ok := decodeBase64Flexible(text); ok && looksLikeSubPayload(decoded) {
-			return parseContentDetailedDepth([]byte(decoded), depth+1)
+	if depth == 0 && !strings.Contains(text, "://") && !looksLikePlainProxyText(ctx, text) && ctx.Err() == nil {
+		if decoded, ok := decodeBase64Flexible(text); ok && looksLikeSubPayload(ctx, decoded) {
+			return parseContentDetailedDepth(ctx, []byte(decoded), depth+1)
 		}
 	}
 
 	// 5. 纯文本逐行混合解析（URI 行 + Surge/Loon 行 + 注释/空行任意混合）
-	return parseMixedLinesDetailed(text, false)
+	return parseMixedLinesDetailed(ctx, text, false)
 }
 
 func capBundleBudgets(b *ParsedBundle) {
@@ -116,7 +126,13 @@ func parseURIListDetailed(text string) ParseResult {
 			out.Skipped = append(out.Skipped, sn)
 		}
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for idx, line := range proxyLines(context.Background(), text) {
+		if len(line) > maxProxyLineBytes {
+			uriLines++
+			failedKnown++
+			addSkipped(longProxyLine(idx + 1))
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
@@ -863,7 +879,7 @@ func looksLikeClashYAML(text string) bool {
 		(strings.HasPrefix(text, "-") && strings.Contains(text, "type:") && strings.Contains(text, "server:"))
 }
 
-func parseClashYAMLDetailed(data []byte) ParseResult {
+func parseClashYAMLDetailed(ctx context.Context, data []byte) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	// D07：单次 yaml.Node 解析，仅对前 MaxRawParsedNodes+MaxSkippedNodes 条目解码为 map，避免二次反序列化全量对象
 	var root yaml.Node
@@ -909,6 +925,9 @@ func parseClashYAMLDetailed(data []byte) ParseResult {
 	unsupportedCount := 0
 	maxDecode := MaxRawParsedNodes + MaxSkippedNodes
 	for idx, pn := range proxyNodes {
+		if ctx.Err() != nil {
+			return ParseResult{}
+		}
 		if idx >= maxDecode || len(out.Nodes) >= MaxRawParsedNodes {
 			break
 		}
@@ -1311,7 +1330,7 @@ func buildSnellNode(name, server string, port int, psk string, ver int, obfs str
 
 // ---------- sing-box JSON 解析 ----------
 
-func parseSingBoxJSONDetailed(data []byte) ParseResult {
+func parseSingBoxJSONDetailed(ctx context.Context, data []byte) ParseResult {
 	empty := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	// D07：按 json.RawMessage 延迟解码，避免对超大 outbounds 整体二次反序列化
 	var rawMap map[string]json.RawMessage
@@ -1336,6 +1355,9 @@ func parseSingBoxJSONDetailed(data []byte) ParseResult {
 	nonBuiltIn := 0
 	maxDecode := MaxRawParsedNodes + MaxSkippedNodes
 	for idx, msg := range outboundMsgs {
+		if ctx.Err() != nil {
+			return ParseResult{}
+		}
 		if nonBuiltIn >= maxDecode || len(out.Nodes) >= MaxRawParsedNodes {
 			break
 		}
@@ -1662,10 +1684,13 @@ var knownSurgeLoonKeys = map[string]bool{
 }
 
 func looksLikeSurgeProxy(text string) bool {
-	if strings.Contains(text, "[Proxy]") {
+	if hasSurgeProxySection(context.Background(), text) {
 		return true
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
+		if len(line) > maxProxyLineBytes {
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
@@ -1686,14 +1711,23 @@ func looksLikeSurgeProxy(text string) bool {
 }
 
 func parseSurgeProxyDetailed(text string) ParseResult {
-	hasSection := strings.Contains(text, "[Proxy]")
+	hasSection := hasSurgeProxySection(context.Background(), text)
 	inProxy := !hasSection
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	parsedAny := false
 	failedKnown := 0
 	unsupportedCount := 0
 
-	for _, rawLine := range strings.Split(text, "\n") {
+	for idx, rawLine := range proxyLines(context.Background(), text) {
+		if len(rawLine) > maxProxyLineBytes {
+			if inProxy {
+				failedKnown++
+				if len(out.Skipped) < MaxSkippedNodes {
+					out.Skipped = append(out.Skipped, longProxyLine(idx+1))
+				}
+			}
+			continue
+		}
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue

@@ -28,7 +28,10 @@ var (
 	ErrPasswordTooLong   = errors.New("auth: password must not exceed 72 bytes")
 )
 
-var adminUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,31}$`)
+// MaxAdminUsernameBytes 与管理员用户名的 ASCII 校验规则共用上限。
+const MaxAdminUsernameBytes = 32
+
+var adminUsernameRe = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{1,%d}$`, MaxAdminUsernameBytes-1))
 
 var setupKeyEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
@@ -174,6 +177,9 @@ func (s *Service) SetupAdmin(ctx context.Context, setupKey, username, password, 
 		return store.Admin{}, "", ErrSetupNotAvailable
 	}
 
+	if len(username) > MaxAdminUsernameBytes {
+		return store.Admin{}, "", ErrInvalidSetupKey
+	}
 	if !s.limiter.Allow(ip) {
 		return store.Admin{}, "", ErrRateLimited
 	}

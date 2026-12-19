@@ -1,7 +1,9 @@
 package extsub
 
 import (
+	"context"
 	"fmt"
+	"iter"
 	"net/url"
 	"strconv"
 	"strings"
@@ -120,8 +122,33 @@ func isURILine(line string) bool {
 	return true
 }
 
-func hasSurgeProxySection(text string) bool {
-	for _, raw := range strings.Split(text, "\n") {
+const (
+	maxProxyLineBytes = 8 << 10
+	maxSurgeEquals    = 64
+)
+
+// 按需切行，避免大量空行产生整张切片；索引与手动来源的原文位置一致。
+func proxyLines(ctx context.Context, text string) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		idx := 0
+		for line := range strings.SplitSeq(text, "\n") {
+			if ctx.Err() != nil || !yield(idx, strings.TrimSuffix(line, "\r")) {
+				return
+			}
+			idx++
+		}
+	}
+}
+
+func longProxyLine(lineNo int) SkippedNode {
+	return SkippedNode{Line: lineNo, Reason: formatLineReason(lineNo, "节点行超过 8 KiB")}
+}
+
+func hasSurgeProxySection(ctx context.Context, text string) bool {
+	for _, raw := range proxyLines(ctx, text) {
+		if len(raw) > maxProxyLineBytes {
+			continue
+		}
 		if strings.EqualFold(cleanProxyLine(raw), "[Proxy]") {
 			return true
 		}
@@ -130,9 +157,12 @@ func hasSurgeProxySection(text string) bool {
 }
 
 // looksLikePlainProxyText 快速判断文本是否已包含明显可读的代理行（URI 或 Surge/Loon 行），避免误把明文送去 Base64 解码。
-func looksLikePlainProxyText(text string) bool {
+func looksLikePlainProxyText(ctx context.Context, text string) bool {
 	checked := 0
-	for _, raw := range strings.Split(text, "\n") {
+	for _, raw := range proxyLines(ctx, text) {
+		if len(raw) > maxProxyLineBytes {
+			continue
+		}
 		line := cleanProxyLine(raw)
 		if isCommentLine(line) {
 			continue
@@ -152,7 +182,7 @@ func looksLikePlainProxyText(text string) bool {
 }
 
 // looksLikeSubPayload 判断 Base64 解码后的文本是否为有效的订阅内容（JSON/YAML/Proxy 段/URI/Surge 行）。
-func looksLikeSubPayload(decoded string) bool {
+func looksLikeSubPayload(ctx context.Context, decoded string) bool {
 	if !utf8.ValidString(decoded) {
 		return false
 	}
@@ -160,13 +190,13 @@ func looksLikeSubPayload(decoded string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.HasPrefix(trimmed, "{") || looksLikeClashYAML(trimmed) || hasSurgeProxySection(trimmed) {
+	if strings.HasPrefix(trimmed, "{") || looksLikeClashYAML(trimmed) || hasSurgeProxySection(ctx, trimmed) {
 		return true
 	}
 	if strings.Contains(trimmed, "://") {
 		return true
 	}
-	return looksLikePlainProxyText(trimmed)
+	return looksLikePlainProxyText(ctx, trimmed)
 }
 
 func normalizeServerHost(s string) string {
@@ -241,6 +271,9 @@ func isValidProtocolIdent(s string) bool {
 // splitSurgeLine 从已知协议类型位置反向/匹配切分「名称 = 协议, 地址, 端口, ...」，
 // 兼容：名称含 '='、全角 '＝'/'，'、引号包住的名称、省略名称（'= snell, ...' 或 'snell, ...'）。
 func splitSurgeLine(line string) (namePart, rhsPart string, ok bool) {
+	if len(line) > maxProxyLineBytes {
+		return "", "", false
+	}
 	// 1. 先检查无名称裸行（如 "snell, 203.0.113.9, 50004, psk=..."）
 	if firstTok, hasComma := firstCommaToken(line); hasComma {
 		if _, known := lookupSurgeType(firstTok); known {
@@ -261,6 +294,9 @@ func splitSurgeLine(line string) (namePart, rhsPart string, ok bool) {
 			continue
 		}
 		if !inQuotes && (r == '=' || r == '＝') {
+			if len(eqs) == maxSurgeEquals {
+				return "", "", false
+			}
 			eqs = append(eqs, eqPos{idx: i, w: utf8.RuneLen(r)})
 		}
 	}
@@ -346,7 +382,7 @@ func formatLineReason(lineNo int, msg string) string {
 	return msg
 }
 
-func parseMixedLinesDetailed(text string, onlyProxySection bool) ParseResult {
+func parseMixedLinesDetailed(ctx context.Context, text string, onlyProxySection bool) ParseResult {
 	out := ParsedBundle{Nodes: []subscription.Node{}, Skipped: []SkippedNode{}}
 	inProxy := !onlyProxySection
 	activeLines := 0
@@ -360,7 +396,15 @@ func parseMixedLinesDetailed(text string, onlyProxySection bool) ParseResult {
 		}
 	}
 
-	for idx, rawLine := range strings.Split(text, "\n") {
+	for idx, rawLine := range proxyLines(ctx, text) {
+		if len(rawLine) > maxProxyLineBytes {
+			if inProxy {
+				activeLines++
+				malformedCount++
+				addSkipped(longProxyLine(idx + 1))
+			}
+			continue
+		}
 		lineNo := idx + 1
 		line := cleanProxyLine(rawLine)
 		if isCommentLine(line) {
