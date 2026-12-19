@@ -153,11 +153,9 @@ func TestAudit4_M6_IPBlockShrinkNotifiesRemovedNodes(t *testing.T) {
 	}
 
 	// 检查待推送节点集合中必须包含被移出的 n1 和保留的 n2
-	srv.ipBlock.pushMu.Lock()
-	_, hasN1 := srv.ipBlock.pushNodes[n1.ID]
-	_, hasN2 := srv.ipBlock.pushNodes[n2.ID]
-	pushAll := srv.ipBlock.pushAll
-	srv.ipBlock.pushMu.Unlock()
+	pushAll, pending := srv.ipBlock.PendingPush()
+	_, hasN1 := pending[n1.ID]
+	_, hasN2 := pending[n2.ID]
 	if !pushAll && (!hasN1 || !hasN2) {
 		t.Fatalf("expected both removed node %d and kept node %d scheduled for push, got n1=%v n2=%v", n1.ID, n2.ID, hasN1, hasN2)
 	}
@@ -226,9 +224,7 @@ func TestAudit4_M9_OnDatabaseRestoredDisabledMissingStillPushes(t *testing.T) {
 	}
 
 	srv.ipList.OnDatabaseRestored(ctx)
-	srv.ipList.pushMu.Lock()
-	pushAll := srv.ipList.pushAll
-	srv.ipList.pushMu.Unlock()
+	pushAll, _ := srv.ipList.PendingPush()
 	if !pushAll {
 		t.Fatal("expected SchedulePushAll called when only disabled ip_list is missing file")
 	}
@@ -263,24 +259,24 @@ func TestAudit4_M11_MergePreservedSecretsFailsOnDecryptError(t *testing.T) {
 
 	// 1. SOCKS5 有用户名且密文损坏 -> 报错
 	badSocks := `{"address":"1.2.3.4","port":1080,"username":"u","password":"enc:v1:invalidciphertext"}`
-	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"u"}`)); err == nil {
+	if _, err := srv.routingHTTP().MergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"u"}`)); err == nil {
 		t.Fatal("expected error when socks5 decrypt fails with non-empty username and empty password")
 	}
 	// 2. SOCKS5 无认证（用户名为空）且密码留空 -> 允许保存
-	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"","password":""}`)); err != nil {
+	if _, err := srv.routingHTTP().MergePreservedSecrets(wire.OutboundTypeSocks5, badSocks, json.RawMessage(`{"address":"5.6.7.8","port":1080,"username":"","password":""}`)); err != nil {
 		t.Fatalf("expected socks5 without username to succeed even if old decrypt failed, got: %v", err)
 	}
 	// 3. HTTP 无认证（用户名为空）且密码留空 -> 允许保存；有用户名且空密码 -> 报错
 	badHTTP := `{"address":"1.2.3.4","port":8080,"username":"u","password":"enc:v1:invalidciphertext"}`
-	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":"u"}`)); err == nil {
+	if _, err := srv.routingHTTP().MergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":"u"}`)); err == nil {
 		t.Fatal("expected error when http decrypt fails with non-empty username and empty password")
 	}
-	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":""}`)); err != nil {
+	if _, err := srv.routingHTTP().MergePreservedSecrets(wire.OutboundTypeHTTP, badHTTP, json.RawMessage(`{"address":"5.6.7.8","port":8080,"username":""}`)); err != nil {
 		t.Fatalf("expected http without username to succeed, got: %v", err)
 	}
 	// 4. WireGuard 密文损坏：已重填 SecretKey 且 PreSharedKey 留空 -> 允许保存
 	badWG := `{"endpoint":"162.159.192.1:2408","secret_key":"enc:v1:bad","peer_public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","local_address":["172.16.0.2/32"]}`
-	if _, err := srv.mergePreservedSecrets(wire.OutboundTypeWireGuard, badWG, json.RawMessage(`{"endpoint":"162.159.192.1:2408","secret_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","local_address":["172.16.0.2/32"]}`)); err != nil {
+	if _, err := srv.routingHTTP().MergePreservedSecrets(wire.OutboundTypeWireGuard, badWG, json.RawMessage(`{"endpoint":"162.159.192.1:2408","secret_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=","local_address":["172.16.0.2/32"]}`)); err != nil {
 		t.Fatalf("expected wireguard with new secret_key and empty pre_shared_key to succeed, got: %v", err)
 	}
 	// 5. PUT /api/outbounds/{id} 返回 400 且含中文说明

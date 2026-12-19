@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"zproxy/internal/master/mod/ipcontrol"
 	"zproxy/internal/master/mod/ops"
 	"zproxy/internal/wire"
 )
@@ -678,24 +679,8 @@ func (s *Store) DeleteNodeWithAffected(ctx context.Context, id int64) ([]int64, 
 			return nil, err
 		}
 	}
-	// 节点删除导致限定节点的名单/屏蔽范围变空时，自动停用，避免后续被误当成「全部节点」
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE ip_lists
-		    SET enabled = 0, last_error = ?, updated_at = ?
-		  WHERE all_nodes = 0
-		    AND NOT EXISTS (SELECT 1 FROM ip_list_nodes ln WHERE ln.list_id = ip_lists.id)`,
-		IPListScopeEmptyErrMsg, now,
-	); err != nil {
-		return nil, fmt.Errorf("store: disable orphaned ip_lists after delete node %d: %w", id, err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE ip_blocks
-		    SET enabled = 0, updated_at = ?
-		  WHERE all_nodes = 0
-		    AND NOT EXISTS (SELECT 1 FROM ip_block_nodes bn WHERE bn.block_id = ip_blocks.id)`,
-		now,
-	); err != nil {
-		return nil, fmt.Errorf("store: disable orphaned ip_blocks after delete node %d: %w", id, err)
+	if err := ipcontrol.DisableOrphansTx(ctx, tx, id, now); err != nil {
+		return nil, err
 	}
 	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 		ObjectType: "node",

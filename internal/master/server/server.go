@@ -372,9 +372,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.ipBlock == nil {
 		s.ipBlock = newIPBlockManager(cfg, st, h, log, s.ipBlockNow)
 		if s.ipBlockDebounce > 0 {
-			s.ipBlock.debounce = s.ipBlockDebounce
+			s.ipBlock.SetDebounce(s.ipBlockDebounce)
 		}
-		s.ipBlock.initRevision(context.Background())
+		s.ipBlock.InitRevision(context.Background())
 	}
 	if s.ipList == nil {
 		dataDir := ""
@@ -383,9 +383,9 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		}
 		s.ipList = newIPListManager(st, h, s.ipgeo, dataDir, log, s.ipBlockNow)
 		if s.ipBlockDebounce > 0 {
-			s.ipList.debounce = s.ipBlockDebounce
+			s.ipList.SetDebounce(s.ipBlockDebounce)
 		}
-		s.ipList.initRevision(context.Background())
+		s.ipList.InitRevision(context.Background())
 	}
 	if s.portGuard == nil {
 		s.portGuard = newPortGuardManager(st, h, log, s.ipBlockNow)
@@ -393,7 +393,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 	if s.topology == nil {
 		s.topology = newTopologyManager()
 	}
-	s.ipBlock.sources = s.sourceIndex
+	s.ipBlock.SetSources(s.ipSources)
 	if h != nil {
 		h.SetRelayDNS(s.relayDNS)
 	}
@@ -649,19 +649,18 @@ func (s *Server) routes() http.Handler {
 	s.registerIPGeoRoutes(mux)
 	s.registerUpgradeRoutes(mux)
 	s.registerUpdateRoutes(mux)
-	s.registerCertRoutes(mux)
+	s.certHTTP().Register(mux)
 	s.registerLogRoutes(mux)
 	s.registerSystemLogRoutes(mux)
 	s.registerInstallRoutes(mux)
-	s.registerRoutingRoutes(mux)
+	s.routingHTTP().Register(mux)
 	s.registerPlanRoutes(mux)
 	s.registerOpsRoutes(mux)
 	s.registerConfigHistoryRoutes(mux)
 	s.registerSubLeakRoutes(mux)
 	s.registerV9BRoutes(mux)
 	s.registerV9CRoutes(mux)
-	s.registerIPBlockRoutes(mux)
-	s.registerIPListRoutes(mux)
+	s.ipHTTP().Register(mux)
 	s.registerPortGuardRoutes(mux)
 	s.registerDiagRoutes(mux)
 	s.registerPortalRoutes(mux)

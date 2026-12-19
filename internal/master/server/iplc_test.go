@@ -116,13 +116,13 @@ func TestIPLCEgressIPsAllowListProtectionAndSubLeak(t *testing.T) {
 		t.Fatalf("expected egress IPs in allow list, got %v", allow)
 	}
 
-	protected := srv.ipBlock.buildProtectedPrefixes(ctx, settings, allNodes)
+	protected := srv.ipBlock.BuildProtectedPrefixes(ctx, settings, store.IPControlNodes(allNodes))
 	foundV4, foundV6 := false, false
 	for _, p := range protected {
-		if p.prefix.String() == "198.51.100.77/32" {
+		if p.Prefix().String() == "198.51.100.77/32" {
 			foundV4 = true
 		}
-		if p.prefix.String() == "2001:db8::77/128" {
+		if p.Prefix().String() == "2001:db8::77/128" {
 			foundV6 = true
 		}
 	}

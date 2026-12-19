@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 
+	"zproxy/internal/master/mod/certs"
 	"zproxy/internal/platform/db"
 )
 
@@ -11,7 +12,7 @@ var (
 	ErrConflict           = db.ErrConflict
 	ErrPortConflict       = errors.New("store: port conflict")
 	ErrPortRangeExhausted = errors.New("store: port range exhausted")
-	ErrCertInUse          = errors.New("store: certificate in use")
+	ErrCertInUse          = certs.ErrCertInUse
 	ErrPlanInUse          = errors.New("store: plan in use")
 )
 

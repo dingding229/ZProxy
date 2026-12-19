@@ -10,7 +10,10 @@ import (
 )
 
 func (s *Server) newOpsHTTP() *ops.HTTP {
-	return ops.NewHTTP(s.store.OpsRepository(), s.alerts, s.log, ops.HTTPHooks{
+	return ops.NewHTTP(s.store.OpsRepository(), s.alerts, s.log, s.httpHooks())
+}
+func (s *Server) httpHooks() ops.HTTPHooks {
+	return ops.HTTPHooks{
 		Session: func(ctx context.Context) (string, string, bool) {
 			admin, hash, ok := auth.SessionFromContext(ctx)
 			return admin.Username, hash, ok
@@ -22,7 +25,7 @@ func (s *Server) newOpsHTTP() *ops.HTTP {
 		Audit: s.audit, RecordAudit: s.recordAudit,
 		Collector: func() *ops.Collector { return s.errCollector },
 		Now:       func() int64 { return store.Now() },
-	})
+	}
 }
 
 func (s *Server) registerOpsRoutes(mux *http.ServeMux) {

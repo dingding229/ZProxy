@@ -224,3 +224,16 @@ func (s *Database) GetAllSettings(ctx context.Context) (map[string]string, error
 	}
 	return out, rows.Err()
 }
+
+// SetMaxIntSetting 按整数比较十进制设置，保证并发保存版本水位时只增不减。
+func (s *Database) SetMaxIntSetting(ctx context.Context, key, value string) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = CASE
+		   WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.value
+		   ELSE settings.value
+		 END`, key, value)
+	if err == nil {
+		s.SettingWritten(key)
+	}
+	return err
+}

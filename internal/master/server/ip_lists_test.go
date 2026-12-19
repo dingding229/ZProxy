@@ -77,7 +77,7 @@ func newIPListTestEnv(t *testing.T, webDir string) (*Server, *store.Store, *hub.
 		WithIPGeo(geoSvc),
 		WithAlerts(alerts.NewService(st, cfg.DataDir, log, alerts.WithHTTPClient(&http.Client{Timeout: 5 * time.Second}))),
 	)
-	srv.ipList.fetcher.AllowPrivateIPs = true
+	srv.ipList.Fetcher().AllowPrivateIPs = true
 
 	// 登录管理员
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass"}`))
@@ -455,8 +455,8 @@ func TestIPListsCRUDPreviewDownloadAndLookup(t *testing.T) {
 	}
 
 	// 8. 数据库恢复后缺文件自动重建
-	_ = os.Remove(filepath.Join(srv.ipList.files.Dir(), dbList.SHA256+".txt"))
-	if srv.ipList.files.Exists(dbList.SHA256) {
+	_ = os.Remove(filepath.Join(srv.ipList.Files().Dir(), dbList.SHA256+".txt"))
+	if srv.ipList.Files().Exists(dbList.SHA256) {
 		t.Fatalf("file should be deleted")
 	}
 	srv.ipList.Start(ctx, nil)
@@ -464,12 +464,12 @@ func TestIPListsCRUDPreviewDownloadAndLookup(t *testing.T) {
 	srv.OnDatabaseRestored(ctx)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if srv.ipList.files.Exists(dbList.SHA256) {
+		if srv.ipList.Files().Exists(dbList.SHA256) {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !srv.ipList.files.Exists(dbList.SHA256) {
+	if !srv.ipList.Files().Exists(dbList.SHA256) {
 		t.Fatalf("expected OnDatabaseRestored to rebuild missing list file")
 	}
 
@@ -478,7 +478,7 @@ func TestIPListsCRUDPreviewDownloadAndLookup(t *testing.T) {
 	if recDel.Code != http.StatusNoContent {
 		t.Fatalf("delete ip list failed: %d %s", recDel.Code, recDel.Body.String())
 	}
-	if srv.ipList.files.Exists(dbList.SHA256) {
+	if srv.ipList.Files().Exists(dbList.SHA256) {
 		t.Fatalf("expected deleted list file to be GC'd")
 	}
 }
@@ -526,7 +526,7 @@ func TestIPListReviewFixes(t *testing.T) {
 
 	// 5. 文件损坏时 Agent 下载应返回 503 并触发重建
 	dbList1, _ := st.GetIPList(ctx, list1.ID)
-	corruptPath := filepath.Join(srv.ipList.files.Dir(), dbList1.SHA256+".txt")
+	corruptPath := filepath.Join(srv.ipList.Files().Dir(), dbList1.SHA256+".txt")
 	if err := os.WriteFile(corruptPath, []byte("corrupted-content"), 0o644); err != nil {
 		t.Fatalf("corrupt file: %v", err)
 	}
@@ -539,16 +539,12 @@ func TestIPListReviewFixes(t *testing.T) {
 	}
 
 	// 2. 重建同 sha 文件后应再次触发推送调度
-	srv.ipList.pushMu.Lock()
-	srv.ipList.pushAll = false
-	clear(srv.ipList.pushNodes)
-	srv.ipList.pushMu.Unlock()
+	srv.ipList.ClearPendingPush()
 	if _, err := srv.ipList.RefreshListSync(ctx, list1.ID, false); err != nil {
 		t.Fatalf("rebuild list1: %v", err)
 	}
-	srv.ipList.pushMu.Lock()
-	_, pushedN1 := srv.ipList.pushNodes[n1.ID]
-	srv.ipList.pushMu.Unlock()
+	_, pending := srv.ipList.PendingPush()
+	_, pushedN1 := pending[n1.ID]
 	if !pushedN1 {
 		t.Fatalf("expected rebuild of missing/corrupted file with same sha to schedule push for node1")
 	}

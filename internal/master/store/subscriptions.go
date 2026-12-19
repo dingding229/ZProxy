@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 const (
@@ -107,44 +106,6 @@ func (s *Store) ListUserPortsByUser(ctx context.Context, userID int64) (map[int6
 			return nil, fmt.Errorf("store: scan user port: %w", err)
 		}
 		out[inbID] = port
-	}
-	return out, rows.Err()
-}
-
-// ListCertificatesByIDs 批量按 ID 查询证书（复用 certColumns 与 scanCertificate），避免 N+1。
-func (s *Store) ListCertificatesByIDs(ctx context.Context, ids []int64) (map[int64]Certificate, error) {
-	out := make(map[int64]Certificate)
-	if len(ids) == 0 {
-		return out, nil
-	}
-	seen := make(map[int64]bool, len(ids))
-	placeholders := make([]string, 0, len(ids))
-	args := make([]any, 0, len(ids))
-	for _, id := range ids {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		placeholders = append(placeholders, "?")
-		args = append(args, id)
-	}
-	if len(placeholders) == 0 {
-		return out, nil
-	}
-	query := `SELECT ` + certColumns + `
-	            FROM certificates c
-	           WHERE c.id IN (` + strings.Join(placeholders, ",") + `)`
-	rows, err := s.DB.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list certificates by ids: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		c, err := scanCertificate(rows.Scan)
-		if err != nil {
-			return nil, fmt.Errorf("store: scan certificate for sub: %w", err)
-		}
-		out[c.ID] = c
 	}
 	return out, rows.Err()
 }

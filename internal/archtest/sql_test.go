@@ -19,12 +19,26 @@ const tableName = `(?:main\.)?["` + "`" + `\[]?([a-z_]\w*)["` + "`" + `\]]?`
 var writeTable = regexp.MustCompile(`(?i)\b(?:(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|delete\s+from)\s+` + tableName + `|update(?:\s+or\s+\w+)?\s+` + tableName + `(?:\s+as\s+\w+)?\s+set\b)`)
 
 var tableOwners = map[string]string{
-	"audit_logs":       modules + "ops",
-	"events":           modules + "ops",
-	"error_logs":       modules + "ops",
-	"alert_channels":   modules + "ops",
-	"alert_rules":      modules + "ops",
-	"alert_deliveries": modules + "ops",
+	"certificates":        modules + "certs",
+	"acme_accounts":       modules + "certs",
+	"dns_credentials":     modules + "certs",
+	"outbounds":           modules + "routing",
+	"route_rules":         modules + "routing",
+	"route_sets":          modules + "routing",
+	"warp_accounts":       modules + "routing",
+	"geodata":             modules + "routing",
+	"ip_lists":            modules + "ipcontrol",
+	"ip_list_nodes":       modules + "ipcontrol",
+	"ip_blocks":           modules + "ipcontrol",
+	"ip_block_nodes":      modules + "ipcontrol",
+	"ip_block_candidates": modules + "ipcontrol",
+	"known_client_ips":    modules + "ipcontrol",
+	"audit_logs":          modules + "ops",
+	"events":              modules + "ops",
+	"error_logs":          modules + "ops",
+	"alert_channels":      modules + "ops",
+	"alert_rules":         modules + "ops",
+	"alert_deliveries":    modules + "ops",
 }
 
 func (r *report) recordSQL(pkg string, n ast.Node, fset *token.FileSet) {

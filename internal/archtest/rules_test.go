@@ -96,3 +96,32 @@ func writes() {
 		}
 	}
 }
+
+func TestArchModuleTableOwnership(t *testing.T) {
+	root := t.TempDir()
+	for table, owner := range tableOwners {
+		for _, pkg := range []string{owner, "internal/master/store"} {
+			dir := filepath.Join(root, filepath.FromSlash(pkg))
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			fixture := "package fixture\nconst query = `DELETE FROM " + table + "`\n"
+			if err := os.WriteFile(filepath.Join(dir, table+".go"), []byte(fixture), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r, err := scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.violations) != len(tableOwners) {
+		t.Fatalf("expected one violation per table: %v", r.violations)
+	}
+	for table, owner := range tableOwners {
+		want := "internal/master/store writes " + table + " owned by " + owner
+		if !strings.Contains(strings.Join(r.violations, "\n"), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}

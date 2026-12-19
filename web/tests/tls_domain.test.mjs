@@ -38,7 +38,7 @@ test('TLSDOMAIN: RFC 6125 wildcard matching and domain validation', () => {
 
 test('TLSDOMAIN: 后端服务器域名报错文案与前端 tls.serverName 字段映射保持一致', () => {
   const storeSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'internal/master/store/tls_domain.go'),
+    path.join(REPO_ROOT, 'internal/master/mod/certs/api.go'),
     'utf8',
   )
   const serverSrc = fs.readFileSync(
@@ -52,7 +52,7 @@ test('TLSDOMAIN: 后端服务器域名报错文案与前端 tls.serverName 字�
 
   // 从后端源码提取实际的报错字符串字面量，防止前后端文案漂移
   const errInvalidMatch = storeSrc.match(/ErrInvalidTLSDomain\s*=\s*errors\.New\("([^"]+)"\)/)
-  assert.ok(errInvalidMatch, 'store/tls_domain.go 应定义 ErrInvalidTLSDomain')
+  assert.ok(errInvalidMatch, 'mod/certs/api.go 应定义 ErrInvalidTLSDomain')
 
   // 确认后端字符串字面量中不再残留旧词「节点域名」
   assert.doesNotMatch(storeSrc, /"[^"\n]*节点域名[^"\n]*"/)

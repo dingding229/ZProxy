@@ -52,7 +52,7 @@ func TestIPListDeleteDuringRefresh(t *testing.T) {
 			if tc.shared {
 				create("Demo SG")
 			}
-			if _, err := srv.ipList.files.Write(built.SHA256, built.Body); err != nil {
+			if _, err := srv.ipList.Files().Write(built.SHA256, built.Body); err != nil {
 				t.Fatal(err)
 			}
 
@@ -68,7 +68,7 @@ func TestIPListDeleteDuringRefresh(t *testing.T) {
 				t.Fatalf("refresh ended before fetch: %v", err)
 			}
 			rr := doAdminJSON(t, srv, cookie, http.MethodDelete, "/api/ip-lists/"+strconv.FormatInt(list.ID, 10), nil)
-			afterDelete := srv.ipList.files.Exists(built.SHA256)
+			afterDelete := srv.ipList.Files().Exists(built.SHA256)
 			close(release)
 			err = <-done
 			if rr.Code != http.StatusNoContent || afterDelete != tc.shared {
@@ -77,7 +77,7 @@ func TestIPListDeleteDuringRefresh(t *testing.T) {
 			if !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("refresh: got %v, want ErrNotFound", err)
 			}
-			if exists := srv.ipList.files.Exists(built.SHA256); exists != tc.shared {
+			if exists := srv.ipList.Files().Exists(built.SHA256); exists != tc.shared {
 				t.Errorf("after refresh: file exists=%v, want %v", exists, tc.shared)
 			}
 		})
@@ -124,7 +124,7 @@ func TestIPListConflictCollectsUnreferencedFile(t *testing.T) {
 		if rr.Code != http.StatusConflict {
 			t.Fatalf("%s: status %d, want 409", method, rr.Code)
 		}
-		if srv.ipList.files.Exists(candidate.SHA256) || !srv.ipList.files.Exists(lists[0].SHA256) {
+		if srv.ipList.Files().Exists(candidate.SHA256) || !srv.ipList.Files().Exists(lists[0].SHA256) {
 			t.Fatalf("%s: expected only the referenced file to remain", method)
 		}
 	}

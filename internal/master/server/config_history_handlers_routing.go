@@ -44,14 +44,14 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 	if exists {
 		// 将占位符还原为空字符串，然后复用 mergePreservedSecrets 保留当前已加密的密钥/密码
 		cleared, _ := restoreRedactedFields(snap.Settings, nil)
-		mergedRaw, merr := s.mergePreservedSecrets(snap.Type, existing.SettingsJSON, cleared)
+		mergedRaw, merr := s.routingHTTP().MergePreservedSecrets(snap.Type, existing.SettingsJSON, cleared)
 		if merr != nil {
 			if errors.Is(merr, routing.ErrNeedsReentry) {
 				return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "needs_reentry", Message: "密钥已变更导致原凭据无法解密，请重新填写密码或密钥"}
 			}
 			return HistoryRestoreResult{}, &HistoryRestoreError{Status: http.StatusBadRequest, Code: "bad_request", Message: merr.Error()}
 		}
-		if verr := validateOutboundPayload(ctx, s.store, snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, mergedRaw); verr != nil {
+		if verr := s.routingHTTP().ValidateOutboundPayload(ctx, s.store.RoutingRepository(), snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, mergedRaw); verr != nil {
 			code := "bad_request"
 			if errors.Is(verr, configbuild.ErrOutboundLoop) {
 				code = "outbound_loop"
@@ -97,7 +97,7 @@ func (s *Server) restoreOutboundFromHistory(ctx context.Context, objectID string
 			Message: fmt.Sprintf("cannot recreate deleted outbound because sensitive field settings.%s was redacted", redactedPath),
 		}
 	}
-	if verr := validateOutboundPayload(ctx, s.store, snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, snap.Settings); verr != nil {
+	if verr := s.routingHTTP().ValidateOutboundPayload(ctx, s.store.RoutingRepository(), snap.Type, snap.NodeID, snap.TargetInboundID, snap.ViaUserID, snap.Settings); verr != nil {
 		code := "bad_request"
 		if errors.Is(verr, configbuild.ErrOutboundLoop) {
 			code = "outbound_loop"

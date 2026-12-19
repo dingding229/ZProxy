@@ -168,18 +168,6 @@ func (idx sourceIndex) onlineVisitors(entries []hub.UserOnlineIPEntry) []hub.Use
 	return out
 }
 
-func (idx sourceIndex) protected() []protectedPrefix {
-	out := make([]protectedPrefix, 0, len(idx))
-	for a, src := range idx {
-		label := "中转服务器"
-		if src.SourceKind == "ext_entry" {
-			label = "外部入口"
-		}
-		out = append(out, protectedPrefix{prefix: netip.PrefixFrom(a, a.BitLen()), label: label + " " + src.SourceName})
-	}
-	return out
-}
-
 func (s *Server) relayDNS(ctx context.Context, nodes []store.Node, entries []store.ExtEntrySourceIPs) map[string][]netip.Addr {
 	hosts := sourceHosts(nodes, nil)
 	for _, e := range entries {
