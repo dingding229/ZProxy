@@ -170,24 +170,6 @@ func scanXHTTPSplit(scan func(dest ...any) error) (XHTTPSplit, error) {
 	return sp, nil
 }
 
-// GetXHTTPSplit 查询单个入站的 XHTTP 上下行分离配置。
-func (s *Store) GetXHTTPSplit(ctx context.Context, inboundID int64) (XHTTPSplit, error) {
-	sp, err := scanXHTTPSplit(s.DB.QueryRowContext(ctx,
-		`SELECT `+xhttpSplitColumns+`
-		   FROM inbound_xhttp_splits s
-		   JOIN inbounds d ON d.id = s.download_inbound_id
-		  WHERE s.inbound_id = ?`,
-		inboundID,
-	).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return XHTTPSplit{}, ErrNotFound
-	}
-	if err != nil {
-		return XHTTPSplit{}, fmt.Errorf("store: get xhttp split %d: %w", inboundID, err)
-	}
-	return sp, nil
-}
-
 // ListXHTTPSplitsByInboundIDs 批量查询指定入站 ID 集合的 XHTTP 分离配置（用于列表接口 DTO 填充）。
 func (s *Store) ListXHTTPSplitsByInboundIDs(ctx context.Context, inboundIDs []int64) (map[int64]XHTTPSplit, error) {
 	out := make(map[int64]XHTTPSplit)
@@ -219,19 +201,6 @@ func (s *Store) ListXHTTPSplitsByInboundIDs(ctx context.Context, inboundIDs []in
 		out[sp.InboundID] = sp
 	}
 	return out, rows.Err()
-}
-
-// GetXHTTPSplitDetail 查询单个 XHTTP 入站的分离关系及下行 REALITY 入站的最新实时参数（供 M7 订阅生成器使用）。
-func (s *Store) GetXHTTPSplitDetail(ctx context.Context, inboundID int64) (XHTTPSplitDetail, error) {
-	m, err := s.ListXHTTPSplitDetails(ctx, []int64{inboundID})
-	if err != nil {
-		return XHTTPSplitDetail{}, err
-	}
-	d, ok := m[inboundID]
-	if !ok {
-		return XHTTPSplitDetail{}, ErrNotFound
-	}
-	return d, nil
 }
 
 // ListXHTTPSplitDetails 批量查询 XHTTP 分离关系及下行 REALITY 入站的最新实时参数（供 M7 订阅生成器使用）。

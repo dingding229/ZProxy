@@ -18,15 +18,15 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "land-fwdip", "198.51.100.10", "tok-land")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "land-fwdip", Address: "198.51.100.10", TokenHash: "tok-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNew, err := st.CreateNode(ctx, "relay-new", "203.0.113.10", "tok-new")
+	relayNew, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-new", Address: "203.0.113.10", TokenHash: "tok-new"})
 	if err != nil {
 		t.Fatalf("CreateNode relayNew: %v", err)
 	}
-	relayOld, err := st.CreateNode(ctx, "relay-old", "203.0.113.20", "tok-old")
+	relayOld, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-old", Address: "203.0.113.20", TokenHash: "tok-old"})
 	if err != nil {
 		t.Fatalf("CreateNode relayOld: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 		t.Fatalf("UpdateNodeLocalAddrs old: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-fwdip",
 		Name:         "Landing",
@@ -50,7 +50,7 @@ func TestForwardIPValidationWarningsAndCapabilityStatus(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

@@ -17,11 +17,11 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "jp-landing", "203.0.113.10", "hash-l")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "jp-landing", Address: "203.0.113.10", TokenHash: "hash-l"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "hk-relay", "198.51.100.20", "hash-r")
+	relayNode, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "hk-relay", Address: "198.51.100.20", TokenHash: "hash-r"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
@@ -37,11 +37,11 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 
 	// 落地节点创建 SS2022 chacha20 范围入站 [30000, 30009]（N=10）
-	ssInb, err := st.CreateInbound(ctx, Inbound{
+	ssInb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "ss2022-chacha", Protocol: wire.ProtoSS2022, Listen: "::", Port: 0,
 		SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":30000,"port_range_end":30009}`,
-		Enabled: true,
-	})
+		Enabled:      true,
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound ss2022: %v", err)
 	}
@@ -78,16 +78,16 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("generic forward hitting relay block: expected ErrPortConflict, got %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: relayNode.ID, Tag: "hit-inb", Protocol: wire.ProtoSocks5, Listen: "::", Port: 30015,
 		SettingsJSON: `{"udp":false}`, Enabled: true,
-	}); !errors.Is(err, ErrPortConflict) {
+	}, nil); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("inbound hitting relay block end: expected ErrPortConflict, got %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: relayNode.ID, Tag: "hit-range", Protocol: wire.ProtoSnell, Listen: "::", Port: 0,
 		SettingsJSON: `{"version":6,"port_range_start":30012,"port_range_end":30020}`, Enabled: true,
-	}); !errors.Is(err, ErrPortConflict) {
+	}, nil); !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("range inbound overlapping relay block: expected ErrPortConflict, got %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	}
 	ssExpand := ssInb
 	ssExpand.SettingsJSON = `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":30000,"port_range_end":30011}`
-	_, _, err = st.UpdateInboundWithRelays(ctx, ssExpand)
+	_, _, err = st.UpdateInboundWithRelaysAndSplit(ctx, ssExpand, nil)
 	var rpce *RelayPortConflictError
 	if !errors.As(err, &rpce) || !errors.Is(err, ErrRelayPortConflict) {
 		t.Fatalf("expected RelayPortConflictError on range expansion, got %v", err)
@@ -116,7 +116,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 		t.Fatalf("DeleteForward blocker2: %v", err)
 	}
 	_ = blocker
-	updatedInb, affected, err := st.UpdateInboundWithRelays(ctx, ssExpand)
+	updatedInb, affected, err := st.UpdateInboundWithRelaysAndSplit(ctx, ssExpand, nil)
 	if err != nil {
 		t.Fatalf("UpdateInboundWithRelays after clearing blocker2: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestRL2PortBlockConflictSuggestAndAutoFollow(t *testing.T) {
 	moved := afterExpand
 	moved.Port = 31000
 	moved.PortSpan = 1 // 尝试篡改应被忽略，沿用库中 port_span=12
-	movedRes, err := st.UpdateForward(ctx, moved)
+	movedRes, _, err := st.UpdateForwardWithCascade(ctx, moved, nil)
 	if err != nil {
 		t.Fatalf("UpdateForward move block: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func TestUserPwdPortal(t *testing.T) {
@@ -70,7 +71,7 @@ func TestUserPwdPortal(t *testing.T) {
 		t.Fatal("portal not enabled with valid bcrypt hash")
 	}
 	session := rand.Text()
-	if _, err := st.CreateUserSession(ctx, store.UserSession{UserID: id, TokenHash: session, IP: "192.0.2.10", CreatedAt: store.Now(), ExpiresAt: store.Now() + 600}); err != nil {
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{UserID: id, TokenHash: session, IP: "192.0.2.10", CreatedAt: store.Now(), ExpiresAt: store.Now() + 600}); err != nil {
 		t.Fatal(err)
 	}
 	send("", 200)

@@ -41,7 +41,7 @@ func TestAudit4_H4_VLESSDecryptionNoneRollbackRecreate(t *testing.T) {
 	}
 
 	// 2. decryption="none" 快照删除后回滚重建应成功
-	node, err := st.CreateNode(ctx, "vless-node", "1.2.3.4", "tok-vless")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "vless-node", Address: "1.2.3.4", TokenHash: "tok-vless"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestAudit4_M1_ListActiveBansDoesNotLoseConcurrentBan(t *testing.T) {
 func TestAudit4_M2_SubLeakCanceledCtxDoesNotPoisonCache(t *testing.T) {
 	_, st, _ := newAudit4Server(t)
 	ctx := context.Background()
-	if _, err := st.CreateNode(ctx, "exit-node", "203.0.113.55", "tok-exit"); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "exit-node", Address: "203.0.113.55", TokenHash: "tok-exit"}); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
@@ -124,8 +124,8 @@ func TestAudit4_M2_SubLeakCanceledCtxDoesNotPoisonCache(t *testing.T) {
 func TestAudit4_M6_IPBlockShrinkNotifiesRemovedNodes(t *testing.T) {
 	srv, st, token := newAudit4Server(t)
 	ctx := context.Background()
-	n1, _ := st.CreateNode(ctx, "n1", "1.1.1.1", "tok-m6-1")
-	n2, _ := st.CreateNode(ctx, "n2", "2.2.2.2", "tok-m6-2")
+	n1, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "tok-m6-1"})
+	n2, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n2", Address: "2.2.2.2", TokenHash: "tok-m6-2"})
 
 	// 先在 n1, n2 上创建屏蔽
 	if _, _, _, err := st.UpsertIPBlock(ctx, store.IPBlock{

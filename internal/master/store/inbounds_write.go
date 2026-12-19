@@ -7,10 +7,6 @@ import (
 	"strconv"
 )
 
-func (s *Store) CreateInbound(ctx context.Context, inb Inbound) (Inbound, error) {
-	return s.CreateInboundWithSplit(ctx, inb, nil)
-}
-
 // CreateInboundWithSplit 在同一事务中创建入站、生成直连订阅节点、写入 #12 XHTTP 分离绑定（若有），
 // 并在下行 REALITY 入站缺少回落规则时自动补上且递增节点 revision。
 func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, split *XHTTPSplit) (Inbound, error) {
@@ -98,16 +94,6 @@ func (s *Store) CreateInboundWithSplit(ctx context.Context, inb Inbound, split *
 		return Inbound{}, fmt.Errorf("store: commit create inbound: %w", err)
 	}
 	return s.GetInbound(ctx, id)
-}
-
-func (s *Store) UpdateInbound(ctx context.Context, inb Inbound) (Inbound, error) {
-	updated, _, err := s.UpdateInboundWithRelays(ctx, inb)
-	return updated, err
-}
-
-// UpdateInboundWithRelays 在同一事务中更新入站、同步其所有中转入口，并返回受影响的中转节点 ID 列表。
-func (s *Store) UpdateInboundWithRelays(ctx context.Context, inb Inbound) (Inbound, []int64, error) {
-	return s.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 }
 
 // UpdateInboundWithRelaysAndSplit 在同一事务中更新入站、中转入口与 #12 XHTTP 上下行分离绑定，
@@ -267,11 +253,6 @@ func (s *Store) UpdateInboundWithRelaysAndSplit(ctx context.Context, inb Inbound
 		return Inbound{}, nil, err
 	}
 	return updated, affectedRelayNodes, nil
-}
-
-func (s *Store) DeleteInbound(ctx context.Context, id int64) error {
-	_, _, err := s.DeleteInboundWithRelays(ctx, id)
-	return err
 }
 
 // DeleteInboundWithRelays 在同一事务中删除入站（级联删除中转入口）并递增受影响中转节点的 revision。

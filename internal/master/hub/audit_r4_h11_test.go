@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -21,7 +22,7 @@ func TestR4H11UpgradeTaskBindingAndSingleTxTransition(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-h11", "127.0.0.1", "hash-h11")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-h11", Address: "127.0.0.1", TokenHash: "hash-h11"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -94,7 +95,7 @@ func TestR4H11UpgradeTaskBindingAndSingleTxTransition(t *testing.T) {
 		Generation:   "gen-old",
 	})
 	expectNoAck("db restore ID reuse")
-	got1, _ := st.GetAgentUpgradeByID(ctx, rec1.ID)
+	got1 := storetest.Upgrade(t, st, rec1.ID)
 	if got1.State != store.UpgradeStateDownloading {
 		t.Fatalf("H11: ID reuse must not modify new task state, got %s", got1.State)
 	}
@@ -148,7 +149,7 @@ func TestR4H11UpgradeTaskBindingAndSingleTxTransition(t *testing.T) {
 		Generation:   "gen-1",
 	})
 	expectAck("confirmed applied", rec1.ID, "uid-task-1", wire.UpgradePhaseConfirmed)
-	got1, _ = st.GetAgentUpgradeByID(ctx, rec1.ID)
+	got1 = storetest.Upgrade(t, st, rec1.ID)
 	if got1.State != store.UpgradeStateSucceeded || got1.FinishedAt == 0 {
 		t.Fatalf("H11: expected succeeded, got %+v", got1)
 	}
@@ -178,7 +179,7 @@ func TestR4H11UpgradeTaskBindingAndSingleTxTransition(t *testing.T) {
 		Generation:   "gen-1",
 	})
 	expectNoAck("conflicting terminal state")
-	got1, _ = st.GetAgentUpgradeByID(ctx, rec1.ID)
+	got1 = storetest.Upgrade(t, st, rec1.ID)
 	if got1.State != store.UpgradeStateSucceeded {
 		t.Fatalf("H11: conflict must not overwrite terminal state, got %s", got1.State)
 	}

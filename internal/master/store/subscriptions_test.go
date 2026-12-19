@@ -20,7 +20,7 @@ func TestListCertificatesByIDsAndInboundCertRef(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "HK-1", "hk1.example.com", "hash-hk1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK-1", Address: "hk1.example.com", TokenHash: "hash-hk1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestListCertificatesByIDsAndInboundCertRef(t *testing.T) {
 	}
 
 	settingsJSON := fmt.Sprintf(`{"udp":true,"transport":{"type":"tcp"},"security":{"type":"tls","cert_id":%d}}`, cert.ID)
-	inbCert, err := st.CreateInbound(ctx, store.Inbound{
+	inbCert, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "vless-certlib",
 		Protocol:     wire.ProtoVLESS,
@@ -56,7 +56,7 @@ func TestListCertificatesByIDsAndInboundCertRef(t *testing.T) {
 		Port:         8443,
 		SettingsJSON: settingsJSON,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -103,13 +103,13 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "JP-1", "jp1.example.com", "hash-jp1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-1", Address: "jp1.example.com", TokenHash: "hash-jp1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	makeInb := func(tag string, port int) store.Inbound {
 		t.Helper()
-		inb, err := st.CreateInbound(ctx, store.Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 			NodeID:       node.ID,
 			Tag:          tag,
 			Protocol:     wire.ProtoSocks5,
@@ -117,7 +117,7 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 			Port:         port,
 			SettingsJSON: `{"udp":false}`,
 			Enabled:      true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("CreateInbound %s: %v", tag, err)
 		}
@@ -211,8 +211,9 @@ func TestListEnabledInboundsForUserWithPlans(t *testing.T) {
 	}
 
 	// planA 变为 exhausted -> 仅剩 inb2
+	prevA := upA
 	upA.Status = store.PlanStatusExhausted
-	if err := st.UpdateUserPlanStateFlags(ctx, upA); err != nil {
+	if applied, _, err := st.UpdateUserPlanStateFlagsAndBumpNodesTx(ctx, prevA, upA, nil, nil); err != nil || !applied {
 		t.Fatalf("mark upA exhausted: %v", err)
 	}
 	gotOnlyB, err := st.ListEnabledInboundsForUser(ctx, uWithPlan.ID)

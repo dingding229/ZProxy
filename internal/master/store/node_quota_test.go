@@ -45,7 +45,7 @@ func TestRecordNodeNetCountersWrapAndNoDoubleCount(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "sq-node", "1.2.3.4", "tokhash")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "sq-node", Address: "1.2.3.4", TokenHash: "tokhash"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestRecordNodeNetCountersWrapAndNoDoubleCount(t *testing.T) {
 	}
 
 	// 5. 确认 IngestTrafficReport 在网卡计数已启用后不再重复累加 node_traffic_daily
-	inb, err := st.CreateInbound(ctx, Inbound{NodeID: node.ID, Tag: "in1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: "{}", Enabled: true})
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{NodeID: node.ID, Tag: "in1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: "{}", Enabled: true}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestRecordNodeNetCountersWrapAndNoDoubleCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.IngestTrafficReport(ctx, node.ID, 1, t0+65, []wire.TrafficItem{{UserID: usr.ID, InboundTag: "in1", Up: 9999, Down: 9999}}, nil, nil, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, t0+65, []wire.TrafficItem{{UserID: usr.ID, InboundTag: "in1", Up: 9999, Down: 9999}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("IngestTrafficReport: %v", err)
 	}
 
@@ -111,18 +111,18 @@ func TestEvaluateNodeQuotaCalibrationRolloverAndForecast(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "sq-eval", "1.2.3.4", "tokhash2")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "sq-eval", Address: "1.2.3.4", TokenHash: "tokhash2"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	_, err = st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	_, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:      10_000,
 		QuotaResetDay:   15,
 		QuotaMode:       QuotaModeBoth,
 		QuotaCalibBytes: 3_000,
 		QuotaAction:     QuotaActionDisableInbounds,
 		RenewPrice:      "$5/mo",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeQuota: %v", err)
 	}
@@ -155,13 +155,13 @@ func TestEvaluateNodeQuotaCalibrationRolloverAndForecast(t *testing.T) {
 	}
 
 	// 检查 7 天预测（把额度先调高到 25000，已用 12000，4 天窗口日均 9000/4=2250，剩余 ~26.5 天 -> 必超额）
-	_, err = st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	_, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:      25_000,
 		QuotaResetDay:   15,
 		QuotaMode:       QuotaModeBoth,
 		QuotaCalibBytes: 3_000,
 		QuotaAction:     QuotaActionDisableInbounds,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("raise quota: %v", err)
 	}
@@ -177,13 +177,13 @@ func TestEvaluateNodeQuotaCalibrationRolloverAndForecast(t *testing.T) {
 	}
 
 	// 恢复超额额度为 10000 并重新触发超额，然后推进时钟到下个周期 2026-05-15 验证归档与自动恢复
-	_, _ = st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	_, _, _, _ = st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:      10_000,
 		QuotaResetDay:   15,
 		QuotaMode:       QuotaModeBoth,
 		QuotaCalibBytes: 3_000,
 		QuotaAction:     QuotaActionDisableInbounds,
-	})
+	}, nil)
 	_, _ = st.EvaluateNodeQuota(ctx, node.ID, tNow, time.UTC)
 
 	nextPeriodNow := time.Date(2026, 5, 15, 0, 5, 0, 0, time.UTC)

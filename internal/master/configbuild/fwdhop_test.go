@@ -17,21 +17,21 @@ func TestChainedForwardConfigBuildUsesUpstreamListenIP(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "landing", "198.51.100.10", "tok-land")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "landing", Address: "198.51.100.10", TokenHash: "tok-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	nodeB, err := st.CreateNode(ctx, "mid-B", "203.0.113.2", "tok-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "mid-B", Address: "203.0.113.2", TokenHash: "tok-b"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeB: %v", err)
 	}
-	nodeA, err := st.CreateNode(ctx, "entry-A", "203.0.113.100", "tok-a")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "entry-A", Address: "203.0.113.100", TokenHash: "tok-a"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeA: %v", err)
 	}
 
 	// 1. 单端口链式转发：B 监听 IP1=203.0.113.1，节点地址是 IP2=203.0.113.2
-	inbSingle, err := st.CreateInbound(ctx, store.Inbound{
+	inbSingle, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-single",
 		Name:         "Single",
@@ -40,7 +40,7 @@ func TestChainedForwardConfigBuildUsesUpstreamListenIP(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound single: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestChainedForwardConfigBuildUsesUpstreamListenIP(t *testing.T) {
 	}
 
 	// 2. 端口范围（Snell）链式转发：configbuild.loadRelayLandingsForForwards 实时推导上游地址
-	inbRange, err := st.CreateInbound(ctx, store.Inbound{
+	inbRange, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-snell",
 		Name:         "SnellRange",
@@ -71,7 +71,7 @@ func TestChainedForwardConfigBuildUsesUpstreamListenIP(t *testing.T) {
 		Port:         30000,
 		SettingsJSON: `{"port_range_start":30000,"port_range_end":30005}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound snell: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestChainedForwardConfigBuildUsesUpstreamListenIP(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("CreateUserPlan: %v", err)
 	}
-	if err := st.SyncInboundUserPorts(ctx, inbRange.ID); err != nil {
+	if _, err := st.ReconcileAllRangeInboundUserPorts(ctx); err != nil {
 		t.Fatalf("SyncInboundUserPorts: %v", err)
 	}
 	upMap, err := st.ListUserPortsByNode(ctx, landing.ID)

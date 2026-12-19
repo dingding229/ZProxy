@@ -19,15 +19,15 @@ func TestCreateInboundAndChainedRelaysOptionalFields(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "land-addfwd", "198.51.100.10", "tok-land")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "land-addfwd", Address: "198.51.100.10", TokenHash: "tok-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relay1, err := st.CreateNode(ctx, "relay1-addfwd", "203.0.113.10", "tok-r1")
+	relay1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay1-addfwd", Address: "203.0.113.10", TokenHash: "tok-r1"})
 	if err != nil {
 		t.Fatalf("CreateNode relay1: %v", err)
 	}
-	relay2, err := st.CreateNode(ctx, "relay2-addfwd", "203.0.113.20", "tok-r2")
+	relay2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay2-addfwd", Address: "203.0.113.20", TokenHash: "tok-r2"})
 	if err != nil {
 		t.Fatalf("CreateNode relay2: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestCreateInboundAndChainedRelaysOptionalFields(t *testing.T) {
 		}
 	}
 
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-addfwd",
 		Name:         "Landing",
@@ -50,7 +50,7 @@ func TestCreateInboundAndChainedRelaysOptionalFields(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

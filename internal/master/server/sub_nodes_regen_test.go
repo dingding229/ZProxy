@@ -46,18 +46,18 @@ func TestRegenerateSubNodeNamesAllScenarios(t *testing.T) {
 	// - hkNode: 手动地区 HK（用来模拟旧国旗 CN -> HK，无国旗 -> HK，序号保留，自定义入站名不动）
 	// - noFlagNode: 无地区（用来模拟旧国旗 CN -> 无国旗，无多余空格）
 	// - relayNode: 中转节点
-	hkNode, err := st.CreateNode(ctx, "HK", "203.0.113.10", "h-hk")
+	hkNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK", Address: "203.0.113.10", TokenHash: "h-hk"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.UpdateNodeWithRelayAndRegion(ctx, hkNode.ID, "HK", "203.0.113.10", "", "HK", true, 0, nil); err != nil {
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, hkNode.ID, "HK", "203.0.113.10", "", hkNode.EgressIPs, "HK", true, 0, hkNode.RouteSetID, store.NodeQuotaConfig{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	noFlagNode, err := st.CreateNode(ctx, "NoFlag", "203.0.113.11", "h-nf")
+	noFlagNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "NoFlag", Address: "203.0.113.11", TokenHash: "h-nf"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	relayNode, err := st.CreateNode(ctx, "CNRelay", "203.0.113.12", "h-rn")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "CNRelay", Address: "203.0.113.12", TokenHash: "h-rn"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,45 +69,45 @@ func TestRegenerateSubNodeNamesAllScenarios(t *testing.T) {
 	// - inbAlreadyOK: 已经符合当前规则 "🇭🇰 HK | Trojan"（不变化）
 	// - inbCustom: 管理员自定义入站名 "香港游戏专线"（inbound_name_custom=true，永远不改）
 	// - inbRemoveFlag: 在无地区节点上带旧国旗 "🇨🇳 NoFlag | Socks5"（将被重生成为 "NoFlag | Socks5"）
-	inbOldFlag1, err := st.CreateInbound(ctx, store.Inbound{
+	inbOldFlag1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-s5-1", Name: "🇨🇳 HK | Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18001, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbOldFlag2, err := st.CreateInbound(ctx, store.Inbound{
+	inbOldFlag2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-s5-2", Name: "🇨🇳 HK | Socks5 2", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18002, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbNoFlag, err := st.CreateInbound(ctx, store.Inbound{
+	inbNoFlag, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-vless", Name: "HK | VLESS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 18003, SettingsJSON: `{"transport":"tcp","security":"none"}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbAlreadyOK, err := st.CreateInbound(ctx, store.Inbound{
+	inbAlreadyOK, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-trojan", Name: "🇭🇰 HK | Trojan", Protocol: wire.ProtoTrojan,
 		Listen: "::", Port: 18004, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbCustom, err := st.CreateInbound(ctx, store.Inbound{
+	inbCustom, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-custom", Name: "香港游戏专线", Protocol: wire.ProtoTrojan,
 		Listen: "::", Port: 18005, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbRemoveFlag, err := st.CreateInbound(ctx, store.Inbound{
+	inbRemoveFlag, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: noFlagNode.ID, Tag: "nf-s5", Name: "🇨🇳 NoFlag | Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18006, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,7 +61,7 @@ func TestH3ConfigSelfHealMismatchAndSkipFailedSameRev(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n1", "127.0.0.1", "tok-h3")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "127.0.0.1", TokenHash: "tok-h3"})
 	if err != nil {
 		t.Fatal(err)
 	}

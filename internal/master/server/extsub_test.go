@@ -25,6 +25,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 	"zproxy/migrations"
 )
@@ -59,7 +60,7 @@ func TestExtSub_IsolationPermissionsAndSubscriptionMerge(t *testing.T) {
 			t.Fatalf("enable portal %s: %v", name, err)
 		}
 		rawTok := "portal-sess-" + name
-		if _, err := st.CreateUserSession(ctx, store.UserSession{
+		if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 			UserID:    u.ID,
 			TokenHash: auth.HashToken(rawTok),
 			UserAgent: "test-ua",
@@ -75,14 +76,14 @@ func TestExtSub_IsolationPermissionsAndSubscriptionMerge(t *testing.T) {
 	_, cookieB := makeUser("ext-bob", "subtok-bob")
 
 	// 为 userA 准备一个 ZProxy 节点 + 套餐
-	node, err := st.CreateNode(ctx, "ZProxy-JP", "198.51.100.1", "tok-ext-n1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ZProxy-JP", Address: "198.51.100.1", TokenHash: "tok-ext-n1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-jp", Name: "JP S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -361,7 +362,7 @@ func TestExtSub_FixExtSub2_ServerContracts(t *testing.T) {
 		t.Fatalf("enable portal: %v", err)
 	}
 	rawTok := "portal-sess-fix2"
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		UserID:    u.ID,
 		TokenHash: auth.HashToken(rawTok),
 		UserAgent: "test-ua",
@@ -373,14 +374,14 @@ func TestExtSub_FixExtSub2_ServerContracts(t *testing.T) {
 	cookie := &http.Cookie{Name: PortalSessionCookieName, Value: rawTok}
 
 	// 准备 ZProxy 节点 + 套餐
-	node, err := st.CreateNode(ctx, "ZProxy-HK", "198.51.100.10", "tok-fix2-n1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ZProxy-HK", Address: "198.51.100.10", TokenHash: "tok-fix2-n1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-hk", Name: "HK S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19081, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -703,7 +704,7 @@ func TestExtSub_FixExtSub3_AllFiveScenarios(t *testing.T) {
 		t.Fatalf("enable portal: %v", err)
 	}
 	rawTok := "portal-sess-fix3"
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		UserID:    u.ID,
 		TokenHash: auth.HashToken(rawTok),
 		UserAgent: "test-ua",

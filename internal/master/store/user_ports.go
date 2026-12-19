@@ -109,26 +109,6 @@ func (s *Store) ListUserPortsByNode(ctx context.Context, nodeID int64) (map[int6
 	return out, nil
 }
 
-// SyncInboundUserPorts 在独立事务中同步指定入站的逐用户端口分配（保留已有、回收失效、分配新增），
-// 若端口分配发生变化则在同一事务内递增关联端口范围中转节点的 revision。
-func (s *Store) SyncInboundUserPorts(ctx context.Context, inboundID int64) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin sync user_ports: %w", err)
-	}
-	defer tx.Rollback()
-	changed, err := syncInboundUserPortsWithDiffTx(ctx, tx, inboundID)
-	if err != nil {
-		return err
-	}
-	if changed {
-		if _, err := bumpRangeRelayNodesForInboundsTx(ctx, tx, []int64{inboundID}, Now()); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 func syncInboundUserPortsTx(ctx context.Context, tx *sql.Tx, inboundID int64) error {
 	_, err := syncInboundUserPortsWithDiffTx(ctx, tx, inboundID)
 	return err

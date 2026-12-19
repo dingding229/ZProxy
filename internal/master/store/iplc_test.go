@@ -47,14 +47,14 @@ func TestIPLCMigrationColumnsAndDefaults(t *testing.T) {
 	checkCol("inbounds", "public_port")
 	checkCol("forwards", "public_port")
 
-	n, err := st.CreateNode(ctx, "iplc-n1", "203.0.113.1", "tok-h1")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "iplc-n1", Address: "203.0.113.1", TokenHash: "tok-h1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	if n.EgressIPs != "" {
 		t.Fatalf("default egress_ips = %q, want empty", n.EgressIPs)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       n.ID,
 		Tag:          "s5-1",
 		Protocol:     wire.ProtoSocks5,
@@ -62,7 +62,7 @@ func TestIPLCMigrationColumnsAndDefaults(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -99,20 +99,20 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "iplc-landing", "198.51.100.10", "h-land")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "iplc-landing", Address: "198.51.100.10", TokenHash: "h-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	mid, err := st.CreateNode(ctx, "iplc-mid", "198.51.100.20", "h-mid")
+	mid, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "iplc-mid", Address: "198.51.100.20", TokenHash: "h-mid"})
 	if err != nil {
 		t.Fatalf("CreateNode mid: %v", err)
 	}
-	edge, err := st.CreateNode(ctx, "iplc-edge", "198.51.100.30", "h-edge")
+	edge, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "iplc-edge", Address: "198.51.100.30", TokenHash: "h-edge"})
 	if err != nil {
 		t.Fatalf("CreateNode edge: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       landing.ID,
 		Tag:          "s5-land",
 		Protocol:     wire.ProtoSocks5,
@@ -121,7 +121,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 		PublicPort:   25000,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 	}
 
 	// 2. 落地节点设置 relay_address -> 中转自动切换为 relay_address + 真实监听端口 (10.20.0.10:15000)
-	landing, aff, err := st.UpdateNodeWithRelay(ctx, landing.ID, landing.Name, landing.Address, "10.20.0.10", true, 0)
+	landing, aff, _, err := st.UpdateNodeConfigTxWithRegion(ctx, landing.ID, landing.Name, landing.Address, "10.20.0.10", landing.EgressIPs, landing.CountryCode, true, 0, landing.RouteSetID, NodeQuotaConfig{}, nil)
 	if err != nil || len(aff) != 1 {
 		t.Fatalf("UpdateNodeWithRelay set relay_address: aff=%v err=%v", aff, err)
 	}
@@ -151,7 +151,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 	}
 
 	// 3. 清空落地节点 relay_address -> 自动切回 address + public_port (198.51.100.10:25000)
-	landing, _, err = st.UpdateNodeWithRelay(ctx, landing.ID, landing.Name, landing.Address, "", true, 0)
+	landing, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, landing.ID, landing.Name, landing.Address, "", landing.EgressIPs, landing.CountryCode, true, 0, landing.RouteSetID, NodeQuotaConfig{}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeWithRelay clear relay_address: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 
 	// 4. 修改落地入站 public_port -> 中转目标自动同步到新对外端口
 	inb.PublicPort = 25001
-	inb, aff, err = st.UpdateInboundWithRelays(ctx, inb)
+	inb, aff, err = st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil || len(aff) != 1 {
 		t.Fatalf("UpdateInboundWithRelays public_port: aff=%v err=%v", aff, err)
 	}
@@ -184,7 +184,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 	}
 
 	// 6. mid 设置 relay_address -> edge 自动切换为 mid.RelayAddress:mid.Port (10.20.0.20:16000)
-	_, _, err = st.UpdateNodeWithRelay(ctx, mid.ID, mid.Name, mid.Address, "10.20.0.20", true, 0)
+	_, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, mid.ID, mid.Name, mid.Address, "10.20.0.20", mid.EgressIPs, mid.CountryCode, true, 0, mid.RouteSetID, NodeQuotaConfig{}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeWithRelay mid: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestIPLCRelayTargetPortSelectionAndCascade(t *testing.T) {
 	}
 
 	// 7. 清空 mid.relay_address 并修改 mid.PublicPort -> edge 级联同步到新对外端口
-	_, _, err = st.UpdateNodeWithRelay(ctx, mid.ID, mid.Name, mid.Address, "", true, 0)
+	_, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, mid.ID, mid.Name, mid.Address, "", mid.EgressIPs, mid.CountryCode, true, 0, mid.RouteSetID, NodeQuotaConfig{}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeWithRelay clear mid: %v", err)
 	}

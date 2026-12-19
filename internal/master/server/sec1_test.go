@@ -332,15 +332,15 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建落地节点 + 中转节点 + 2 个入站 + 1 条指向 inb1 的中转转发规则
-	landingNode, err := st.CreateNode(ctx, "HK-Landing", "hk.example.com", "hash-hk")
+	landingNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK-Landing", Address: "hk.example.com", TokenHash: "hash-hk"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "SZ-Relay", "sz.example.com", "hash-sz")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "SZ-Relay", Address: "sz.example.com", TokenHash: "hash-sz"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
-	inb1, err := st.CreateInbound(ctx, store.Inbound{
+	inb1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landingNode.ID,
 		Tag:          "inb-plan-a",
 		Protocol:     wire.ProtoSocks5,
@@ -348,11 +348,11 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		Port:         10801,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound 1: %v", err)
 	}
-	inb2, err := st.CreateInbound(ctx, store.Inbound{
+	inb2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landingNode.ID,
 		Tag:          "inb-plan-b",
 		Protocol:     wire.ProtoSocks5,
@@ -360,7 +360,7 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 		Port:         10802,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound 2: %v", err)
 	}
@@ -492,8 +492,9 @@ func TestSEC1Part2SubscriptionPlanInfoAndFiltering(t *testing.T) {
 	}
 
 	// 4. planA 变为 exhausted -> inb1 及其中转(20801) 从订阅消失，仅剩 inb2；此时仅剩永久+不限量的 planB，省略 total 和 expire
+	prevA := upA
 	upA.Status = store.PlanStatusExhausted
-	if err := st.UpdateUserPlanStateFlags(ctx, upA); err != nil {
+	if applied, _, err := st.UpdateUserPlanStateFlagsAndBumpNodesTx(ctx, prevA, upA, nil, nil); err != nil || !applied {
 		t.Fatalf("mark upA exhausted: %v", err)
 	}
 	rrExh := fetchSub("clash")

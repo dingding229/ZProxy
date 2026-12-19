@@ -83,13 +83,13 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-port", "1.2.3.4", "hash-n-port")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-port", Address: "1.2.3.4", TokenHash: "hash-n-port"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 
 	// 1. 创建一个仅 TCP 的 Socks5 入站 (:10001)
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "socks-tcp",
 		Protocol:     wire.ProtoSocks5,
@@ -97,12 +97,12 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:         10001,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInbound socks-tcp: %v", err)
 	}
 
 	// 2. 创建一个 Hysteria2 入站（UDP :10002 + 跳跃范围 20000-20010）
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "hy2-udp",
 		Protocol:     wire.ProtoHysteria2,
@@ -110,12 +110,12 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:         10002,
 		SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true,"port_hop_start":20000,"port_hop_end":20010}`,
 		Enabled:      true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInbound hy2-udp: %v", err)
 	}
 
 	// 3. 创建一个 Snell 范围入站（TCP+UDP 30000-30005）
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "snell-range",
 		Protocol:     wire.ProtoSnell,
@@ -123,7 +123,7 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:         0,
 		SettingsJSON: `{"version":4,"obfs":"off","port_range_start":30000,"port_range_end":30005}`,
 		Enabled:      true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInbound snell-range: %v", err)
 	}
 
@@ -227,12 +227,12 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 
 	// 10. 更新 fwdTCP 保持同端口不应与自身冲突
 	fwdTCP.Name = "coexist-tcp-renamed"
-	if _, err := st.UpdateForward(ctx, fwdTCP); err != nil {
+	if _, _, err := st.UpdateForwardWithCascade(ctx, fwdTCP, nil); err != nil {
 		t.Fatalf("UpdateForward keeping same port failed: %v", err)
 	}
 
 	// 11. 创建入站与已有转发冲突应返回 ErrPortConflict
-	_, err = st.CreateInbound(ctx, Inbound{
+	_, err = st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "socks-conflict-fwd",
 		Protocol:     wire.ProtoSocks5,
@@ -240,7 +240,7 @@ func TestNodePortUsageConflictMatrix(t *testing.T) {
 		Port:         10002,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if !errors.Is(err, ErrPortConflict) {
 		t.Fatalf("expected ErrPortConflict when inbound conflicts with forward, got %v", err)
 	}
@@ -267,7 +267,7 @@ func TestForwardTrafficConnLogsAndCascade(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-fwd", "1.2.3.4", "hash-n-fwd")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-fwd", Address: "1.2.3.4", TokenHash: "hash-n-fwd"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -289,14 +289,14 @@ func TestForwardTrafficConnLogsAndCascade(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	ts := time.Date(2026, 12, 6, 14, 15, 0, 0, loc).Unix()
 
-	applied, err := st.IngestTrafficReport(
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(
 		ctx, node.ID, 100, ts,
 		nil,
 		[]wire.ForwardTraffic{{ForwardID: fwd.ID, Up: 1000, Down: 2000}},
 		[]wire.ConnEvent{
 			{Time: ts, ForwardID: fwd.ID, Network: "tcp", Source: "192.0.2.1:50001", Target: "10.0.0.2:80"},
 			{Time: ts + 1, ForwardID: fwd.ID, Network: "tcp", Source: "198.51.100.2:50002", Target: "10.0.0.2:80"},
-		},
+		}, nil, nil, nil, 0, false,
 		loc, nil,
 	)
 	if err != nil || !applied {
@@ -304,11 +304,11 @@ func TestForwardTrafficConnLogsAndCascade(t *testing.T) {
 	}
 
 	// 同 seq 去重
-	applied, err = st.IngestTrafficReport(
+	applied, _, _, _, _, err = st.IngestTrafficReportFullWithNet(
 		ctx, node.ID, 100, ts,
 		nil,
 		[]wire.ForwardTraffic{{ForwardID: fwd.ID, Up: 9999, Down: 9999}},
-		[]wire.ConnEvent{{Time: ts + 2, ForwardID: fwd.ID, Network: "tcp", Source: "192.0.2.1:50003", Target: "10.0.0.2:80"}},
+		[]wire.ConnEvent{{Time: ts + 2, ForwardID: fwd.ID, Network: "tcp", Source: "192.0.2.1:50003", Target: "10.0.0.2:80"}}, nil, nil, nil, 0, false,
 		loc, nil,
 	)
 	if err != nil || applied {

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"sort"
-	"strconv"
 	"time"
 
 	"zproxy/internal/wire"
@@ -318,34 +317,6 @@ func (s *Store) RecordNodeNetCounters(ctx context.Context, nodeID int64, rxTotal
 	return deltaRx, deltaTx, nil
 }
 
-// RecordNodeNetCounterSnapshots 在单事务内按时间顺序消费 Agent 上报的网卡分时快照，
-// 将跨日/跨周期离线期间的累计差值精确分摊到各自所属日期，并在单步跨日超过 1 小时时标注 unapportioned=1（M16）。
-func (s *Store) RecordNodeNetCounterSnapshots(
-	ctx context.Context,
-	nodeID int64,
-	snapshots []wire.NetCounterSnapshot,
-	masterNow int64,
-	loc *time.Location,
-) (int64, int64, uint64, uint64, error) {
-	if len(snapshots) == 0 {
-		return 0, 0, 0, 0, nil
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: begin record net snapshots: %w", err)
-	}
-	defer tx.Rollback()
-
-	drx, dtx, lastRx, lastTx, err := s.recordNodeNetCounterSnapshotsTx(ctx, tx, nodeID, snapshots, masterNow, loc)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("store: commit record net snapshots: %w", err)
-	}
-	return drx, dtx, lastRx, lastTx, nil
-}
-
 // recordNodeNetCounterSnapshotsTx 在调用方事务内消费网卡分时快照（R-08：与主流量账目、last_traffic_seq 原子提交）。
 func (s *Store) recordNodeNetCounterSnapshotsTx(
 	ctx context.Context,
@@ -541,90 +512,6 @@ func (s *Store) reconcileArchivedQuotaPeriodsTx(
 		}
 	}
 	return nil
-}
-
-// UpdateNodeQuota 更新节点的服务器流量额度与续费展示字段。
-func (s *Store) UpdateNodeQuota(ctx context.Context, id int64, cfg NodeQuotaConfig) (Node, error) {
-	if cfg.QuotaResetDay < 1 || cfg.QuotaResetDay > 31 {
-		cfg.QuotaResetDay = 1
-	}
-	if !ValidQuotaMode(cfg.QuotaMode) {
-		cfg.QuotaMode = QuotaModeBoth
-	}
-	if !ValidQuotaAction(cfg.QuotaAction) {
-		cfg.QuotaAction = QuotaActionNone
-	}
-	if cfg.QuotaBytes < 0 {
-		cfg.QuotaBytes = 0
-	} else if cfg.QuotaBytes > MaxPlanTrafficBytes {
-		return Node{}, fmt.Errorf("%w: quota_bytes exceeds 1 EiB", ErrLimitExceeded)
-	}
-	if cfg.QuotaCalibBytes < -MaxPlanTrafficBytes || cfg.QuotaCalibBytes > MaxPlanTrafficBytes {
-		return Node{}, fmt.Errorf("%w: quota_calib_bytes out of range", ErrLimitExceeded)
-	}
-	if cfg.RenewAt < 0 {
-		cfg.RenewAt = 0
-	}
-
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Node{}, fmt.Errorf("store: begin update node quota %d: %w", id, err)
-	}
-	defer tx.Rollback()
-
-	oldNode, err := getNodeTx(ctx, tx, id)
-	if err != nil {
-		return Node{}, err
-	}
-
-	now := Now()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE nodes
-		 SET quota_bytes = ?, quota_reset_day = ?, quota_mode = ?, quota_calib_bytes = ?,
-		     quota_action = ?, renew_price = ?, renew_at = ?, updated_at = ?
-		 WHERE id = ?`,
-		cfg.QuotaBytes, cfg.QuotaResetDay, cfg.QuotaMode, cfg.QuotaCalibBytes,
-		cfg.QuotaAction, cfg.RenewPrice, cfg.RenewAt, now, id,
-	)
-	if err != nil {
-		return Node{}, fmt.Errorf("store: update node quota %d: %w", id, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return Node{}, fmt.Errorf("store: update node quota rows: %w", err)
-	}
-	if n == 0 {
-		return Node{}, ErrNotFound
-	}
-	updated, err := getNodeTx(ctx, tx, id)
-	if err != nil {
-		return Node{}, err
-	}
-	oldQuotaDisabled := oldNode.QuotaExceeded && oldNode.QuotaAction == QuotaActionDisableInbounds
-	newQuotaDisabled := updated.QuotaExceeded && updated.QuotaAction == QuotaActionDisableInbounds
-	if oldQuotaDisabled != newQuotaDisabled {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE nodes SET revision = revision + 1, updated_at = ? WHERE id = ?`,
-			now, id,
-		); err != nil {
-			return Node{}, fmt.Errorf("store: bump revision on quota action toggle %d: %w", id, err)
-		}
-		updated.Revision++
-	}
-	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-		ObjectType: "node",
-		ObjectID:   strconv.FormatInt(id, 10),
-		ObjectName: updated.Name,
-		Action:     HistoryActionUpdate,
-		Before:     makeNodeSnapshot(oldNode),
-		After:      makeNodeSnapshot(updated),
-	}); herr != nil {
-		return Node{}, herr
-	}
-	if err := tx.Commit(); err != nil {
-		return Node{}, fmt.Errorf("store: commit update node quota %d: %w", id, err)
-	}
-	return updated, nil
 }
 
 func (s *Store) sumNodeTrafficRangeTx(ctx context.Context, tx *sql.Tx, nodeID, startUnix, endUnix int64) (rx, txBytes int64, err error) {

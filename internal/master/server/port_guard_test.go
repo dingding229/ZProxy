@@ -238,7 +238,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
 
 	tok1 := "pg-node1-tok"
-	n1, err := st.CreateNode(ctx, "pg-node-1", "45.33.10.1", auth.HashToken(tok1))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "pg-node-1", Address: "45.33.10.1", TokenHash: auth.HashToken(tok1)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 
 	// 15. 节点删除级联清理 node_port_guard 与 node_port_guard_drops
 	agent4.Close()
-	if err := st.DeleteNode(ctx, n1.ID); err != nil {
+	if _, err := st.DeleteNodeWithAffected(ctx, n1.ID); err != nil {
 		t.Fatalf("delete node: %v", err)
 	}
 	_, exists, _ := st.GetNodePortGuard(ctx, n1.ID)
@@ -496,7 +496,7 @@ func TestPortGuardStateMachineAndREST(t *testing.T) {
 func TestPortGuardDropsPrune500(t *testing.T) {
 	_, st, _, _ := newIPListTestEnv(t, "")
 	ctx := context.Background()
-	n, err := st.CreateNode(ctx, "pg-prune-node", "45.33.10.2", auth.HashToken("tok"))
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "pg-prune-node", Address: "45.33.10.2", TokenHash: auth.HashToken("tok")})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestPortGuardReviewFixes(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
 
 	tok := "pg-review-tok"
-	n, err := st.CreateNode(ctx, "pg-review-node", "45.33.10.9", auth.HashToken(tok))
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "pg-review-node", Address: "45.33.10.9", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -761,7 +761,7 @@ func TestPortGuardPutSendFailureRestoresState(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
 
 	tok := "pg-sendfail-tok"
-	n, err := st.CreateNode(ctx, "pg-sendfail-node", "45.33.10.10", auth.HashToken(tok))
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "pg-sendfail-node", Address: "45.33.10.10", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -825,7 +825,7 @@ func TestPortGuardOfflineDisableAndPureRelaxImmediate(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + wire.AgentWSPath
 
 	tok := "pg-int-tok"
-	n, err := st.CreateNode(ctx, "pg-int-node", "45.33.10.11", auth.HashToken(tok))
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "pg-int-node", Address: "45.33.10.11", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

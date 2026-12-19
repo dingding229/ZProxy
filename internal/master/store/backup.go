@@ -7,16 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"zproxy/migrations"
+	platformdb "zproxy/internal/platform/db"
 )
 
 var (
@@ -28,7 +26,7 @@ var (
 	// 与 ErrInvalidBackup 严格区分，上层必须归类为 unknown 并阻断破坏性清理。
 	ErrBackupVerifyIncomplete = errors.New("store: backup verification incomplete")
 	// ErrRestoreUnavailable 表示恢复回滚或重开数据库失败，服务已进入明确的不可用状态。
-	ErrRestoreUnavailable = errors.New("store: database unavailable after failed restore rollback")
+	ErrRestoreUnavailable = platformdb.ErrRestoreUnavailable
 )
 
 // BackupVerifyErrorKind 区分「证实非法」与「无法完成证明」（R5-11）。
@@ -161,11 +159,6 @@ func SetBackupSQLiteOpenerForTest(fn func(dsn string) (*sql.DB, error)) func() {
 
 var sqliteMagic = []byte("SQLite format 3\x00")
 
-// DBPath 返回当前 SQLite 数据库文件路径。
-func (s *Store) DBPath() string {
-	return s.path
-}
-
 // VacuumInto 使用 SQLite VACUUM INTO 生成一致性快照到指定路径（目标文件不得已存在）。
 func (s *Store) VacuumInto(ctx context.Context, dstPath string) error {
 	if _, err := s.DB.ExecContext(ctx, `VACUUM INTO ?`, dstPath); err != nil {
@@ -174,41 +167,8 @@ func (s *Store) VacuumInto(ctx context.Context, dstPath string) error {
 	return nil
 }
 
-// DeleteAllSessions 清空所有管理员登录会话（用于数据库恢复后强制重新登录）。
-func (s *Store) DeleteAllSessions(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
-		return fmt.Errorf("store: delete all sessions: %w", err)
-	}
-	s.restoreGen.Add(1)
-	s.InvalidateTimezoneCache()
-	return nil
-}
-
-// MaxMigrationVersion 返回当前程序内嵌的 SQLite 迁移脚本的最大版本号。
-func MaxMigrationVersion() (int64, error) {
-	entries, err := fs.ReadDir(migrations.SQLite, "sqlite")
-	if err != nil {
-		return 0, fmt.Errorf("store: read migrations dir: %w", err)
-	}
-	var maxVer int64
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
-			continue
-		}
-		prefix, _, ok := strings.Cut(e.Name(), "_")
-		if !ok {
-			continue
-		}
-		v, err := strconv.ParseInt(prefix, 10, 64)
-		if err != nil {
-			continue
-		}
-		if v > maxVer {
-			maxVer = v
-		}
-	}
-	return maxVer, nil
-}
+// MaxMigrationVersion 返回内嵌迁移的最高版本。
+func MaxMigrationVersion() (int64, error) { return platformdb.MaxMigrationVersion() }
 
 // allowedBackupTriggers / allowedBackupViews 对应 migrations/sqlite/*.sql 中合法的触发器与视图白名单。
 // 当前所有迁移文件均未定义任何 trigger 或 view，故白名单为空。
@@ -669,7 +629,7 @@ func loadExpectedSchemaFromMigrations(ctx context.Context) (migratedSchemaSpec, 
 
 	initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	if err := migrate(initCtx, memDB); err != nil {
+	if err := platformdb.Migrate(initCtx, memDB); err != nil {
 		return migratedSchemaSpec{}, fmt.Errorf("store: migrate memory sqlite for schema spec: %w", err)
 	}
 	spec, err := inspectDatabaseSchema(initCtx, memDB)
@@ -888,7 +848,7 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 	migCtx, migCancel := context.WithTimeout(ctx, migTimeout)
 	defer migCancel()
 
-	if err := migrate(migCtx, db); err != nil {
+	if err := platformdb.Migrate(migCtx, db); err != nil {
 		return classifyBackupSQLiteErr("migrate candidate database", err)
 	}
 	if err := VerifyRestoredSchema(migCtx, db); err != nil {
@@ -926,7 +886,7 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 	}
 
 	// R2-06：为候选库分配全新 db_instance_id，确保登录签发事务能区分恢复前后的两个数据库实例。
-	if _, err := rotateDBInstanceID(migCtx, db); err != nil {
+	if _, err := platformdb.RotateDBInstanceID(migCtx, db); err != nil {
 		return err
 	}
 
@@ -935,22 +895,6 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 		return fmt.Errorf("store: close prepared candidate db: %w", err)
 	}
 	return nil
-}
-
-// ReplaceDB 暂停新连接、关闭所有现有 SQLite 连接，执行 swap 替换数据库文件，
-// 在全局连接池保持暂停期间通过独立单连接完成迁移与校验，确认成功后再恢复连接池。
-func (s *Store) ReplaceDB(ctx context.Context, swap func(dbPath string) error, rollback func(dbPath string) error) error {
-	return s.ReplaceDBWithCommit(ctx, swap, rollback, nil, nil)
-}
-
-// ReplaceDBWithHook 在 ReplaceDB 基础上支持 beforeResume 钩子。
-func (s *Store) ReplaceDBWithHook(
-	ctx context.Context,
-	swap func(dbPath string) error,
-	rollback func(dbPath string) error,
-	beforeResume func(),
-) error {
-	return s.ReplaceDBWithCommit(ctx, swap, rollback, nil, beforeResume)
 }
 
 // ReplaceDBWithCommit 在连接池保持暂停的同一屏障内依次执行：
@@ -965,7 +909,7 @@ func (s *Store) ReplaceDBWithCommit(
 	commitFn func() error,
 	beforeResume func(),
 ) error {
-	if s.conn == nil || s.path == "" {
+	if !s.CanReplace() {
 		return errors.New("store: replace db not supported on this store instance")
 	}
 
@@ -973,7 +917,7 @@ func (s *Store) ReplaceDBWithCommit(
 		return err
 	}
 
-	if err := swap(s.path); err != nil {
+	if err := swap(s.DBPath()); err != nil {
 		if rbErr := s.rollbackWhilePaused(rollback); rbErr != nil {
 			return fmt.Errorf("store: swap database file: %w (rollback failed: %w)", err, rbErr)
 		}
@@ -1007,8 +951,8 @@ func (s *Store) ReplaceDBWithCommit(
 	}
 
 	// committed 已持久落盘：先推进 restoreGen 与实例 ID，再在连接池开放前执行 beforeResume（H03）。
-	s.setDBInstanceID(newInstID)
-	s.restoreGen.Add(1)
+	s.SetDBInstanceID(newInstID)
+	s.AdvanceRestoreGeneration()
 	s.InvalidateTimezoneCache()
 	s.InvalidateSettingsCache()
 	if beforeResume != nil {
@@ -1028,7 +972,7 @@ func (s *Store) ReplaceDBWithCommit(
 }
 
 func (s *Store) verifyAndMigrateStandalone(ctx context.Context) (string, error) {
-	tmpDB, err := sql.Open("sqlite", s.conn.dsn)
+	tmpDB, err := s.OpenStandalone()
 	if err != nil {
 		return "", fmt.Errorf("open standalone db: %w", err)
 	}
@@ -1039,13 +983,13 @@ func (s *Store) verifyAndMigrateStandalone(ctx context.Context) (string, error) 
 	if err := tmpDB.PingContext(ctx); err != nil {
 		return "", fmt.Errorf("ping standalone db: %w", err)
 	}
-	if err := migrate(ctx, tmpDB); err != nil {
+	if err := platformdb.Migrate(ctx, tmpDB); err != nil {
 		return "", err
 	}
 	if err := VerifyRestoredSchema(ctx, tmpDB); err != nil {
 		return "", err
 	}
-	instID, err := ensureDBInstanceID(ctx, tmpDB)
+	instID, err := platformdb.EnsureDBInstanceID(ctx, tmpDB)
 	if err != nil {
 		return "", err
 	}
@@ -1056,8 +1000,7 @@ func (s *Store) verifyAndMigrateStandalone(ctx context.Context) (string, error) 
 }
 
 func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
-	s.conn.setPaused(true)
-	s.DB.SetMaxIdleConns(0)
+	s.PausePool()
 
 	timeout := drainConnectionsTimeout
 	if timeout <= 0 {
@@ -1084,15 +1027,14 @@ func (s *Store) drainConnections(ctx context.Context, resumeOnFail bool) error {
 }
 
 func (s *Store) resumeConnections() {
-	s.restoreGen.Add(1)
+	s.AdvanceRestoreGeneration()
 	s.InvalidateTimezoneCache()
-	s.conn.setPaused(false)
-	s.DB.SetMaxIdleConns(defaultMaxIdleConns)
+	s.ResumePool()
 }
 
 func (s *Store) rollbackWhilePaused(rollback func(dbPath string) error) error {
 	if rollback != nil {
-		if rbErr := rollback(s.path); rbErr != nil {
+		if rbErr := rollback(s.DBPath()); rbErr != nil {
 			unavail := fmt.Errorf("%w: rollback files: %v", ErrRestoreUnavailable, rbErr)
 			s.MarkUnavailable(unavail)
 			return unavail

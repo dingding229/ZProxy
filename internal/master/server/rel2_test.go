@@ -42,7 +42,7 @@ func TestREL2DirectoryMergeCompatibilityAndRejectUpgrade(t *testing.T) {
 	if _, err := st.CreateAdmin(ctx, "admin", string(hash)); err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "rel2-node", "1.2.3.4", auth.HashToken("tok-rel2"))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "rel2-node", Address: "1.2.3.4", TokenHash: auth.HashToken("tok-rel2")})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

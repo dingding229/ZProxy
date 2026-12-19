@@ -12,6 +12,7 @@ import (
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -88,10 +89,7 @@ func TestCollectorAggregationResolveAndAlert(t *testing.T) {
 	if err := col.FlushNow(context.Background()); err != nil {
 		t.Fatalf("flush 2: %v", err)
 	}
-	reopened, err := st.GetErrorLog(context.Background(), got.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
+	reopened := storetest.Issue(t, st, got.ID)
 	if reopened.ResolvedAt != 0 || reopened.Count != 3 {
 		t.Fatalf("expected reopened unresolved count=3, got resolved_at=%d count=%d", reopened.ResolvedAt, reopened.Count)
 	}

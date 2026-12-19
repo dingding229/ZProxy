@@ -14,6 +14,7 @@ import (
 	"zproxy/internal/agent/config"
 	"zproxy/internal/agent/upgrade"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -25,7 +26,7 @@ func TestFR6R602RealChildReadyAndOpenRCInstalledResultsAdvanceBoundTasks(t *test
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r602", "127.0.0.1", "hash-r602")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r602", Address: "127.0.0.1", TokenHash: "hash-r602"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +74,12 @@ func TestFR6R602RealChildReadyAndOpenRCInstalledResultsAdvanceBoundTasks(t *test
 	if err != nil || trReady.Status != store.UpgradeTransitionApplied {
 		t.Fatalf("R6-02: real child ready must be accepted by master, status=%s reason=%q err=%v", trReady.Status, trReady.RejectReason, err)
 	}
-	got1, _ := st.GetAgentUpgradeByID(ctx, rec1.ID)
+	got1 := storetest.Upgrade(t, st, rec1.ID)
 	if got1.State != store.UpgradeStateReady || got1.Generation != "gen-r602-child" {
 		t.Fatalf("R6-02: expected DB ready + bound generation, got %+v", got1)
 	}
 	// 收尾 rec1 释放槽位
-	if err := st.UpdateAgentUpgradeState(ctx, rec1.ID, store.UpgradeStateSucceeded, "done", true); err != nil {
+	if err := st.UpdateAgentUpgradeStateForInstance(ctx, "", rec1.ID, store.UpgradeStateSucceeded, "done", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,7 +133,7 @@ func TestFR6R602RealChildReadyAndOpenRCInstalledResultsAdvanceBoundTasks(t *test
 	if err != nil || trInst.Status != store.UpgradeTransitionApplied {
 		t.Fatalf("R6-02: real OpenRC installed must be accepted by master, status=%s reason=%q err=%v", trInst.Status, trInst.RejectReason, err)
 	}
-	got2, _ := st.GetAgentUpgradeByID(ctx, rec2.ID)
+	got2 := storetest.Upgrade(t, st, rec2.ID)
 	if got2.State != store.UpgradeStateInstalled || got2.Generation != "gen-r602-openrc" {
 		t.Fatalf("R6-02: expected DB installed + bound generation, got %+v", got2)
 	}

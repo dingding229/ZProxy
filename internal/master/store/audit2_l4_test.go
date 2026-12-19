@@ -82,7 +82,7 @@ func TestAudit2_DB04_DB23_HistoryCleanups(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
 
-	n, err := st.CreateNode(ctx, "n-clean", "1.1.1.1", "tok-hash-clean")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-clean", Address: "1.1.1.1", TokenHash: "tok-hash-clean"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestAudit2_DB07_QueryProbeMatrix(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
 
-	n, err := st.CreateNode(ctx, "n-probe", "1.1.1.1", "tok-probe")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-probe", Address: "1.1.1.1", TokenHash: "tok-probe"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -283,11 +283,11 @@ func TestAudit2_DB10_QueryUserIPDailyPrefixRange(t *testing.T) {
 func TestAudit2_DB12_NodeTodayTraffic(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
-	n1, err := st.CreateNode(ctx, "n-t1", "1.1.1.1", "tok-t1")
+	n1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-t1", Address: "1.1.1.1", TokenHash: "tok-t1"})
 	if err != nil {
 		t.Fatalf("create n1: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "n-t2", "2.2.2.2", "tok-t2")
+	n2, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-t2", Address: "2.2.2.2", TokenHash: "tok-t2"})
 	if err != nil {
 		t.Fatalf("create n2: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestAudit2_DB12_NodeTodayTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb1, err := st.CreateInbound(ctx, Inbound{NodeID: n1.ID, Tag: "inb1", Protocol: "vless", Port: 10001, Enabled: true, SettingsJSON: "{}"})
+	inb1, err := st.CreateInboundWithSplit(ctx, Inbound{NodeID: n1.ID, Tag: "inb1", Protocol: "vless", Port: 10001, Enabled: true, SettingsJSON: "{}"}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestAudit2_DB12_NodeTodayTraffic(t *testing.T) {
 func TestAudit2_DB15_DeleteCertificateInUse(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
-	n, _ := st.CreateNode(ctx, "n-cert", "1.1.1.1", "tok-cert")
+	n, _ := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-cert", Address: "1.1.1.1", TokenHash: "tok-cert"})
 	c, err := st.CreateCertificate(ctx, Certificate{
 		Name:      "c1",
 		Source:    "upload",
@@ -348,7 +348,7 @@ func TestAudit2_DB15_DeleteCertificateInUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cert: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       n.ID,
 		Tag:          "inb-cert",
 		Protocol:     "trojan",
@@ -356,7 +356,7 @@ func TestAudit2_DB15_DeleteCertificateInUse(t *testing.T) {
 		Enabled:      true,
 		CertID:       c.ID,
 		SettingsJSON: "{}",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestAudit2_DB15_DeleteCertificateInUse(t *testing.T) {
 	if _, err := st.DeleteCertificate(ctx, c.ID); !errors.Is(err, ErrCertInUse) {
 		t.Fatalf("expected ErrCertInUse, got %v", err)
 	}
-	if err := st.DeleteInbound(ctx, inb.ID); err != nil {
+	if _, _, err := st.DeleteInboundWithRelays(ctx, inb.ID); err != nil {
 		t.Fatalf("delete inbound: %v", err)
 	}
 	if _, err := st.DeleteCertificate(ctx, c.ID); err != nil {
@@ -381,13 +381,13 @@ func TestAudit2_DB16_EvaluateAllNodeQuotasPrecheck(t *testing.T) {
 	loc := time.UTC
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, loc)
 
-	n, _ := st.CreateNode(ctx, "n-q", "1.1.1.1", "tok-q")
-	_, err := st.UpdateNodeQuota(ctx, n.ID, NodeQuotaConfig{
+	n, _ := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-q", Address: "1.1.1.1", TokenHash: "tok-q"})
+	_, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, n.ID, n.Name, n.Address, n.RelayAddress, n.EgressIPs, n.CountryCode, n.Enabled, n.Sort, n.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:    1000,
 		QuotaResetDay: 1,
 		QuotaMode:     QuotaModeBoth,
 		QuotaAction:   QuotaActionDisableInbounds,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeQuota: %v", err)
 	}
@@ -415,8 +415,8 @@ func TestAudit2_DB16_EvaluateAllNodeQuotasPrecheck(t *testing.T) {
 func TestAudit2_DB09_DB19_BatchHelpers(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
-	n1, _ := st.CreateNode(ctx, "n-b1", "1.1.1.1", "tok-b1")
-	n2, _ := st.CreateNode(ctx, "n-b2", "2.2.2.2", "tok-b2")
+	n1, _ := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-b1", Address: "1.1.1.1", TokenHash: "tok-b1"})
+	n2, _ := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-b2", Address: "2.2.2.2", TokenHash: "tok-b2"})
 
 	bumped, err := st.BumpNodesRevision(ctx, []int64{n1.ID, n2.ID, 999999, n1.ID})
 	if err != nil || len(bumped) != 2 {

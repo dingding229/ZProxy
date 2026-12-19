@@ -78,14 +78,14 @@ func TestV9BOnlineIPLimitAndKickAndAlert(t *testing.T) {
 	t.Cleanup(func() { alerts.SetDefault(nil) })
 
 	// 1. 创建节点、入站、套餐（max_online_ips=2, reject）和用户
-	node, err := st.CreateNode(ctx, "v9b-node", "1.2.3.4", "tok-v9b")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "v9b-node", Address: "1.2.3.4", TokenHash: "tok-v9b"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v9b", Name: "s5-v9b", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -287,14 +287,14 @@ func TestV9CAccessRulesCRUDTestAndHitsAlert(t *testing.T) {
 	}
 
 	// 5. 模拟 Agent 上报命中 -> 触发 access_rule_hit 告警
-	node, err := st.CreateNode(ctx, "test-node", "1.2.3.4", "tok-v9c")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "test-node", Address: "1.2.3.4", TokenHash: "tok-v9c"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inbV9c, err := st.CreateInbound(ctx, store.Inbound{
+	inbV9c, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v9c", Name: "s5-v9c", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

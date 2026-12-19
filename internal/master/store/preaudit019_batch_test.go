@@ -16,13 +16,13 @@ func TestChangeUserPlansTxRereadAndBump(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n1", "1.1.1.1", "h1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	ib, err := st.CreateInbound(ctx, Inbound{
+	ib, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10001, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestChangeUserPlansTxRereadAndBump(t *testing.T) {
 
 	// 模拟单用户接口在 ChangeUserPlans 事务前并发续期了原套餐
 	renewedExp := origExp + 30*86400
-	if _, _, err := st.RenewUserPlan(ctx, up.ID, 30, nowUnix, time.UTC); err != nil {
+	if _, _, err := st.RenewUserPlanWithExpiry(ctx, up.ID, 30, nil, nowUnix, time.UTC); err != nil {
 		t.Fatalf("concurrent renew: %v", err)
 	}
 	nodeBefore, err := st.GetNode(ctx, node.ID)
@@ -108,13 +108,13 @@ func TestBatchPlanMutationsBumpRevisionInTx(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n1", "1.1.1.1", "h1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	ib, err := st.CreateInbound(ctx, Inbound{
+	ib, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "ss-1", Protocol: "shadowsocks", Listen: "0.0.0.0", Port: 10002, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

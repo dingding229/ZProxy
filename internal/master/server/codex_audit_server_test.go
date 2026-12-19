@@ -24,17 +24,17 @@ func TestCodexAudit_H09_UpdateNodeQuotaActionNotifiesLandingAndRangeRelay(t *tes
 	srv, st, cookie := newAudit4Server(t)
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "landing-h09", "1.1.1.1", "tok-landing-h09")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "landing-h09", Address: "1.1.1.1", TokenHash: "tok-landing-h09"})
 	if err != nil {
 		t.Fatalf("create landing node: %v", err)
 	}
-	relay, err := st.CreateNode(ctx, "relay-h09", "2.2.2.2", "tok-relay-h09")
+	relay, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-h09", Address: "2.2.2.2", TokenHash: "tok-relay-h09"})
 	if err != nil {
 		t.Fatalf("create relay node: %v", err)
 	}
 
 	// 在落地节点创建一个入站，并在中转节点创建指向该入站的端口范围中转（port_span > 1）
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "hy2-landing",
 		Name:         "hy2-landing",
@@ -43,7 +43,7 @@ func TestCodexAudit_H09_UpdateNodeQuotaActionNotifiesLandingAndRangeRelay(t *tes
 		Port:         20000,
 		SettingsJSON: `{"port_hopping":"20000-20005"}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create landing inbound: %v", err)
 	}

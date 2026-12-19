@@ -33,7 +33,7 @@ func TestQ2bOutboundTestURLValidation(t *testing.T) {
 	if _, err := st.CreateAdmin(ctx, "admin", string(hash)); err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "n-q2b", "1.2.3.4", auth.HashToken("tok-q2b"))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n-q2b", Address: "1.2.3.4", TokenHash: auth.HashToken("tok-q2b")})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

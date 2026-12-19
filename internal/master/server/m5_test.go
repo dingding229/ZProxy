@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"zproxy/internal/master/store"
 )
 
 func genExpiredCertPEM(t *testing.T) (string, string) {
@@ -42,7 +43,7 @@ func genExpiredCertPEM(t *testing.T) (string, string) {
 func TestM5AnyTLSInboundAPIAndSelfSigned(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
-	node, _ := st.CreateNode(context.Background(), "anytls-node", "1.2.3.4", "h1")
+	node, _ := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "anytls-node", Address: "1.2.3.4", TokenHash: "h1"})
 
 	// 1. 生成自签证书
 	ssReq := httptest.NewRequest(http.MethodPost, "/api/inbounds/anytls-selfsigned", strings.NewReader(`{"server_name":"anytls.example.com"}`))

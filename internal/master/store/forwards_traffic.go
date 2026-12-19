@@ -96,19 +96,6 @@ func (s *Store) QueryForwardTrafficSeries(
 	return out, nil
 }
 
-// CleanupOldForwardHourlyTraffic 删除早于 cutoffUnix 的转发小时流量记录（90 天保留期）。
-func (s *Store) CleanupOldForwardHourlyTraffic(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `DELETE FROM forward_traffic_hourly WHERE hour_ts < ?`, cutoffUnix)
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup forward_traffic_hourly: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: cleanup forward_traffic_hourly rows: %w", err)
-	}
-	return n, nil
-}
-
 // CleanupOldForwardConnLogs 分批删除早于 cutoffUnix 的转发连接日志。
 func (s *Store) CleanupOldForwardConnLogs(ctx context.Context, cutoffUnix int64) (int64, error) {
 	n, err := s.deleteBatched(ctx, "forward_conn_logs", "ts < ?", cutoffUnix)

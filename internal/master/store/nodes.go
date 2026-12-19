@@ -162,64 +162,6 @@ func (s *Store) CountEnabledSnellInboundsByNode(ctx context.Context, nodeID int6
 	return cnt, nil
 }
 
-func (s *Store) CreateNode(ctx context.Context, name, address, tokenHash string) (Node, error) {
-	return s.CreateNodeWithTokenEnc(ctx, name, address, tokenHash, "")
-}
-
-func (s *Store) CreateNodeWithTokenEnc(ctx context.Context, name, address, tokenHash, tokenEnc string) (Node, error) {
-	return s.CreateNodeWithRegion(ctx, name, address, "", tokenHash, tokenEnc)
-}
-
-func (s *Store) CreateNodeWithRegion(ctx context.Context, name, address, countryCode, tokenHash, tokenEnc string) (Node, error) {
-	return s.CreateNodeWithRegionAndEgress(ctx, name, address, "", countryCode, tokenHash, tokenEnc)
-}
-
-func (s *Store) CreateNodeWithRegionAndEgress(ctx context.Context, name, address, egressIPs, countryCode, tokenHash, tokenEnc string) (Node, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Node{}, fmt.Errorf("store: begin create node %q: %w", name, err)
-	}
-	defer tx.Rollback()
-
-	now := Now()
-	var nextSort int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort), 0) + 1 FROM nodes`).Scan(&nextSort); err != nil {
-		return Node{}, fmt.Errorf("store: next node sort: %w", err)
-	}
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO nodes (name, address, egress_ips, country_code, token_hash, token_enc, enabled, revision, applied_rev, agent_version, sysinfo_json, last_seen_at, last_traffic_seq, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, '', '{}', 0, 0, ?, ?, ?)`,
-		name, address, egressIPs, countryCode, tokenHash, tokenEnc, nextSort, now, now,
-	)
-	if err != nil {
-		if isUniqueErr(err) {
-			return Node{}, fmt.Errorf("store: create node %q: %w", name, ErrConflict)
-		}
-		return Node{}, fmt.Errorf("store: create node %q: %w", name, err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Node{}, fmt.Errorf("store: create node last insert id: %w", err)
-	}
-	created, err := getNodeTx(ctx, tx, id)
-	if err != nil {
-		return Node{}, err
-	}
-	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-		ObjectType: "node",
-		ObjectID:   strconv.FormatInt(id, 10),
-		ObjectName: created.Name,
-		Action:     HistoryActionCreate,
-		After:      makeNodeSnapshot(created),
-	}); herr != nil {
-		return Node{}, herr
-	}
-	if err := tx.Commit(); err != nil {
-		return Node{}, fmt.Errorf("store: commit create node %q: %w", name, err)
-	}
-	return created, nil
-}
-
 // CreateNodeAtomicParams 描述在单事务内原子创建节点（含可选配额初始化、配置历史与审计日志）的输入参数。
 type CreateNodeAtomicParams struct {
 	Name        string
@@ -591,11 +533,6 @@ func (s *Store) ListNodes(ctx context.Context) ([]Node, error) {
 		return nil, fmt.Errorf("store: list nodes rows: %w", err)
 	}
 	return out, nil
-}
-
-func (s *Store) DeleteNode(ctx context.Context, id int64) error {
-	_, err := s.DeleteNodeWithAffected(ctx, id)
-	return err
 }
 
 // DeleteNodeWithAffected 在单事务内删除节点，递归收集因外键级联删除而受影响的跨节点中转节点，

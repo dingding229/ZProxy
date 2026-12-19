@@ -63,7 +63,7 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &n1Resp)
 	node1ID := n1Resp.Node.ID
 
-	node2, err := st.CreateNode(ctx, "Node-2", "203.0.113.20", "hash-nf3-n2")
+	node2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Node-2", Address: "203.0.113.20", TokenHash: "hash-nf3-n2"})
 	if err != nil {
 		t.Fatalf("CreateNode node2: %v", err)
 	}
@@ -74,14 +74,14 @@ func TestNF3UserAccessMultiNodeMergePartialCSVAndSettings(t *testing.T) {
 		t.Fatalf("expected configbuild AccessLogKeepDays=14, got %d (err=%v)", snap.Log.AccessLogKeepDays, err)
 	}
 
-	_, _ = st.CreateInbound(ctx, store.Inbound{
+	_, _ = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1ID, Tag: "vless-1", Name: "Node-1 | VLESS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 20443, SettingsJSON: `{"transport":{"type":"tcp"}}`, AccessLog: true, Enabled: true,
-	})
-	_, _ = st.CreateInbound(ctx, store.Inbound{
+	}, nil)
+	_, _ = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node2.ID, Tag: "snell-2", Name: "Node-2 | Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AccessLog: true, Enabled: true,
-	})
+	}, nil)
 
 	user, err := st.CreateUser(ctx, store.User{
 		Name: "nf3-user", UUID: "11111111-2222-3333-4444-555555555555", SubToken: "nf3-tok", Enabled: true,
@@ -225,10 +225,10 @@ func TestACS1SingleNodeAccessEntriesFallbackSort(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &nResp)
 	nodeID := nResp.Node.ID
 
-	_, _ = st.CreateInbound(ctx, store.Inbound{
+	_, _ = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nodeID, Tag: "snell-1", Name: "SingleNode | Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`, AccessLog: true, Enabled: true,
-	})
+	}, nil)
 	user, err := st.CreateUser(ctx, store.User{
 		Name: "acs1-user", UUID: "22222222-2222-3333-4444-555555555555", SubToken: "acs1-tok", Enabled: true,
 	})

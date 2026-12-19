@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func TestResolveErrorLogsChunkedAndAudit(t *testing.T) {
@@ -62,10 +63,7 @@ func TestResolveErrorLogsChunkedAndAudit(t *testing.T) {
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("chunked reopen: %d %s", rec1.Code, rec1.Body.String())
 	}
-	gotMaster, err := st.GetErrorLog(ctx, masterID)
-	if err != nil {
-		t.Fatalf("get master error log: %v", err)
-	}
+	gotMaster := storetest.Issue(t, st, masterID)
 	if gotMaster.ResolvedAt != 0 {
 		t.Fatalf("expected master error log reopened (resolved_at=0) via chunked body, got %d", gotMaster.ResolvedAt)
 	}
@@ -75,17 +73,11 @@ func TestResolveErrorLogsChunkedAndAudit(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("chunked resolve-all agent: %d %s", rec2.Code, rec2.Body.String())
 	}
-	gotAgent, err := st.GetErrorLog(ctx, agentID)
-	if err != nil {
-		t.Fatalf("get agent error log: %v", err)
-	}
+	gotAgent := storetest.Issue(t, st, agentID)
 	if gotAgent.ResolvedAt == 0 {
 		t.Fatalf("expected agent error log resolved")
 	}
-	gotMaster2, err := st.GetErrorLog(ctx, masterID)
-	if err != nil {
-		t.Fatalf("get master error log 2: %v", err)
-	}
+	gotMaster2 := storetest.Issue(t, st, masterID)
 	if gotMaster2.ResolvedAt != 0 {
 		t.Fatalf("chunked resolve-all with source=agent unexpectedly resolved master error log (resolved_at=%d)", gotMaster2.ResolvedAt)
 	}

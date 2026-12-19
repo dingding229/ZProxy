@@ -132,10 +132,6 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	return out, nil
 }
 
-func (s *Store) UpdateUser(ctx context.Context, id int64, name, note string, enabled bool) (User, error) {
-	return s.UpdateUserWithSubEntries(ctx, id, name, note, enabled, "")
-}
-
 func (s *Store) UpdateUserWithSubEntries(ctx context.Context, id int64, name, note string, enabled bool, subEntries string) (User, error) {
 	return s.UpdateUserWithPortalPassword(ctx, id, name, note, enabled, subEntries, nil)
 }

@@ -28,7 +28,7 @@ func TestFAH01_SpillPlusNackResplitKeepsAllBatchesBilledInMasterStore(t *testing
 	defer st.Close()
 
 	ctx := context.Background()
-	node, err := st.CreateNode(ctx, "fah01-node", "127.0.0.1", "tokhash-fah01")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "fah01-node", Address: "127.0.0.1", TokenHash: "tokhash-fah01"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -40,13 +40,13 @@ func TestFAH01_SpillPlusNackResplitKeepsAllBatchesBilledInMasterStore(t *testing
 	if err != nil {
 		t.Fatalf("create user2: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:   node.ID,
 		Tag:      "vless-fah01",
 		Protocol: "vless",
 		Port:     443,
 		Enabled:  true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

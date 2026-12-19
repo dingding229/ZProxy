@@ -31,7 +31,7 @@ func newCodexAuditHub(t *testing.T) (*Hub, *store.Store, store.Node) {
 	if err != nil {
 		t.Fatalf("token: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "node-audit", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-audit", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 	defer st.Close()
 
 	token, _ := auth.RandomToken()
-	node, err := st.CreateNode(ctx, "node-h13", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-h13", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create u20: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Name:         "inb-1",
 		Tag:          "inb-1",
@@ -142,7 +142,7 @@ func TestCodexAudit_H13_NodeReportScopeValidation(t *testing.T) {
 		Port:         10813,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 	bindUsersToAllSubNodes(t, st, u10.ID, u20.ID)

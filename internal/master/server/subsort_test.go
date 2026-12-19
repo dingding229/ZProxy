@@ -25,33 +25,33 @@ func TestSubSort_CrossServerReorderAndHiddenPlanValidation(t *testing.T) {
 	srv, st, cookie := newAudit4Server(t)
 	ctx := context.Background()
 
-	hkNode, err := st.CreateNode(ctx, "Demo HK", "10.10.1.1", "tok-subsort-hk")
+	hkNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "10.10.1.1", TokenHash: "tok-subsort-hk"})
 	if err != nil {
 		t.Fatalf("create hk node: %v", err)
 	}
-	jpNode, err := st.CreateNode(ctx, "Demo JP", "10.10.2.2", "tok-subsort-jp")
+	jpNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "10.10.2.2", TokenHash: "tok-subsort-jp"})
 	if err != nil {
 		t.Fatalf("create jp node: %v", err)
 	}
 
-	hkInb1, err := st.CreateInbound(ctx, store.Inbound{
+	hkInb1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-s5-1", Name: "HK 1", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19101, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create hk inb1: %v", err)
 	}
-	hkInb2, err := st.CreateInbound(ctx, store.Inbound{
+	hkInb2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: hkNode.ID, Tag: "hk-s5-2", Name: "HK 2", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19102, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create hk inb2: %v", err)
 	}
-	jpInb1, err := st.CreateInbound(ctx, store.Inbound{
+	jpInb1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jpNode.ID, Tag: "jp-s5-1", Name: "JP 1", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19201, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create jp inb1: %v", err)
 	}

@@ -76,20 +76,6 @@ func (s *Store) SetUserPasswordHash(ctx context.Context, userID int64, passwordH
 	return tx.Commit()
 }
 
-func (s *Store) CreateUserSession(ctx context.Context, sess UserSession) (UserSession, error) {
-	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO user_sessions (token_hash, user_id, ip, user_agent, created_at, expires_at, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		sess.TokenHash, sess.UserID, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt,
-	)
-	if err != nil {
-		return UserSession{}, fmt.Errorf("store: create user session: %w", err)
-	}
-	id, _ := res.LastInsertId()
-	sess.ID = id
-	return sess, nil
-}
-
 // CreateUserSessionIfCredentialMatches 在写事务内校验数据库实例 ID、用户启用状态、门户登录开关、
 // 二步验证状态与凭据版本均仍匹配后再签发会话（M02/R2-06）。
 func (s *Store) CreateUserSessionIfCredentialMatches(ctx context.Context, sess UserSession, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string) (UserSession, bool, error) {
@@ -158,10 +144,6 @@ func (s *Store) GetUserSessionByHash(ctx context.Context, tokenHash string) (Use
 		return UserSession{}, fmt.Errorf("store: get user session: %w", err)
 	}
 	return sess, nil
-}
-
-func (s *Store) TouchUserSession(ctx context.Context, id, lastSeenAt int64) error {
-	return s.TouchUserSessionForInstance(ctx, "", id, lastSeenAt)
 }
 
 // TouchUserSessionForInstance 在写事务内校验 db_instance_id 后更新门户会话活跃时间（N07）。
@@ -257,10 +239,6 @@ func (s *Store) DeleteExpiredUserSessions(ctx context.Context, now int64) error 
 		return fmt.Errorf("store: delete expired user sessions: %w", err)
 	}
 	return nil
-}
-
-func (s *Store) EnableUserTOTP(ctx context.Context, userID int64, secretEnc string, recoveryHashes []string) error {
-	return s.EnableUserTOTPWithStep(ctx, userID, secretEnc, recoveryHashes, 0)
 }
 
 // EnableUserTOTPWithStep 启用用户门户 2FA 并记录绑定确认时的 TOTP 时间步长，防止绑定验证码在同一 30s 窗口内被重放登录（FA-D M4）。

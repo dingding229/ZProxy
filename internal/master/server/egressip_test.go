@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -17,7 +18,7 @@ func TestEgressIPMasterValidationAndNodeLocalAddrs(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	node, err := st.CreateNode(ctx, "egress-node", "203.0.113.10", "tok-egress")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "egress-node", Address: "203.0.113.10", TokenHash: "tok-egress"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -96,11 +97,11 @@ func TestOutboundEgressDeliveryStatusAndPartialMergeAndDomainStrategy(t *testing
 	ctx := context.Background()
 
 	// 创建旧版 Agent 节点（无 outbound.send_through_dual.v1 能力）与新版 Agent 节点
-	oldNode, err := st.CreateNode(ctx, "old-agent-node", "10.0.0.10", "tok-old")
+	oldNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "old-agent-node", Address: "10.0.0.10", TokenHash: "tok-old"})
 	if err != nil {
 		t.Fatalf("create oldNode: %v", err)
 	}
-	newNode, err := st.CreateNode(ctx, "new-agent-node", "10.0.0.11", "tok-new")
+	newNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "new-agent-node", Address: "10.0.0.11", TokenHash: "tok-new"})
 	if err != nil {
 		t.Fatalf("create newNode: %v", err)
 	}

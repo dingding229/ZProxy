@@ -171,15 +171,6 @@ func (s *Store) ListUserExtSources(ctx context.Context, userID int64) ([]UserExt
 	return out, rows.Err()
 }
 
-// CountUserExtSources 返回指定用户已创建的外部来源总数。
-func (s *Store) CountUserExtSources(ctx context.Context, userID int64) (int, error) {
-	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ext_sources WHERE user_id = ?`, userID).Scan(&n); err != nil {
-		return 0, fmt.Errorf("store: count user %d ext sources: %w", userID, err)
-	}
-	return n, nil
-}
-
 // GetUserExtSource 按 id 与 user_id 获取单条外部来源（严格用户隔离）。
 func (s *Store) GetUserExtSource(ctx context.Context, userID, id int64) (UserExtSource, error) {
 	src, err := scanExtSource(s.DB.QueryRowContext(ctx,
@@ -193,26 +184,6 @@ func (s *Store) GetUserExtSource(ctx context.Context, userID, id int64) (UserExt
 		return UserExtSource{}, fmt.Errorf("store: get user %d ext source %d: %w", userID, id, err)
 	}
 	return src, nil
-}
-
-// GetExtSourceByID 按主键获取单条外部来源（仅限后台调度任务内部使用）。
-func (s *Store) GetExtSourceByID(ctx context.Context, id int64) (UserExtSource, error) {
-	src, err := scanExtSource(s.DB.QueryRowContext(ctx,
-		`SELECT `+extSourceColumns+` FROM user_ext_sources WHERE id = ?`,
-		id,
-	).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return UserExtSource{}, ErrNotFound
-	}
-	if err != nil {
-		return UserExtSource{}, fmt.Errorf("store: get ext source %d: %w", id, err)
-	}
-	return src, nil
-}
-
-// CreateUserExtSource 创建新的用户外部来源，自动分配末尾 sort（max+10）。
-func (s *Store) CreateUserExtSource(ctx context.Context, src UserExtSource) (UserExtSource, error) {
-	return s.CreateUserExtSourceWithLimit(ctx, src, 0)
 }
 
 // CreateUserExtSourceWithLimit 在同一写事务内原子校验数量上限（maxSources > 0 时）并创建来源（CT06）。
@@ -429,37 +400,6 @@ func (s *Store) ReorderUserExtSources(ctx context.Context, userID int64, ids []i
 	return tx.Commit()
 }
 
-// SaveExtSourceFetchSuccess 在单事务内写入解析缓存并更新来源状态为 ok（供迁移/单测兼容调用）。
-func (s *Store) SaveExtSourceFetchSuccess(ctx context.Context, sourceID int64, fetchedAt int64, parsedJSONEnc, etag string, nodeCount, skippedCount int) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin save ext source %d success: %w", sourceID, err)
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO user_ext_cache (source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag)
-		VALUES (?, ?, '', ?, 1, ?)
-		ON CONFLICT(source_id) DO UPDATE SET
-			fetched_at = excluded.fetched_at,
-			parsed_json_enc = excluded.parsed_json_enc,
-			etag = excluded.etag`,
-		sourceID, fetchedAt, parsedJSONEnc, etag,
-	); err != nil {
-		return fmt.Errorf("store: upsert user_ext_cache %d: %w", sourceID, err)
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE user_ext_sources
-		   SET last_fetch_at = ?, last_status = ?, last_error = '',
-		       node_count = ?, skipped_count = ?, updated_at = ?
-		 WHERE id = ?`,
-		fetchedAt, ExtSourceStatusOK, nodeCount, skippedCount, Now(), sourceID,
-	); err != nil {
-		return fmt.Errorf("store: update ext source %d status ok: %w", sourceID, err)
-	}
-	return tx.Commit()
-}
-
 // SaveExtSourceFetchSuccessIfMatch 按 (dbInstID, userID, sourceID, expectedGen) 四重条件原子提交拉取与解析结果（CS02/C06/C08）。
 // 若数据库已恢复或来源已被编辑/删除导致代次不匹配，返回 (false, nil) 并丢弃过期结果。
 func (s *Store) SaveExtSourceFetchSuccessIfMatch(
@@ -647,31 +587,6 @@ func (s *Store) GetUserExtCache(ctx context.Context, sourceID int64) (UserExtCac
 		return UserExtCache{}, fmt.Errorf("store: get user_ext_cache %d: %w", sourceID, err)
 	}
 	return c, nil
-}
-
-// ListUserExtCachesBySourceIDs 批量读取多个来源的加密缓存。
-func (s *Store) ListUserExtCachesBySourceIDs(ctx context.Context, sourceIDs []int64) (map[int64]UserExtCache, error) {
-	uniq := dedupPositiveIDs(sourceIDs)
-	out := make(map[int64]UserExtCache, len(uniq))
-	if len(uniq) == 0 {
-		return out, nil
-	}
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT source_id, fetched_at, raw_json_enc, parsed_json_enc, config_gen, etag FROM user_ext_cache WHERE source_id IN (`+sqlPlaceholders(len(uniq))+`)`,
-		int64Args(uniq)...,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list user_ext_cache: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var c UserExtCache
-		if err := rows.Scan(&c.SourceID, &c.FetchedAt, &c.RawJSONEnc, &c.ParsedJSONEnc, &c.ConfigGen, &c.ETag); err != nil {
-			return nil, fmt.Errorf("store: scan user_ext_cache: %w", err)
-		}
-		out[c.SourceID] = c
-	}
-	return out, rows.Err()
 }
 
 // ListDueURLSources 列出所有需要定时刷新的 URL 类型来源（启用中、用户启用、已到刷新周期或配置变更后尚未尝试，D06）。

@@ -12,27 +12,27 @@ func TestBM11_DeleteNodeBumpsRelayNodesRevision(t *testing.T) {
 	ctx := context.Background()
 	st := openAuditTestStore(t)
 
-	nLanding, err := st.CreateNode(ctx, "landing", "10.0.0.1", "tok-1")
+	nLanding, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "landing", Address: "10.0.0.1", TokenHash: "tok-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nRelay1, err := st.CreateNode(ctx, "relay1", "10.0.0.2", "tok-2")
+	nRelay1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay1", Address: "10.0.0.2", TokenHash: "tok-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nRelay2, err := st.CreateNode(ctx, "relay2", "10.0.0.3", "tok-3")
+	nRelay2, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay2", Address: "10.0.0.3", TokenHash: "tok-3"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:   nLanding.ID,
 		Name:     "vless-1",
 		Protocol: "vless",
 		Listen:   "0.0.0.0",
 		Port:     10443,
 		Enabled:  true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,18 +90,18 @@ func TestBM12_DeleteAndDisableUserPlanBumpRevisionInTx(t *testing.T) {
 	ctx := context.Background()
 	st := openAuditTestStore(t)
 
-	node, err := st.CreateNode(ctx, "bm12-node", "10.0.1.1", "tok-bm12")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "bm12-node", Address: "10.0.1.1", TokenHash: "tok-bm12"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:   node.ID,
 		Name:     "ib-bm12",
 		Protocol: "vless",
 		Listen:   "0.0.0.0",
 		Port:     11443,
 		Enabled:  true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestBL06_ListInboundsBatchHydrate(t *testing.T) {
 	ctx := context.Background()
 	st := openAuditTestStore(t)
 
-	node, err := st.CreateNode(ctx, "bl06-node", "10.0.2.1", "tok-bl06")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "bl06-node", Address: "10.0.2.1", TokenHash: "tok-bl06"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,16 +195,16 @@ func TestBL06_ListInboundsBatchHydrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ib1, err := st.CreateInbound(ctx, Inbound{
+	ib1, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "ib1", Name: "ib1", Protocol: "snell", Listen: "0.0.0.0", Port: 0,
 		SettingsJSON: `{"port_range_start":32100,"port_range_end":32110}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ib2, err := st.CreateInbound(ctx, Inbound{
+	ib2, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "ib2", Name: "ib2", Protocol: "trojan", Listen: "0.0.0.0", Port: 12002, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

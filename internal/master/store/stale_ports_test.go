@@ -16,20 +16,20 @@ func TestReconcileAllRangeInboundUserPortsIdempotent(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "hk-landing", "203.0.113.10", "h1")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "hk-landing", Address: "203.0.113.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	relay, err := st.CreateNode(ctx, "sh-relay", "198.51.100.20", "h2")
+	relay, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "sh-relay", Address: "198.51.100.20", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create relay: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "snell-hk", Name: "HK Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0,
 		SettingsJSON: `{"version":5,"obfs":"off","port_range_start":30000,"port_range_end":30010}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}

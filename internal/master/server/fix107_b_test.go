@@ -30,10 +30,10 @@ func TestFix107_S01_And_S02_DiagnosticsPathAndCompleteIPv6Redaction(t *testing.T
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
 	// 1. 构造含多种 IPv4/IPv6 形式（压缩、方括号+端口、CIDR、zone、IPv4-mapped、URL）与历史管理/门户路径的数据
-	if _, err := st.CreateNode(ctx, "ipv6-node", "2001:db8:85a3::8a2e:370:7334", auth.HashToken("tok-v6")); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ipv6-node", Address: "2001:db8:85a3::8a2e:370:7334", TokenHash: auth.HashToken("tok-v6")}); err != nil {
 		t.Fatalf("CreateNode v6: %v", err)
 	}
-	if _, err := st.CreateNode(ctx, "ipv4-node", "198.51.100.77", auth.HashToken("tok-v4")); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ipv4-node", Address: "198.51.100.77", TokenHash: auth.HashToken("tok-v4")}); err != nil {
 		t.Fatalf("CreateNode v4: %v", err)
 	}
 
@@ -262,7 +262,7 @@ func TestFix107_T05_SSELogStreamStopsAfterAdminLogout(t *testing.T) {
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
 	rawTok := "t05-sse-node-token"
-	node, err := st.CreateNode(ctx, "t05-node", "198.51.100.55", auth.HashToken(rawTok))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "t05-node", Address: "198.51.100.55", TokenHash: auth.HashToken(rawTok)})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

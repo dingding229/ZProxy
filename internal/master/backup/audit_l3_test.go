@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func TestRestoreClearsUserSessionsAndCallsMultipleHooks(t *testing.T) {
@@ -31,12 +32,12 @@ func TestRestoreClearsUserSessionsAndCallsMultipleHooks(t *testing.T) {
 		SocksUser: "su-1",
 		SocksPass: "sp-1",
 		SubToken:  "sub-1",
-		Enabled:   true,
+		Enabled:   true, LoginEnabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		TokenHash:  "hash-before-backup",
 		UserID:     u.ID,
 		IP:         "1.2.3.4",

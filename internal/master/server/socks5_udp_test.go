@@ -43,7 +43,7 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 		return rr
 	}
 
-	node, err := st.CreateNode(context.Background(), "s5-udp-node", "198.51.100.20", "s5-udp-token-hash")
+	node, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "s5-udp-node", Address: "198.51.100.20", TokenHash: "s5-udp-token-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -151,14 +151,14 @@ func TestSocks5UDPPortValidationConflictsConfigBuildAndRollback(t *testing.T) {
 		t.Fatalf("expected 409 for overlapping fallback range, got %d %s", conflictInb2.Code, conflictInb2.Body.String())
 	}
 
-	landNode, err := st.CreateNode(context.Background(), "s5-udp-land", "198.51.100.99", "s5-udp-land-hash")
+	landNode, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "s5-udp-land", Address: "198.51.100.99", TokenHash: "s5-udp-land-hash"})
 	if err != nil {
 		t.Fatalf("create land node: %v", err)
 	}
-	landUDPInb, err := st.CreateInbound(context.Background(), store.Inbound{
+	landUDPInb, err := st.CreateInboundWithSplit(context.Background(), store.Inbound{
 		NodeID: landNode.ID, Tag: "land-hy2", Protocol: wire.ProtoHysteria2,
 		Listen: "::", Port: 25053, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create land udp inbound: %v", err)
 	}

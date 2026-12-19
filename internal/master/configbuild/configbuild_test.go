@@ -130,7 +130,7 @@ func TestBuildForNodeFromSQLite(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "tokyo-1", "jp.example.com", "hash-1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "tokyo-1", Address: "jp.example.com", TokenHash: "hash-1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

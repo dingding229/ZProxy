@@ -64,12 +64,12 @@ func TestN1EmptyAgentVersionNotUpgradeableAndSkippedInBatch(t *testing.T) {
 	}
 
 	// 节点 1：从未连上过（agent_version == ""）
-	nNever, err := st.CreateNode(ctx, "never-connected", "1.2.3.4", auth.HashToken("tok-1"))
+	nNever, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "never-connected", Address: "1.2.3.4", TokenHash: auth.HashToken("tok-1")})
 	if err != nil {
 		t.Fatalf("create node 1: %v", err)
 	}
 	// 节点 2：曾经连上过，旧版本 v1.0.0
-	nOld, err := st.CreateNode(ctx, "old-connected", "1.2.3.5", auth.HashToken("tok-2"))
+	nOld, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "old-connected", Address: "1.2.3.5", TokenHash: auth.HashToken("tok-2")})
 	if err != nil {
 		t.Fatalf("create node 2: %v", err)
 	}

@@ -134,13 +134,13 @@ func TestM4PortalOverviewActivePlansOnlyAnd30DayBackfill(t *testing.T) {
 	}
 
 	// 只在 15 天前写入 1 天流量，其余 29 天无记录
-	node, err := st.CreateNode(ctx, "n1", "1.2.3.4", "tok")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.2.3.4", TokenHash: "tok"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: "socks5", Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -54,7 +55,7 @@ func setupFXBTestServer(t *testing.T, logBuf *bytes.Buffer) (*Server, *store.Sto
 		t.Fatal(err)
 	}
 	now := store.Now()
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: auth.HashToken(rawTok),
 		AdminID:   adm.ID,
 		CreatedAt: now,
@@ -105,11 +106,11 @@ func TestFAB_H01_DeleteInboundNotifiesRoutingNodes(t *testing.T) {
 	srv, st, tok := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	nodeA, err := st.CreateNode(ctx, "node-a-routing", "203.0.113.1", "hash-a")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a-routing", Address: "203.0.113.1", TokenHash: "hash-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeB, err := st.CreateNode(ctx, "node-b-landing", "203.0.113.2", "hash-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-b-landing", Address: "203.0.113.2", TokenHash: "hash-b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +118,9 @@ func TestFAB_H01_DeleteInboundNotifiesRoutingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbB, err := st.CreateInbound(ctx, store.Inbound{
+	inbB, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nodeB.ID, Name: "inb-b", Tag: "inb-b", Protocol: wire.ProtoSS2022, Port: 10801, Enabled: true, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","server_key":"BBBBBBBBBBBBBBBBBBBBBA=="}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,11 +174,11 @@ func TestFAB_H02_DeleteNodeNotifiesRoutingNodes(t *testing.T) {
 	srv, st, tok := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	nodeA, err := st.CreateNode(ctx, "node-a-h02", "203.0.113.11", "hash-a2")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a-h02", Address: "203.0.113.11", TokenHash: "hash-a2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeB, err := st.CreateNode(ctx, "node-b-h02", "203.0.113.12", "hash-b2")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-b-h02", Address: "203.0.113.12", TokenHash: "hash-b2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,9 +186,9 @@ func TestFAB_H02_DeleteNodeNotifiesRoutingNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbB, err := st.CreateInbound(ctx, store.Inbound{
+	inbB, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nodeB.ID, Name: "inb-b2", Tag: "inb-b2", Protocol: wire.ProtoSS2022, Port: 10802, Enabled: true, SettingsJSON: `{"method":"2022-blake3-aes-128-gcm","server_key":"BBBBBBBBBBBBBBBBBBBBBA=="}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestFAB_H03_PlanAuthorizedUserIncludedInAccessQuery(t *testing.T) {
 	srv, st, _ := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	node1, err := st.CreateNode(ctx, "node-plan-only", "203.0.113.31", "hash-p1")
+	node1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-plan-only", Address: "203.0.113.31", TokenHash: "hash-p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,9 +251,9 @@ func TestFAB_H03_PlanAuthorizedUserIncludedInAccessQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 非 all_users 且不在 inbound_users 中，仅通过套餐绑定授权
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Name: "plan-inb", Tag: "plan-inb", Protocol: wire.ProtoSocks5, Port: 10803, Enabled: true, SettingsJSON: `{}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +318,7 @@ func TestFAB_M02_PortalAuthDeleteRespectsDBInstanceID(t *testing.T) {
 	}
 	hash := auth.HashToken("portal-session-token-m02")
 	now := store.Now()
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		TokenHash: hash, UserID: u.ID, IP: "127.0.0.1", CreatedAt: now, ExpiresAt: now + 3600, LastSeenAt: now,
 	}); err != nil {
 		t.Fatal(err)
@@ -346,7 +347,7 @@ func TestFAB_M07_UpdateUserDisableAppliesChangeBeforeOnlineIP(t *testing.T) {
 	srv, st, tok := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	node1, err := st.CreateNode(ctx, "node-m07", "203.0.113.70", "hash-m07")
+	node1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-m07", Address: "203.0.113.70", TokenHash: "hash-m07"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,9 +355,9 @@ func TestFAB_M07_UpdateUserDisableAppliesChangeBeforeOnlineIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbM07, err := st.CreateInbound(ctx, store.Inbound{
+	inbM07, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Name: "inb-m07", Tag: "inb-m07", Protocol: wire.ProtoSocks5, Port: 10807, Enabled: true, SettingsJSON: `{}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +395,7 @@ func TestFAB_M08_DeleteUserPlanKillsActiveConns(t *testing.T) {
 	srv, st, tok := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	node1, err := st.CreateNode(ctx, "node-m08", "203.0.113.80", "hash-m08")
+	node1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-m08", Address: "203.0.113.80", TokenHash: "hash-m08"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,9 +403,9 @@ func TestFAB_M08_DeleteUserPlanKillsActiveConns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Name: "inb-m08", Tag: "inb-m08", Protocol: wire.ProtoSocks5, Port: 10808, Enabled: true, SettingsJSON: `{}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +552,7 @@ func TestFAB_M15_PortGuardDisableUnderLock(t *testing.T) {
 	srv, st, tok := setupFXBTestServer(t, nil)
 	ctx := context.Background()
 
-	node1, err := st.CreateNode(ctx, "node-m15", "203.0.113.15", "hash-m15")
+	node1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-m15", Address: "203.0.113.15", TokenHash: "hash-m15"})
 	if err != nil {
 		t.Fatal(err)
 	}

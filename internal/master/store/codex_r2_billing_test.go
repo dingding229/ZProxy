@@ -19,21 +19,21 @@ func setupR2BillingFixture(t *testing.T, countMode string, multiplier float64) (
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	node, err := st.CreateNode(ctx, "billing-node", "1.2.3.4", "tok-r2")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "billing-node", Address: "1.2.3.4", TokenHash: "tok-r2"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb1, err := st.CreateInbound(ctx, Inbound{
+	inb1, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb1: %v", err)
 	}
-	inb2, err := st.CreateInbound(ctx, Inbound{
+	inb2, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-2", Name: "inb-2", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1081, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb2: %v", err)
 	}
@@ -79,10 +79,10 @@ func TestR2_03_CountModeMaxAndMultiplierRoundingInvariant(t *testing.T) {
 
 	// 场景 1：count_mode = max
 	stOnline, n1, inb1, _, u1, up1 := setupR2BillingFixture(t, "max", 1.0)
-	if _, err := stOnline.IngestTraffic(ctx, n1.ID, 1, ts, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 100, Down: 0}}, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, n1.ID, 1, ts, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 100, Down: 0}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest online 1: %v", err)
 	}
-	if _, err := stOnline.IngestTraffic(ctx, n1.ID, 2, ts+30, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 0, Down: 100}}, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, n1.ID, 2, ts+30, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 0, Down: 100}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest online 2: %v", err)
 	}
 	gotOnline, err := stOnline.GetUserPlan(ctx, up1.ID, ts, time.UTC)
@@ -91,7 +91,7 @@ func TestR2_03_CountModeMaxAndMultiplierRoundingInvariant(t *testing.T) {
 	}
 
 	stOffline, n2, inb2, _, u2, up2 := setupR2BillingFixture(t, "max", 1.0)
-	if _, err := stOffline.IngestTraffic(ctx, n2.ID, 1, ts, []wire.TrafficItem{{UserID: u2.ID, InboundTag: inb2.Tag, Up: 100, Down: 100}}, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := stOffline.IngestTrafficReportFullWithNet(ctx, n2.ID, 1, ts, []wire.TrafficItem{{UserID: u2.ID, InboundTag: inb2.Tag, Up: 100, Down: 100}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest offline: %v", err)
 	}
 	gotOffline, err := stOffline.GetUserPlan(ctx, up2.ID, ts, time.UTC)
@@ -106,7 +106,7 @@ func TestR2_03_CountModeMaxAndMultiplierRoundingInvariant(t *testing.T) {
 	if _, _, err := stOnline.ResetUserPlanUsage(ctx, up1.ID, ts+60, time.UTC); err != nil {
 		t.Fatalf("reset usage: %v", err)
 	}
-	if _, err := stOnline.IngestTraffic(ctx, n1.ID, 3, ts+90, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 0, Down: 50}}, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, n1.ID, 3, ts+90, []wire.TrafficItem{{UserID: u1.ID, InboundTag: inb1.Tag, Up: 0, Down: 50}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest after reset: %v", err)
 	}
 	gotAfterReset, err := stOnline.GetUserPlan(ctx, up1.ID, ts+90, time.UTC)
@@ -120,7 +120,7 @@ func TestR2_03_CountModeMaxAndMultiplierRoundingInvariant(t *testing.T) {
 	// 场景 2：multiplier = 1.5（逐条四舍五入不可加：5*round(1.5)=10 vs round(7.5)=8）
 	stM1, mn1, minb1, _, mu1, mup1 := setupR2BillingFixture(t, "both", 1.5)
 	for seq := uint64(1); seq <= 5; seq++ {
-		if _, err := stM1.IngestTraffic(ctx, mn1.ID, seq, ts+int64(seq*10), []wire.TrafficItem{{UserID: mu1.ID, InboundTag: minb1.Tag, Up: 1, Down: 0}}, time.UTC, nil); err != nil {
+		if _, _, _, _, _, err := stM1.IngestTrafficReportFullWithNet(ctx, mn1.ID, seq, ts+int64(seq*10), []wire.TrafficItem{{UserID: mu1.ID, InboundTag: minb1.Tag, Up: 1, Down: 0}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 			t.Fatalf("ingest mult online %d: %v", seq, err)
 		}
 	}
@@ -130,7 +130,7 @@ func TestR2_03_CountModeMaxAndMultiplierRoundingInvariant(t *testing.T) {
 	}
 
 	stM2, mn2, minb2, _, mu2, mup2 := setupR2BillingFixture(t, "both", 1.5)
-	if _, err := stM2.IngestTraffic(ctx, mn2.ID, 1, ts, []wire.TrafficItem{{UserID: mu2.ID, InboundTag: minb2.Tag, Up: 5, Down: 0}}, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := stM2.IngestTrafficReportFullWithNet(ctx, mn2.ID, 1, ts, []wire.TrafficItem{{UserID: mu2.ID, InboundTag: minb2.Tag, Up: 5, Down: 0}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest mult offline: %v", err)
 	}
 	gotM2, err := stM2.GetUserPlan(ctx, mup2.ID, ts, time.UTC)
@@ -203,9 +203,9 @@ func TestR2_03_PropertyRandomTracesSplitMergeShuffle(t *testing.T) {
 		tagsA := [2]string{inbA1.Tag, inbA2.Tag}
 		for i, ev := range events {
 			ts := baseHour + ev.hourOffset*3600 + ev.secInHour
-			if _, err := stA.IngestTraffic(ctx, nA.ID, uint64(i+1), ts, []wire.TrafficItem{{
+			if _, _, _, _, _, err := stA.IngestTrafficReportFullWithNet(ctx, nA.ID, uint64(i+1), ts, []wire.TrafficItem{{
 				UserID: uA.ID, InboundTag: tagsA[ev.inbIdx], Up: ev.up, Down: ev.down,
-			}}, time.UTC, nil); err != nil {
+			}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 				t.Fatalf("trial %d path A step %d: %v", trial, i, err)
 			}
 		}
@@ -224,9 +224,9 @@ func TestR2_03_PropertyRandomTracesSplitMergeShuffle(t *testing.T) {
 			}
 			seqB++
 			ts := baseHour + hOff*3600 + 120
-			if _, err := stB.IngestTraffic(ctx, nB.ID, seqB, ts, []wire.TrafficItem{{
+			if _, _, _, _, _, err := stB.IngestTrafficReportFullWithNet(ctx, nB.ID, seqB, ts, []wire.TrafficItem{{
 				UserID: uB.ID, InboundTag: inbB1.Tag, Up: pair[0], Down: pair[1],
-			}}, time.UTC, nil); err != nil {
+			}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 				t.Fatalf("trial %d path B hour %d: %v", trial, hOff, err)
 			}
 		}
@@ -271,7 +271,7 @@ func TestR2_03_PropertyRandomTracesSplitMergeShuffle(t *testing.T) {
 		}
 		rng.Shuffle(len(batches), func(i, j int) { batches[i], batches[j] = batches[j], batches[i] })
 		for i, b := range batches {
-			if _, err := stC.IngestTraffic(ctx, nC.ID, uint64(i+1), b.ts, b.items, time.UTC, nil); err != nil {
+			if _, _, _, _, _, err := stC.IngestTrafficReportFullWithNet(ctx, nC.ID, uint64(i+1), b.ts, b.items, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 				t.Fatalf("trial %d path C batch %d: %v", trial, i, err)
 			}
 		}
@@ -300,18 +300,18 @@ func TestR2_10_LateNetSnapshotReconcilesArchivedQuotaPeriod(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "quota-r2-10", "1.2.3.4", "tok-r2-10")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "quota-r2-10", Address: "1.2.3.4", TokenHash: "tok-r2-10"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	// 配置 1 月额度：reset_day=1, mode=both, calib=500
-	if _, err := st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:      1 << 30,
 		QuotaResetDay:   1,
 		QuotaMode:       QuotaModeBoth,
 		QuotaCalibBytes: 500,
 		QuotaAction:     QuotaActionNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("UpdateNodeQuota: %v", err)
 	}
 
@@ -322,10 +322,10 @@ func TestR2_10_LateNetSnapshotReconcilesArchivedQuotaPeriod(t *testing.T) {
 	feb1Late := time.Date(2026, 2, 1, 8, 0, 0, 0, time.UTC)
 
 	// 1. 1 月 30 日初始化基线 + 增量（rx=1000, tx=2000），并评估额度初始化 quota_period_start = Jan 1
-	if _, _, _, _, err := st.RecordNodeNetCounterSnapshots(ctx, node.ID, []wire.NetCounterSnapshot{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, jan30.Unix(), nil, nil, nil, nil, nil, []wire.NetCounterSnapshot{
 		{Time: jan30.Unix() - 60, RxTotal: 100, TxTotal: 200},
 		{Time: jan30.Unix(), RxTotal: 1100, TxTotal: 2200},
-	}, jan30.Unix(), time.UTC); err != nil {
+	}, jan30.Unix(), false, time.UTC, nil); err != nil {
 		t.Fatalf("seed jan30 snapshots: %v", err)
 	}
 	if _, err := st.EvaluateNodeQuota(ctx, node.ID, jan30, time.UTC); err != nil {
@@ -339,13 +339,13 @@ func TestR2_10_LateNetSnapshotReconcilesArchivedQuotaPeriod(t *testing.T) {
 	}
 
 	// 管理员在 2 月把节点的 quota_mode 改为 up（验证 1 月归档重算仍按 1 月的 both + calib=500）
-	if _, err := st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes:      1 << 30,
 		QuotaResetDay:   1,
 		QuotaMode:       QuotaModeUp,
 		QuotaCalibBytes: 0,
 		QuotaAction:     QuotaActionNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("update feb quota_mode: %v", err)
 	}
 

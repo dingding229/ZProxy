@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"zproxy/internal/master/store"
 )
 
 func TestA1AnyTLSRealityAndSS2022Chacha20API(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
-	node, _ := st.CreateNode(context.Background(), "a1-node", "1.2.3.4", "tok-a1")
+	node, _ := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "a1-node", Address: "1.2.3.4", TokenHash: "tok-a1"})
 
 	// 1. 生成 reality keypair 并创建 AnyTLS + REALITY 入站
 	kpReq := httptest.NewRequest(http.MethodPost, "/api/inbounds/reality-keypair", strings.NewReader(`{}`))

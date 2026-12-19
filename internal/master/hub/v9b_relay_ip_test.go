@@ -26,29 +26,29 @@ func TestOnlineIPLimitRelayNodeIPScoping(t *testing.T) {
 	// - homeRouter: 家用路由器节点 (203.0.113.50)，没有任何转发指向 landing
 	// - hop1: 多跳第一跳 (198.51.100.10)，转发指向 hop2
 	// - hop2: 多跳最后一跳 (198.51.100.20)，转发直接指向 landing，同时带多条私网 LocalAddrs
-	landing, err := st.CreateNode(ctx, "landing", "203.0.113.10", "tok-landing")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "landing", Address: "203.0.113.10", TokenHash: "tok-landing"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	otherLanding, err := st.CreateNode(ctx, "other-landing", "203.0.113.11", "tok-other")
+	otherLanding, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "other-landing", Address: "203.0.113.11", TokenHash: "tok-other"})
 	if err != nil {
 		t.Fatalf("create otherLanding: %v", err)
 	}
-	homeRouter, err := st.CreateNode(ctx, "home-router", "203.0.113.50", "tok-home")
+	homeRouter, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "home-router", Address: "203.0.113.50", TokenHash: "tok-home"})
 	if err != nil {
 		t.Fatalf("create homeRouter: %v", err)
 	}
 	if err := st.UpdateNodeReportedIP(ctx, homeRouter.ID, "203.0.113.50", "", 1700000000); err != nil {
 		t.Fatalf("update homeRouter reported ip: %v", err)
 	}
-	hop1, err := st.CreateNode(ctx, "hop1", "198.51.100.10", "tok-hop1")
+	hop1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hop1", Address: "198.51.100.10", TokenHash: "tok-hop1"})
 	if err != nil {
 		t.Fatalf("create hop1: %v", err)
 	}
 	if err := st.UpdateNodeReportedIP(ctx, hop1.ID, "198.51.100.10", "", 1700000000); err != nil {
 		t.Fatalf("update hop1 reported ip: %v", err)
 	}
-	hop2, err := st.CreateNode(ctx, "hop2", "198.51.100.20", "tok-hop2")
+	hop2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hop2", Address: "198.51.100.20", TokenHash: "tok-hop2"})
 	if err != nil {
 		t.Fatalf("create hop2: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestOnlineIPLimitRelayNodeIPScoping(t *testing.T) {
 	}
 
 	// 在 landing 与 otherLanding 上各建一个入站
-	landingInb, err := st.CreateInbound(ctx, store.Inbound{
+	landingInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "snell-land",
 		Name:         "Snell Land",
@@ -77,11 +77,11 @@ func TestOnlineIPLimitRelayNodeIPScoping(t *testing.T) {
 		Port:         0,
 		SettingsJSON: `{"version":6,"mode":"default","port_range_start":32000,"port_range_end":32005}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create landing inbound: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       otherLanding.ID,
 		Tag:          "snell-other",
 		Name:         "Snell Other",
@@ -89,7 +89,7 @@ func TestOnlineIPLimitRelayNodeIPScoping(t *testing.T) {
 		Port:         0,
 		SettingsJSON: `{"version":6,"mode":"default","port_range_start":32000,"port_range_end":32005}`,
 		Enabled:      true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create other inbound: %v", err)
 	}
 
@@ -231,8 +231,7 @@ func TestOnlineIPLimitRelayNodeIPScoping(t *testing.T) {
 	}
 
 	// ③ 转发停用后恢复计数（并在缓存过期后 <=30s 生效）
-	fwdHop2.Enabled = false
-	if _, err := st.UpdateForward(ctx, fwdHop2); err != nil {
+	if _, _, err := st.SetForwardEnabledWithCascade(ctx, fwdHop2.ID, false); err != nil {
 		t.Fatalf("disable fwdHop2: %v", err)
 	}
 	// 推进时钟超过缓存 TTL（15s），验证无需手动清缓存也会在 30s 内生效

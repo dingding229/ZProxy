@@ -16,21 +16,6 @@ type Session struct {
 	ExpiresAt int64
 }
 
-func (s *Store) CreateSession(ctx context.Context, sess Session) error {
-	if sess.CreatedAt == 0 {
-		sess.CreatedAt = Now()
-	}
-	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, admin_id, ip, user_agent, created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		sess.TokenHash, sess.AdminID, sess.IP, sess.UserAgent, sess.CreatedAt, sess.ExpiresAt,
-	)
-	if err != nil {
-		return fmt.Errorf("store: create session: %w", err)
-	}
-	return nil
-}
-
 // CreateSessionIfCredentialMatches 在写事务内校验数据库实例 ID、管理员凭据版本与 TOTP 状态仍与登录校验时一致，
 // 匹配才插入会话，防止登录与改密/TOTP/撤销/数据库恢复交错导致旧凭据签发新会话（M02/R2-06）。
 func (s *Store) CreateSessionIfCredentialMatches(ctx context.Context, sess Session, expectedCredVersion int64, expectedTOTPEnabled bool, expectedDBInstanceID string) (bool, error) {

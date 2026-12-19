@@ -17,6 +17,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/master/subscription"
 	"zproxy/internal/wire"
 )
@@ -55,7 +56,7 @@ func TestExtParse_EndToEndPreviewSaveRefreshOrderAndSubscription(t *testing.T) {
 		t.Fatalf("enable ext merge: %v", err)
 	}
 	rawSess := "portal-sess-extparse"
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		UserID: user.ID, TokenHash: auth.HashToken(rawSess),
 		UserAgent: "test-ua", IP: "127.0.0.1", ExpiresAt: store.Now() + 3600,
 	}); err != nil {
@@ -64,14 +65,14 @@ func TestExtParse_EndToEndPreviewSaveRefreshOrderAndSubscription(t *testing.T) {
 	portalCookie := &http.Cookie{Name: PortalSessionCookieName, Value: rawSess}
 
 	// 为用户准备一个 ZProxy 节点 + 套餐，确保订阅中同时有自有节点和外部节点
-	zNode, err := st.CreateNode(ctx, "ZProxy-Base", "198.51.100.1", "tok-ep-n1")
+	zNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ZProxy-Base", Address: "198.51.100.1", TokenHash: "tok-ep-n1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: zNode.ID, Tag: "s5-base", Name: "Base S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19081, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -248,14 +249,14 @@ func TestExtParse_LegacyCacheUpgradeCompatAndETag304(t *testing.T) {
 		t.Fatalf("enable ext merge: %v", err)
 	}
 
-	zNode, err := st.CreateNode(ctx, "ZProxy-Base2", "198.51.100.2", "tok-leg-n1")
+	zNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ZProxy-Base2", Address: "198.51.100.2", TokenHash: "tok-leg-n1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: zNode.ID, Tag: "s5-leg", Name: "Leg S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19082, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

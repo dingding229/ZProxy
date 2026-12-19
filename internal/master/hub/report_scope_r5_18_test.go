@@ -23,7 +23,7 @@ func TestR5_18_ReportScopeDistinguishesDBFailure(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "r5-18-node", "10.0.18.1", "tok-r5-18")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "r5-18-node", Address: "10.0.18.1", TokenHash: "tok-r5-18"})
 	if err != nil {
 		t.Fatal(err)
 	}

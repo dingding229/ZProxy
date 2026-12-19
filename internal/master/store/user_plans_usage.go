@@ -202,8 +202,6 @@ func (s *Store) DeleteUserPlan(ctx context.Context, id int64) (UserPlan, []int64
 	return cur, affected, nil
 }
 
-// RenewUserPlan 续期用户套餐。days > 0 按 days 延长；days == 0 按模板 duration_days 延长（若模板为 0 则设为永久）。
-
 const (
 	// MaxPlanTrafficBytes 是单套餐额度与追加流量的安全上限（1 EiB），防止 int64 累加溢出。
 	MaxPlanTrafficBytes int64 = 1 << 60
@@ -215,10 +213,7 @@ var MaxPlanExpiryUnix = time.Date(2100, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
 // ErrLimitExceeded 表示数值参数或累加结果超出允许上限。
 var ErrLimitExceeded = errors.New("store: numeric limit exceeded")
 
-func (s *Store) RenewUserPlan(ctx context.Context, id int64, days int, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
-	return s.RenewUserPlanWithExpiry(ctx, id, days, nil, nowUnix, loc)
-}
-
+// RenewUserPlanWithExpiry 未指定到期时间时按 days 或模板默认时长续期。
 func (s *Store) RenewUserPlanWithExpiry(ctx context.Context, id int64, days int, expiresAt *int64, nowUnix int64, loc *time.Location) (UserPlan, []int64, error) {
 	now := Now()
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -693,23 +688,6 @@ func (s *Store) UpdateUserPlanStateFlagsAndBumpNodesTx(
 	return true, bumped, nil
 }
 
-// UpdateUserPlanStateFlags 由状态机更新 status / warned_* / last_period_start / deactivated_at。
-func (s *Store) UpdateUserPlanStateFlags(ctx context.Context, up UserPlan) error {
-	_, err := s.DB.ExecContext(ctx, `
-		UPDATE user_plans
-		SET status = ?, warned_80 = ?, warned_100 = ?, warned_expiring = ?,
-		    last_period_start = ?, deactivated_at = ?, updated_at = ?
-		WHERE id = ?`,
-		up.Status, boolToInt(up.Warned80), boolToInt(up.Warned100), boolToInt(up.WarnedExpiring),
-		up.LastPeriodStart, up.DeactivatedAt, Now(), up.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("store: update user_plan %d state: %w", up.ID, err)
-	}
-	s.InvalidateOnlineIPLimitsCache()
-	return nil
-}
-
 func (s *Store) ListUserPlanPeriods(ctx context.Context, userPlanID int64) ([]UserPlanPeriod, error) {
 	var exists int
 	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM user_plans WHERE id = ?`, userPlanID).Scan(&exists); err != nil {
@@ -825,7 +803,7 @@ func (s *Store) UserHasActiveInboundOnNode(ctx context.Context, userID, nodeID i
 	return cnt > 0, nil
 }
 
-// chargeTrafficItemsTx 在 IngestTrafficReport 同一事务内完成套餐扣费（保证按 seq 去重不重不漏）。
+// chargeTrafficItemsTx 在 IngestTrafficReportFullWithNet 同一事务内完成套餐扣费（保证按 seq 去重不重不漏）。
 // 通过一次批量 IN 查询加载本批流量涉及的 (user_id, inbound_id) 候选套餐，消除逐条 N+1 查询；
 // 并按 (user_plan_id, period_start, node_id, hour) 最小计费单元执行差分扣费（R2-03）。
 func (s *Store) chargeTrafficItemsTx(

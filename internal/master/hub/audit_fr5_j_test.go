@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -19,7 +20,7 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r507", "127.0.0.1", "hash-r507")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r507", Address: "127.0.0.1", TokenHash: "hash-r507"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 		Generation:   "gen-strict-1",
 	})
 	expectNoAck("missing db_instance_id")
-	got, _ := st.GetAgentUpgradeByID(ctx, rec.ID)
+	got := storetest.Upgrade(t, st, rec.ID)
 	if got.State != store.UpgradeStateDownloading {
 		t.Fatalf("R5-07: missing DBInstanceID must not advance state, got %s", got.State)
 	}
@@ -94,7 +95,7 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 		BinarySHA256: "sha-strict-1",
 		Generation:   "gen-strict-1",
 	})
-	got, _ = st.GetAgentUpgradeByID(ctx, rec.ID)
+	got = storetest.Upgrade(t, st, rec.ID)
 	if got.State != store.UpgradeStateReady || got.Generation != "gen-strict-1" {
 		t.Fatalf("expected ready with generation bound, got %+v", got)
 	}
@@ -111,7 +112,7 @@ func TestFR5R507StrictBoundTaskValidationRejectsMissingFields(t *testing.T) {
 		Generation:   "",
 	})
 	expectNoAck("confirmed missing bound generation")
-	got, _ = st.GetAgentUpgradeByID(ctx, rec.ID)
+	got = storetest.Upgrade(t, st, rec.ID)
 	if got.State != store.UpgradeStateReady {
 		t.Fatalf("R5-07: missing generation must not confirm bound task, got %s", got.State)
 	}
@@ -150,7 +151,7 @@ func TestFR5J2aHelloWithNonTargetVersionReleasesPendingDownloadingSwitchingSlot(
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-hello-rel", "127.0.0.1", "hash-hello-rel")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-hello-rel", Address: "127.0.0.1", TokenHash: "hash-hello-rel"})
 	if err != nil {
 		t.Fatal(err)
 	}

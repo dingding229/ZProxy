@@ -21,12 +21,12 @@ func TestReorderInboundsDoesNotChangeAgentConfig(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "Demo SG", "198.51.100.20", "tok-demo-sg")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo SG", Address: "198.51.100.20", TokenHash: "tok-demo-sg"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
-	inb1, err := st.CreateInbound(ctx, store.Inbound{
+	inb1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "demo-vless-1",
 		Name:         "Demo VLESS 1",
@@ -35,11 +35,11 @@ func TestReorderInboundsDoesNotChangeAgentConfig(t *testing.T) {
 		Port:         16001,
 		SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb1: %v", err)
 	}
-	inb2, err := st.CreateInbound(ctx, store.Inbound{
+	inb2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "demo-socks-2",
 		Name:         "Demo Socks 2",
@@ -48,7 +48,7 @@ func TestReorderInboundsDoesNotChangeAgentConfig(t *testing.T) {
 		Port:         16002,
 		SettingsJSON: `{"udp":true}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb2: %v", err)
 	}

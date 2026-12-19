@@ -20,42 +20,42 @@ func TestFlagPlaceholderWithEffectiveCountryResolver(t *testing.T) {
 	defer st.Close()
 
 	// 节点 1：地区自动（country_code=""），模拟 IP 库识别为 HK
-	autoNode, err := st.CreateNode(ctx, "HK-Auto", "203.0.113.10", "tok1")
+	autoNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK-Auto", Address: "203.0.113.10", TokenHash: "tok1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 节点 2：手动设置 JP，即使 IP 库返回 US 也必须手动优先
-	manualNode, err := st.CreateNode(ctx, "JP-Manual", "203.0.113.20", "tok2")
+	manualNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-Manual", Address: "203.0.113.20", TokenHash: "tok2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.UpdateNodeWithRelayAndRegion(ctx, manualNode.ID, manualNode.Name, manualNode.Address, "", "JP", true, 0, nil); err != nil {
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, manualNode.ID, manualNode.Name, manualNode.Address, "", manualNode.EgressIPs, "JP", true, 0, manualNode.RouteSetID, store.NodeQuotaConfig{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 节点 3：地区自动且 IP 库查不到，渲染后不应留多余空格
-	unknownNode, err := st.CreateNode(ctx, "NoGeo", "203.0.113.30", "tok3")
+	unknownNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "NoGeo", Address: "203.0.113.30", TokenHash: "tok3"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	inbAuto, err := st.CreateInbound(ctx, store.Inbound{
+	inbAuto, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: autoNode.ID, Tag: "auto-s5", Name: "HK-Auto | SOCKS5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18001, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbManual, err := st.CreateInbound(ctx, store.Inbound{
+	inbManual, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: manualNode.ID, Tag: "manual-s5", Name: "JP-Manual | SOCKS5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18002, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inbUnknown, err := st.CreateInbound(ctx, store.Inbound{
+	inbUnknown, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: unknownNode.ID, Tag: "unknown-s5", Name: "NoGeo | SOCKS5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18003, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

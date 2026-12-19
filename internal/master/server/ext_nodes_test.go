@@ -28,7 +28,7 @@ func TestExtNodePortalManual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := st.CreateUserExtSource(ctx, store.UserExtSource{UserID: a.ID, Name: "Demo HK", Kind: "manual", ContentEnc: enc, Enabled: true})
+	src, err := st.CreateUserExtSourceWithLimit(ctx, store.UserExtSource{UserID: a.ID, Name: "Demo HK", Kind: "manual", ContentEnc: enc, Enabled: true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

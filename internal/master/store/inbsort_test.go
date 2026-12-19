@@ -78,13 +78,13 @@ func TestInboundCreateSortAndReorder(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "Demo HK", "198.51.100.10", "tok-demo-hk")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo HK", Address: "198.51.100.10", TokenHash: "tok-demo-hk"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
 	makeInb := func(tag string, port int) Inbound {
-		inb, err := st.CreateInbound(ctx, Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID:       node.ID,
 			Tag:          tag,
 			Name:         tag,
@@ -93,7 +93,7 @@ func TestInboundCreateSortAndReorder(t *testing.T) {
 			Port:         port,
 			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`,
 			Enabled:      true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inbound %s: %v", tag, err)
 		}

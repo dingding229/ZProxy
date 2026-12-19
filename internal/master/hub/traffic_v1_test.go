@@ -20,7 +20,7 @@ func TestH05_OversizedTrafficReportRejectedWithoutAck(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-h05", "127.0.0.1", "tok-h05")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n-h05", Address: "127.0.0.1", TokenHash: "tok-h05"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -28,9 +28,9 @@ func TestH05_OversizedTrafficReportRejectedWithoutAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1080, SettingsJSON: "{}", Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 

@@ -124,7 +124,7 @@ func TestF2AgentUpgradeAPIs(t *testing.T) {
 	}
 
 	// 3. 创建节点（旧版本 v1.0.0），检查 upgrade_available=true
-	node, err := st.CreateNode(context.Background(), "n1", "1.2.3.4", "tok-hash-f2-1")
+	node, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "n1", Address: "1.2.3.4", TokenHash: "tok-hash-f2-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +167,11 @@ func TestF2AgentUpgradeAPIs(t *testing.T) {
 	}
 
 	// 6. 写入升级记录并查询 GET /api/nodes/1/upgrade 与节点详情 upgrade_state
-	up, err := st.CreateAgentUpgrade(context.Background(), node.ID, "v1.2.0", store.UpgradeStatePending, "")
+	up, err := st.CreateAgentUpgradeWithBindingForInstance(context.Background(), "", node.ID, "v1.2.0", store.UpgradeStatePending, "", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateAgentUpgradeState(context.Background(), up.ID, store.UpgradeStateSucceeded, "ok", true); err != nil {
+	if err := st.UpdateAgentUpgradeStateForInstance(context.Background(), "", up.ID, store.UpgradeStateSucceeded, "ok", true); err != nil {
 		t.Fatal(err)
 	}
 	rec = doJSON(http.MethodGet, "/api/nodes/1/upgrade", nil)

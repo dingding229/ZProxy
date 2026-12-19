@@ -42,11 +42,11 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 		return rr
 	}
 
-	landing, err := st.CreateNode(ctx, "Demo JP", "203.0.113.10", "hash-nf1-l")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.10", TokenHash: "hash-nf1-l"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "HK Relay", "198.51.100.20", "hash-nf1-r")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK Relay", Address: "198.51.100.20", TokenHash: "hash-nf1-r"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
@@ -110,10 +110,10 @@ func TestNF1InboundNameBackfillSubAndRelayNetwork(t *testing.T) {
 	}
 
 	// 4. 存量空名称补全（ipgeo 不可用时不写入，避免永久丢失国旗）
-	legacyInb, err := st.CreateInbound(ctx, store.Inbound{
+	legacyInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "legacy-socks", Name: "", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound legacy: %v", err)
 	}
@@ -251,14 +251,14 @@ func TestNF1DeferredBackfillConditions(t *testing.T) {
 	defer st.Close()
 
 	// 节点使用域名且尚未上报公网 IP
-	node, err := st.CreateNode(ctx, "Demo JP", "jp.example.com", "hash-nf1-def")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "jp.example.com", TokenHash: "hash-nf1-def"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "socks-def", Name: "", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

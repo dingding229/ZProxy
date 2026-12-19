@@ -106,27 +106,6 @@ func (s *Store) GetNodePortGuard(ctx context.Context, nodeID int64) (NodePortGua
 	return rec, true, nil
 }
 
-// ListAllNodePortGuardStates 批量返回所有已配置过端口防护的节点最近状态（用于节点列表徽标）。
-func (s *Store) ListAllNodePortGuardStates(ctx context.Context) (map[int64]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT node_id, last_state FROM node_port_guard`)
-	if err != nil {
-		return nil, fmt.Errorf("store: list node_port_guard states: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[int64]string)
-	for rows.Next() {
-		var nid int64
-		var state string
-		if err := rows.Scan(&nid, &state); err != nil {
-			return nil, fmt.Errorf("store: scan node_port_guard state: %w", err)
-		}
-		if state != "" {
-			out[nid] = state
-		}
-	}
-	return out, rows.Err()
-}
-
 // SaveNodePortGuard 写入或更新单节点的端口防护记录。
 func (s *Store) SaveNodePortGuard(ctx context.Context, rec NodePortGuard) error {
 	rec.Config = rec.Config.normalized()

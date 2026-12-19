@@ -68,20 +68,20 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "landing", "203.0.113.10", "h-landing")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "landing", Address: "203.0.113.10", TokenHash: "h-landing"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relay1, err := st.CreateNode(ctx, "relay-1", "198.51.100.1", "h-relay-1")
+	relay1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay-1", Address: "198.51.100.1", TokenHash: "h-relay-1"})
 	if err != nil {
 		t.Fatalf("CreateNode relay1: %v", err)
 	}
-	relay2, err := st.CreateNode(ctx, "relay-2", "198.51.100.2", "h-relay-2")
+	relay2, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay-2", Address: "198.51.100.2", TokenHash: "h-relay-2"})
 	if err != nil {
 		t.Fatalf("CreateNode relay2: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       landing.ID,
 		Tag:          "socks-main",
 		Protocol:     wire.ProtoSocks5,
@@ -89,7 +89,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 		Port:         15000,
 		SettingsJSON: `{"udp":false}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	// 触发 1：入站端口变化 15000 -> 15010
 	r1Before, _ := st.GetNode(ctx, relay1.ID)
 	inb.Port = 15010
-	inb, aff, err := st.UpdateInboundWithRelays(ctx, inb)
+	inb, aff, err := st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil || len(aff) != 2 {
 		t.Fatalf("UpdateInbound port: aff=%v err=%v", aff, err)
 	}
@@ -158,7 +158,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 
 	// 触发 2：入站开启 UDP (NF1：中转保留用户选择的 network，不被覆盖)
 	inb.SettingsJSON = `{"udp":true}`
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
+	inb, _, err = st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil {
 		t.Fatalf("UpdateInbound udp: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	// 触发 3：入站协议变化 socks5 -> hysteria2 (network 变为 udp)
 	inb.Protocol = wire.ProtoHysteria2
 	inb.SettingsJSON = `{"cert_pem":"c","key_pem":"k","udp":true}`
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
+	inb, _, err = st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil {
 		t.Fatalf("UpdateInbound protocol: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	}
 
 	// 触发 4：落地节点设置 relay_address -> 目标地址跟随
-	landing, aff, err = st.UpdateNodeWithRelay(ctx, landing.ID, landing.Name, landing.Address, "10.99.0.1", true, 0)
+	landing, aff, _, err = st.UpdateNodeConfigTxWithRegion(ctx, landing.ID, landing.Name, landing.Address, "10.99.0.1", landing.EgressIPs, landing.CountryCode, true, 0, landing.RouteSetID, NodeQuotaConfig{}, nil)
 	if err != nil || len(aff) != 2 {
 		t.Fatalf("UpdateNodeWithRelay: aff=%v err=%v", aff, err)
 	}
@@ -191,7 +191,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 
 	// 触发 5：入站停用/启用 -> 中转自身 enabled 不变，但下发列表与 M7 查询 EffectiveEnabled 跟随
 	inb.Enabled = false
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
+	inb, _, err = st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil {
 		t.Fatalf("UpdateInbound disable: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestRelayAutoFollowBatchAtomicityConvertAndM7Query(t *testing.T) {
 	}
 
 	inb.Enabled = true
-	inb, _, err = st.UpdateInboundWithRelays(ctx, inb)
+	inb, _, err = st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil {
 		t.Fatalf("UpdateInbound re-enable: %v", err)
 	}

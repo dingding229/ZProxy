@@ -28,7 +28,7 @@ func TestR5_01_AckWALReplayPreservesLastAckedSeqAcrossRestart(t *testing.T) {
 	defer st.Close()
 
 	ctx := context.Background()
-	node, err := st.CreateNode(ctx, "r501-node", "127.0.0.1", "tokhash-r501")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "r501-node", Address: "127.0.0.1", TokenHash: "tokhash-r501"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -40,13 +40,13 @@ func TestR5_01_AckWALReplayPreservesLastAckedSeqAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create u2: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:   node.ID,
 		Tag:      "vless-r501",
 		Protocol: "vless",
 		Port:     443,
 		Enabled:  true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

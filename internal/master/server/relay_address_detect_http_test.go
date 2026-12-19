@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -37,7 +38,7 @@ func TestDetectRelayAddressHandlerEndToEnd(t *testing.T) {
 	}
 
 	landingTok := "tok-landing-detect"
-	landing, err := st.CreateNode(ctx, "landing-test", "203.0.113.10", auth.HashToken(landingTok))
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "landing-test", Address: "203.0.113.10", TokenHash: auth.HashToken(landingTok)})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
@@ -109,12 +110,12 @@ func TestDetectRelayAddressHandlerEndToEnd(t *testing.T) {
 
 	// 3. 落地节点（新版）+ 转发节点 1（新版，模拟阻塞以便测并发 409）+ 转发节点 2（旧版，不应收到 probe.run）
 	relay1Tok := "tok-relay1-detect"
-	relay1, err := st.CreateNode(ctx, "relay-new", "198.51.100.1", auth.HashToken(relay1Tok))
+	relay1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-new", Address: "198.51.100.1", TokenHash: auth.HashToken(relay1Tok)})
 	if err != nil {
 		t.Fatalf("create relay1: %v", err)
 	}
 	relay2Tok := "tok-relay2-detect"
-	relay2, err := st.CreateNode(ctx, "relay-old", "198.51.100.2", auth.HashToken(relay2Tok))
+	relay2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-old", Address: "198.51.100.2", TokenHash: auth.HashToken(relay2Tok)})
 	if err != nil {
 		t.Fatalf("create relay2: %v", err)
 	}

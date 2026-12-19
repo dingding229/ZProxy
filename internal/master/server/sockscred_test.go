@@ -359,7 +359,7 @@ func TestSocksCredOnlyAffectsAuthorizedEnabledSocksNodes(t *testing.T) {
 	ctx := context.Background()
 
 	mkNode := func(name string) store.Node {
-		n, err := st.CreateNode(ctx, name, name+".example.com", "hash-"+name)
+		n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: name, Address: name + ".example.com", TokenHash: "hash-" + name})
 		if err != nil {
 			t.Fatalf("create node %s: %v", name, err)
 		}
@@ -375,7 +375,7 @@ func TestSocksCredOnlyAffectsAuthorizedEnabledSocksNodes(t *testing.T) {
 		if proto == wire.ProtoVLESS {
 			settings = `{"security":"none"}`
 		}
-		inb, err := st.CreateInbound(ctx, store.Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 			NodeID:       nodeID,
 			Tag:          tag,
 			Protocol:     proto,
@@ -383,7 +383,7 @@ func TestSocksCredOnlyAffectsAuthorizedEnabledSocksNodes(t *testing.T) {
 			Port:         port,
 			SettingsJSON: settings,
 			Enabled:      enabled,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inbound %s: %v", tag, err)
 		}

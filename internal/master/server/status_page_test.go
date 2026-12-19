@@ -242,11 +242,11 @@ func TestStatusJSONFilteringCacheAndRateLimit(t *testing.T) {
 	}
 
 	// 创建两个节点：仅节点 1 纳入展示且配置别名；节点 2 不应出现
-	n1, err := st.CreateNodeWithRegion(ctx, "RealSecretName-HK", "198.51.100.77", "JP", auth.HashToken("tok-1"), "")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "RealSecretName-HK", Address: "198.51.100.77", CountryCode: "JP", TokenHash: auth.HashToken("tok-1")})
 	if err != nil {
 		t.Fatalf("create node 1: %v", err)
 	}
-	_, err = st.CreateNodeWithRegion(ctx, "HiddenNode-US", "203.0.113.88", "US", auth.HashToken("tok-2"), "")
+	_, err = st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HiddenNode-US", Address: "203.0.113.88", CountryCode: "US", TokenHash: auth.HashToken("tok-2")})
 	if err != nil {
 		t.Fatalf("create node 2: %v", err)
 	}

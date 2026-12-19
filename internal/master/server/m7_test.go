@@ -74,11 +74,11 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 	cookies := loginRR.Result().Cookies()
 
 	// 创建节点、入站与用户
-	node, err := st.CreateNode(ctx, "JP-Node", "jp.example.com", "node-hash-1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-Node", Address: "jp.example.com", TokenHash: "node-hash-1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "socks-main",
 		Protocol:     wire.ProtoSocks5,
@@ -86,7 +86,7 @@ func TestSubscriptionPublicAPIAndRateLimit(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{"udp":true}`,
 		Enabled:      true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 

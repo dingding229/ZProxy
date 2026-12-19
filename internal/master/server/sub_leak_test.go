@@ -75,12 +75,12 @@ func TestSUBL1SubscriptionLeakDetection(t *testing.T) {
 	}
 
 	// 创建节点：包含直连 IP、域名解析 IP、reported_ipv4、relay_address
-	n1, err := st.CreateNode(ctx, "node-direct", "node-domain.example.com", "h-subl-1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-direct", Address: "node-domain.example.com", TokenHash: "h-subl-1"})
 	if err != nil {
 		t.Fatalf("CreateNode n1: %v", err)
 	}
 	_ = st.UpdateNodeReportedIP(ctx, n1.ID, "198.51.100.88", "", store.Now())
-	_, _, _ = st.UpdateNodeWithRelay(ctx, n1.ID, n1.Name, n1.Address, "198.51.100.99", true, 0)
+	_, _, _, _ = st.UpdateNodeConfigTxWithRegion(ctx, n1.ID, n1.Name, n1.Address, "198.51.100.99", n1.EgressIPs, n1.CountryCode, true, 0, n1.RouteSetID, store.NodeQuotaConfig{}, nil)
 
 	// 创建用户
 	rr = doAdmin(http.MethodPost, "/api/users", map[string]any{"name": "subl-user"})

@@ -218,11 +218,11 @@ func TestIPListsCRUDPreviewDownloadAndLookup(t *testing.T) {
 	// 创建 2 个节点与 1 个用户
 	tok1 := "node-token-1-secret"
 	tok2 := "node-token-2-secret"
-	n1, err := st.CreateNode(ctx, "node-1", "198.18.0.10", auth.HashToken(tok1))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-1", Address: "198.18.0.10", TokenHash: auth.HashToken(tok1)})
 	if err != nil {
 		t.Fatalf("create node1: %v", err)
 	}
-	if _, err := st.CreateNode(ctx, "node-2", "198.18.0.20", auth.HashToken(tok2)); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-2", Address: "198.18.0.20", TokenHash: auth.HashToken(tok2)}); err != nil {
 		t.Fatalf("create node2: %v", err)
 	}
 	u1, err := st.CreateUser(ctx, store.User{Name: "alice", UUID: "11111111-1111-1111-1111-111111111111", Enabled: true, SubToken: "subtok1"})
@@ -489,11 +489,11 @@ func TestIPListReviewFixes(t *testing.T) {
 	ctx := context.Background()
 
 	tok1 := "review-tok-1"
-	n1, err := st.CreateNode(ctx, "rev-node-1", "198.18.0.31", auth.HashToken(tok1))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "rev-node-1", Address: "198.18.0.31", TokenHash: auth.HashToken(tok1)})
 	if err != nil {
 		t.Fatalf("create node1: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "rev-node-2", "198.18.0.32", auth.HashToken("review-tok-2"))
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "rev-node-2", Address: "198.18.0.32", TokenHash: auth.HashToken("review-tok-2")})
 	if err != nil {
 		t.Fatalf("create node2: %v", err)
 	}
@@ -554,7 +554,7 @@ func TestIPListReviewFixes(t *testing.T) {
 	}
 
 	// 删除 node-1 后验证 list1 和 blk 均被自动停用且不再匹配 node-2
-	if err := st.DeleteNode(ctx, n1.ID); err != nil {
+	if _, err := st.DeleteNodeWithAffected(ctx, n1.ID); err != nil {
 		t.Fatalf("delete node1: %v", err)
 	}
 	afterList1, _ := st.GetIPList(ctx, list1.ID)

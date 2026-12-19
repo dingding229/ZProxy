@@ -45,17 +45,17 @@ func openH04TestStore(t *testing.T, name string) (*store.Store, int64) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	node, err := st.CreateNode(ctx, "h04-node", "198.51.100.1", "tok-h04")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "h04-node", Address: "198.51.100.1", TokenHash: "tok-h04"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if _, err := st.UpdateNodeQuota(ctx, node.ID, store.NodeQuotaConfig{
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, store.NodeQuotaConfig{
 		QuotaBytes:      1 << 30,
 		QuotaResetDay:   1,
 		QuotaMode:       store.QuotaModeBoth,
 		QuotaCalibBytes: 500,
 		QuotaAction:     store.QuotaActionNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("update node quota: %v", err)
 	}
 	return st, node.ID
@@ -117,7 +117,7 @@ func feedSnapshots(t *testing.T, st *store.Store, nodeID int64, batches []traffi
 		if len(b.NetSnapshots) == 0 {
 			continue
 		}
-		if _, _, _, _, err := st.RecordNodeNetCounterSnapshots(ctx, nodeID, b.NetSnapshots, masterNow, loc); err != nil {
+		if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, nodeID, uint64(i+2), masterNow, nil, nil, nil, nil, nil, b.NetSnapshots, masterNow, false, loc, nil); err != nil {
 			t.Fatalf("batch[%d] RecordNodeNetCounterSnapshots: %v", i, err)
 		}
 	}
@@ -216,10 +216,10 @@ func TestH04_NetSnapshotCompactionDifferentialWithStore(t *testing.T) {
 			st *store.Store
 			id int64
 		}{{rawSt, rawID}, {compSt, compID}} {
-			if _, _, _, _, err := pair.st.RecordNodeNetCounterSnapshots(ctx, pair.id, []wire.NetCounterSnapshot{
+			if _, _, _, _, _, err := pair.st.IngestTrafficReportFullWithNet(ctx, pair.id, 1, jan30.Unix(), nil, nil, nil, nil, nil, []wire.NetCounterSnapshot{
 				{Time: jan30.Unix() - 60, RxTotal: 100, TxTotal: 200},
 				{Time: jan30.Unix(), RxTotal: 1100, TxTotal: 2200},
-			}, jan30.Unix(), time.UTC); err != nil {
+			}, jan30.Unix(), false, time.UTC, nil); err != nil {
 				t.Fatalf("seed jan30: %v", err)
 			}
 			if _, err := pair.st.EvaluateNodeQuota(ctx, pair.id, jan30, time.UTC); err != nil {

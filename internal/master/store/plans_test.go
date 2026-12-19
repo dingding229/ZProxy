@@ -109,14 +109,14 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 	ctx := context.Background()
 	st := openPlansTestStore(t)
 
-	node, err := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "socks-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
 		SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,17 +173,17 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(s uint64) {
 			defer wg.Done()
-			_, _ = st.IngestTraffic(ctx, node.ID, s, now, []wire.TrafficItem{
+			_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, node.ID, s, now, []wire.TrafficItem{
 				{UserID: u.ID, InboundTag: "socks-1", Up: 100, Down: 200},
-			}, time.UTC, nil)
+			}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 		}(seq)
 	}
 	wg.Wait()
 
 	// Also replay seq=1 -> must be deduplicated
-	applied, err := st.IngestTraffic(ctx, node.ID, 1, now, []wire.TrafficItem{
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, now, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: "socks-1", Up: 99999, Down: 99999},
-	}, time.UTC, nil)
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	if err != nil || applied {
 		t.Fatalf("expected duplicate seq=1 to be skipped, applied=%v err=%v", applied, err)
 	}
@@ -199,9 +199,9 @@ func TestMultiPlanPriorityChargingAndConcurrency(t *testing.T) {
 	// so tail traffic must be charged to the most recently deactivated plan (upLow).
 	_, _, _, _ = st.SetUserPlanDisabled(ctx, upHigh.ID, true, now-3605, time.UTC)
 	_, _, _, _ = st.SetUserPlanDisabled(ctx, upLow.ID, true, now-3600, time.UTC)
-	applied, err = st.IngestTraffic(ctx, node.ID, 100, now+10, []wire.TrafficItem{
+	applied, _, _, _, _, err = st.IngestTrafficReportFullWithNet(ctx, node.ID, 100, now+10, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: "socks-1", Up: 50, Down: 250},
-	}, time.UTC, nil)
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	if err != nil || !applied {
 		t.Fatalf("tail traffic ingest failed: applied=%v err=%v", applied, err)
 	}

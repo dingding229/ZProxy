@@ -17,15 +17,15 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "jp", "203.0.113.10", "h1")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "jp", Address: "203.0.113.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	landing, _, err = st.UpdateNodeWithRelay(ctx, landing.ID, landing.Name, landing.Address, "10.0.0.10", true, landing.Sort)
+	landing, _, _, err = st.UpdateNodeConfigTxWithRegion(ctx, landing.ID, landing.Name, landing.Address, "10.0.0.10", landing.EgressIPs, landing.CountryCode, true, landing.Sort, landing.RouteSetID, store.NodeQuotaConfig{}, nil)
 	if err != nil {
 		t.Fatalf("UpdateNode landing relay_address: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "hk", "198.51.100.20", "h2")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hk", Address: "198.51.100.20", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
@@ -49,18 +49,18 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	}
 
 	// 落地：Snell [30000, 30009] + 单端口 Socks5 :1080
-	snellInb, err := st.CreateInbound(ctx, store.Inbound{
+	snellInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "snell-1", Protocol: wire.ProtoSnell, Listen: "::", Port: 0,
 		SettingsJSON: `{"version":6,"port_range_start":30000,"port_range_end":30009}`,
-		Enabled: true,
-	})
+		Enabled:      true,
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound snell: %v", err)
 	}
-	socksInb, err := st.CreateInbound(ctx, store.Inbound{
+	socksInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "socks-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1080,
 		SettingsJSON: `{"udp":false}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound socks: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestRL2RangeRelayExpansionAndLifecycle(t *testing.T) {
 	}
 
 	// 停用 u1：展开结果应只剩 u2（port 40001 -> 30001）+ socks
-	if _, err := st.UpdateUser(ctx, u1.ID, u1.Name, u1.Note, false); err != nil {
+	if _, err := st.UpdateUserWithSubEntries(ctx, u1.ID, u1.Name, u1.Note, false, ""); err != nil {
 		t.Fatalf("disable u1: %v", err)
 	}
 	cfg2, err := BuildForNode(ctx, st, relayNode.ID)

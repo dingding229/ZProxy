@@ -17,7 +17,7 @@ func TestM14_SingleTxMainAndRoutingStatsAtomic(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-m14", "127.0.0.1", "tok-m14")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-m14", Address: "127.0.0.1", TokenHash: "tok-m14"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,9 +25,9 @@ func TestM14_SingleTxMainAndRoutingStatsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1080, SettingsJSON: "{}", Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, rules, err := st.CreateRouteSet(ctx, RouteSet{Name: "rs-m14", DefaultOutbound: "direct"}, []RouteRule{
@@ -50,7 +50,7 @@ func TestM14_SingleTxMainAndRoutingStatsAtomic(t *testing.T) {
 	outs := []wire.OutboundTraffic{{Tag: "direct", Up: 1000, Down: 2000}}
 	hits := []wire.RuleHit{{RuleID: rule.ID, Count: 5}}
 
-	applied, err := st.IngestTrafficReportFull(ctx, node.ID, 101, now, items, nil, nil, outs, hits, false, time.UTC, nil)
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 101, now, items, nil, nil, outs, hits, nil, 0, false, time.UTC, nil)
 	if err == nil || applied {
 		t.Fatalf("expected full ingest failure on injected outbound error, got applied=%v err=%v", applied, err)
 	}
@@ -68,7 +68,7 @@ func TestM14_SingleTxMainAndRoutingStatsAtomic(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `DROP TRIGGER fail_outbound_insert`); err != nil {
 		t.Fatal(err)
 	}
-	applied, err = st.IngestTrafficReportFull(ctx, node.ID, 101, now, items, nil, nil, outs, hits, false, time.UTC, nil)
+	applied, _, _, _, _, err = st.IngestTrafficReportFullWithNet(ctx, node.ID, 101, now, items, nil, nil, outs, hits, nil, 0, false, time.UTC, nil)
 	if err != nil || !applied {
 		t.Fatalf("expected replay of seq=101 to succeed, got applied=%v err=%v", applied, err)
 	}
@@ -90,7 +90,7 @@ func TestM15_HistoricalPlanBillingAndPeriodAssignment(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-m15", "127.0.0.1", "tok-m15")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-m15", Address: "127.0.0.1", TokenHash: "tok-m15"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +98,9 @@ func TestM15_HistoricalPlanBillingAndPeriodAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-m15", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1081, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestM15_HistoricalPlanBillingAndPeriodAssignment(t *testing.T) {
 
 	// 收到 4 月 5 日的补报流量：必须记到当时有效的 Plan A，绝不能扣当前 active 的 Plan B
 	items := []wire.TrafficItem{{UserID: user.ID, InboundTag: "inb-m15", Up: 1000, Down: 2000}}
-	applied, err := st.IngestTrafficReportFull(ctx, node.ID, 201, day5, items, nil, nil, nil, nil, false, time.UTC, nil)
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 201, day5, items, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	if err != nil || !applied {
 		t.Fatalf("ingest late day5: applied=%v err=%v", applied, err)
 	}
@@ -153,7 +153,7 @@ func TestM15_HistoricalPlanBillingAndPeriodAssignment(t *testing.T) {
 
 	// skipPlanCharge=true（超 90 天过旧补报）：不扣 Plan B
 	veryOld := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	if _, err := st.IngestTrafficReportFull(ctx, node.ID, 202, veryOld, items, nil, nil, nil, nil, true, time.UTC, nil); err != nil {
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 202, veryOld, items, nil, nil, nil, nil, nil, 0, true, time.UTC, nil); err != nil {
 		t.Fatalf("ingest very old: %v", err)
 	}
 	_ = st.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(used_bytes), 0) FROM user_plan_usage WHERE user_plan_id = ?`, upB.ID).Scan(&usedB)
@@ -170,13 +170,13 @@ func TestM16_NetCounterSnapshotsApportionmentAndMultiPeriodRollover(t *testing.T
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-m16", "127.0.0.1", "tok-m16")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-m16", Address: "127.0.0.1", TokenHash: "tok-m16"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpdateNodeQuota(ctx, node.ID, NodeQuotaConfig{
+	if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, NodeQuotaConfig{
 		QuotaBytes: 100 << 30, QuotaResetDay: 1, QuotaMode: QuotaModeBoth, QuotaCalibBytes: 500, QuotaAction: QuotaActionNone,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,7 +202,7 @@ func TestM16_NetCounterSnapshotsApportionmentAndMultiPeriodRollover(t *testing.T
 	snaps[4] = wire.NetCounterSnapshot{Time: time.Date(2026, 1, 11, 23, 30, 0, 0, time.UTC).Unix(), RxTotal: 5000, TxTotal: 4300}
 	snaps[5] = wire.NetCounterSnapshot{Time: time.Date(2026, 1, 12, 0, 15, 0, 0, time.UTC).Unix(), RxTotal: 6000, TxTotal: 5300}
 
-	drx, dtx, _, _, err := st.RecordNodeNetCounterSnapshots(ctx, node.ID, snaps, d3.Unix(), time.UTC)
+	_, drx, dtx, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, d3.Unix(), nil, nil, nil, nil, nil, snaps, d3.Unix(), false, time.UTC, nil)
 	if err != nil {
 		t.Fatalf("record snapshots: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestReview_R08_NetSnapshotsInSingleTxWithTrafficIngest(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-r08", "127.0.0.1", "tok-r08")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-r08", Address: "127.0.0.1", TokenHash: "tok-r08"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,9 +283,9 @@ func TestReview_R08_NetSnapshotsInSingleTxWithTrafficIngest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-r08", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1082, SettingsJSON: "{}", Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -334,7 +334,7 @@ func TestReview_R10_HardDeletedOldPlanDoesNotChargeNewPlan(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-r10", "127.0.0.1", "tok-r10")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-r10", Address: "127.0.0.1", TokenHash: "tok-r10"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,9 +342,9 @@ func TestReview_R10_HardDeletedOldPlanDoesNotChargeNewPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-r10", Protocol: wire.ProtoSocks5, Listen: "0.0.0.0", Port: 1083, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestReview_R10_HardDeletedOldPlanDoesNotChargeNewPlan(t *testing.T) {
 	}
 
 	items := []wire.TrafficItem{{UserID: user.ID, InboundTag: "inb-r10", Up: 1000, Down: 2000}}
-	applied, err := st.IngestTrafficReportFull(ctx, node.ID, 401, day5, items, nil, nil, nil, nil, false, time.UTC, nil)
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 401, day5, items, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	if err != nil || !applied {
 		t.Fatalf("ingest day5: applied=%v err=%v", applied, err)
 	}

@@ -5,12 +5,13 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"zproxy/internal/master/store"
 )
 
 func TestUpgradeStateNodeAPIs(t *testing.T) {
 	srv, st := newInternalTestServer(t)
 	ctx := t.Context()
-	n, err := st.CreateNode(ctx, "Demo HK", "192.0.2.20", "demo")
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "192.0.2.20", TokenHash: "demo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +59,14 @@ func TestUpgradeStateNodeAPIs(t *testing.T) {
 	check(fields{})
 	srv.upgradeInFlight.Store(true)
 	for _, task := range []fields{{Target: "1.0.7", State: "succeeded"}, {Target: "1.0.8", State: "failed"}, {Target: "1.0.8", State: "pending"}} {
-		u, err := st.CreateAgentUpgradeWithFinished(ctx, n.ID, task.Target, task.State, "", task.State != "pending")
+		u, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, "", n.ID, task.Target, task.State, "", "", "", "")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if task.State != "pending" {
+			if err := st.UpdateAgentUpgradeStateForInstance(ctx, "", u.ID, task.State, "", true); err != nil {
+				t.Fatal(err)
+			}
 		}
 		task.ID = u.ID
 		check(task)

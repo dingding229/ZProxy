@@ -18,11 +18,11 @@ func TestOutboundDualSendThroughCapabilityGating(t *testing.T) {
 	}
 	defer st.Close()
 
-	nNew, err := st.CreateNode(ctx, "node-new", "203.0.113.1", "tok-new")
+	nNew, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-new", Address: "203.0.113.1", TokenHash: "tok-new"})
 	if err != nil {
 		t.Fatalf("CreateNode new: %v", err)
 	}
-	nOld, err := st.CreateNode(ctx, "node-old", "203.0.113.2", "tok-old")
+	nOld, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-old", Address: "203.0.113.2", TokenHash: "tok-old"})
 	if err != nil {
 		t.Fatalf("CreateNode old: %v", err)
 	}

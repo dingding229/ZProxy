@@ -16,6 +16,7 @@ import (
 
 	"zproxy/internal/master/hub"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/release"
 	"zproxy/internal/wire"
 )
@@ -43,7 +44,7 @@ func TestFR5R507BoundMultiArchValidationAndOfflineDispatch(t *testing.T) {
 	}
 
 	// 1. 离线节点派发（2c）：返回 ErrNodeOffline 且绝不留下占槽记录
-	node, err := srv.store.CreateNode(ctx, "node-offline", "127.0.0.1", "hash-offline")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-offline", Address: "127.0.0.1", TokenHash: "hash-offline"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestFR5R507BoundMultiArchValidationAndOfflineDispatch(t *testing.T) {
 func TestFR5J2bCancelAgentUpgradeReleasesSlotAndAudits(t *testing.T) {
 	srv, _ := newInternalTestServer(t)
 	ctx := context.Background()
-	node, err := srv.store.CreateNode(ctx, "node-cancel", "127.0.0.1", "hash-cancel")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-cancel", Address: "127.0.0.1", TokenHash: "hash-cancel"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +96,7 @@ func TestFR5J2bCancelAgentUpgradeReleasesSlotAndAudits(t *testing.T) {
 		t.Fatalf("FR5-J 2b: expected 200 on cancel, got %d body=%s", rr.Code, rr.Body.String())
 	}
 
-	after, err := srv.store.GetAgentUpgradeByID(ctx, rec.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := storetest.Upgrade(t, srv.store, rec.ID)
 	if after.State != store.UpgradeStateFailed || after.FinishedAt == 0 || !strings.Contains(after.Message, "stuck in observation") {
 		t.Fatalf("FR5-J 2b: expected failed with finished_at>0 after cancel, got %+v", after)
 	}
@@ -125,7 +123,7 @@ func TestFR5J2bCancelAgentUpgradeReleasesSlotAndAudits(t *testing.T) {
 func TestFR5R508TransactionalActiveSlotIncludesInstalledAndBlocksConcurrentDispatch(t *testing.T) {
 	srv, _ := newInternalTestServer(t)
 	ctx := context.Background()
-	node, err := srv.store.CreateNode(ctx, "node-r508", "127.0.0.1", "hash-r508")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r508", Address: "127.0.0.1", TokenHash: "hash-r508"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +148,7 @@ func TestFR5R508TransactionalActiveSlotIncludesInstalledAndBlocksConcurrentDispa
 	}
 
 	// 终态后槽位释放
-	if err := srv.store.UpdateAgentUpgradeState(ctx, rec1.ID, store.UpgradeStateSucceeded, "confirmed", true); err != nil {
+	if err := srv.store.UpdateAgentUpgradeStateForInstance(ctx, "", rec1.ID, store.UpgradeStateSucceeded, "confirmed", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -187,7 +185,7 @@ func TestFR5R508TransactionalActiveSlotIncludesInstalledAndBlocksConcurrentDispa
 func TestFR5R518UpgradeMessageAndConflictNoteSanitizedAndUTF8Bounded(t *testing.T) {
 	srv, _ := newInternalTestServer(t)
 	ctx := context.Background()
-	node, err := srv.store.CreateNode(ctx, "node-r518", "127.0.0.1", "hash-r518")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r518", Address: "127.0.0.1", TokenHash: "hash-r518"})
 	if err != nil {
 		t.Fatal(err)
 	}

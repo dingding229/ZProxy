@@ -22,7 +22,7 @@ func TestAudit4_M4_HandleKeyMismatchResetsWarpAccounts(t *testing.T) {
 	defer st.Close()
 
 	cm := NewCryptoManager(st, dir, nil)
-	node, err := st.CreateNode(ctx, "n1", "1.2.3.4", "tok-hash-m4")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.2.3.4", TokenHash: "tok-hash-m4"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

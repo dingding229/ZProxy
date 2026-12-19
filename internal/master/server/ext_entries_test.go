@@ -30,18 +30,18 @@ func TestExtEntryAPIHistorySourceIPsAndStats(t *testing.T) {
 	}
 
 	// 创建两台服务器：JP（落地）与 US（无关服务器）
-	jp, err := st.CreateNode(ctx, "Demo JP", "198.51.100.10", "h1")
+	jp, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "198.51.100.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create jp: %v", err)
 	}
-	us, err := st.CreateNode(ctx, "Demo US", "198.51.100.40", "h2")
+	us, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo US", Address: "198.51.100.40", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create us: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jp.ID, Tag: "vless-jp", Name: "JP VLESS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 443, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -101,10 +101,10 @@ func TestExtEntryAPIHistorySourceIPsAndStats(t *testing.T) {
 	}
 
 	// 在线 IP 统计：仅对目标服务器 JP 排除 203.0.113.5/203.0.113.6，对无关服务器 US 不排除
-	usInb, err := st.CreateInbound(ctx, store.Inbound{
+	usInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: us.ID, Tag: "vless-us", Name: "US VLESS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 443, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create us inbound: %v", err)
 	}

@@ -10,13 +10,14 @@ import (
 	"testing"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
 func TestM6SnellInboundValidationAllocationStabilityAndExhaustion(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
-	node, err := st.CreateNode(context.Background(), "snell-node", "1.2.3.4", "snell-token-hash")
+	node, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "snell-node", Address: "1.2.3.4", TokenHash: "snell-token-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

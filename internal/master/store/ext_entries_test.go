@@ -236,31 +236,31 @@ func TestExtEntryCRUDValidationCascadeAndAuth(t *testing.T) {
 	defer st.Close()
 
 	// 创建 3 台服务器：落地 JP、中转 HK、中转 SG
-	jp, err := st.CreateNode(ctx, "Demo JP", "198.51.100.10", "h1")
+	jp, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo JP", Address: "198.51.100.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create jp: %v", err)
 	}
-	hk, err := st.CreateNode(ctx, "Demo HK", "198.51.100.20", "h2")
+	hk, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo HK", Address: "198.51.100.20", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create hk: %v", err)
 	}
-	sg, err := st.CreateNode(ctx, "Demo SG", "198.51.100.30", "h3")
+	sg, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo SG", Address: "198.51.100.30", TokenHash: "h3"})
 	if err != nil {
 		t.Fatalf("create sg: %v", err)
 	}
 
 	// 入站 1：VLESS 443；入站 2：Snell 端口段 20000-20009 (span=10)
-	vlessInb, err := st.CreateInbound(ctx, Inbound{
+	vlessInb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: jp.ID, Tag: "vless-jp", Name: "JP VLESS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 443, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create vless inbound: %v", err)
 	}
-	snellInb, err := st.CreateInbound(ctx, Inbound{
+	snellInb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: jp.ID, Tag: "snell-jp", Name: "JP Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 20000, SettingsJSON: `{"version":5,"port_range_start":20000,"port_range_end":20009}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}
@@ -355,10 +355,6 @@ func TestExtEntryCRUDValidationCascadeAndAuth(t *testing.T) {
 		t.Fatalf("assign planExtOnly: %v", err)
 	}
 
-	authNodes, err := st.ListAuthorizedNodeIDsForUser(ctx, user.ID)
-	if err != nil || len(authNodes) != 1 || authNodes[0] != jp.ID {
-		t.Fatalf("expected authorized node [JP=%d], got %v err=%v", jp.ID, authNodes, err)
-	}
 	authInbs, err := st.ListEnabledInboundsForUser(ctx, user.ID)
 	if err != nil || len(authInbs) != 2 {
 		t.Fatalf("expected 2 authorized inbounds, got %d err=%v", len(authInbs), err)
@@ -443,20 +439,20 @@ func TestExtEntryDeleteForwardAndDeleteRelayNodeRevokesLandingAuth(t *testing.T)
 	}
 	defer st.Close()
 
-	jp, err := st.CreateNode(ctx, "Demo JP", "198.51.100.10", "h-jp")
+	jp, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo JP", Address: "198.51.100.10", TokenHash: "h-jp"})
 	if err != nil {
 		t.Fatalf("create jp: %v", err)
 	}
-	hk, err := st.CreateNode(ctx, "Demo HK", "198.51.100.20", "h-hk")
+	hk, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo HK", Address: "198.51.100.20", TokenHash: "h-hk"})
 	if err != nil {
 		t.Fatalf("create hk: %v", err)
 	}
 
 	// 落地 Snell 端口段入站（20000-20009）
-	snellInb, err := st.CreateInbound(ctx, Inbound{
+	snellInb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: jp.ID, Tag: "snell-jp", Name: "JP Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 20000, SettingsJSON: `{"version":5,"port_range_start":20000,"port_range_end":20009}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}
@@ -534,13 +530,13 @@ func TestExtEntryDeleteForwardAndDeleteRelayNodeRevokesLandingAuth(t *testing.T)
 	if jpAfter1.Revision <= jpBefore1.Revision {
 		t.Fatalf("expected landing node revision bumped after DeleteForward: before=%d after=%d", jpBefore1.Revision, jpAfter1.Revision)
 	}
-	if nodesA, _ := st.ListAuthorizedNodeIDsForUser(ctx, userA.ID); len(nodesA) != 0 {
+	if nodesA, _ := st.ListEnabledInboundsForUser(ctx, userA.ID); len(nodesA) != 0 {
 		t.Fatalf("userA should lose landing authorization after DeleteForward, got %v", nodesA)
 	}
 	if portsAfterA, _ := st.ListUserPortsByUser(ctx, userA.ID); portsAfterA[snellInb.ID] != 0 {
 		t.Fatalf("userA user_port should be reclaimed after DeleteForward, got %+v", portsAfterA)
 	}
-	if nodesB, _ := st.ListAuthorizedNodeIDsForUser(ctx, userB.ID); len(nodesB) != 1 || nodesB[0] != jp.ID {
+	if nodesB, _ := st.ListEnabledInboundsForUser(ctx, userB.ID); len(nodesB) != 1 || nodesB[0].NodeID != jp.ID {
 		t.Fatalf("userB should retain landing authorization via direct node, got %v", nodesB)
 	}
 	if portsAfterB, _ := st.ListUserPortsByUser(ctx, userB.ID); portsAfterB[snellInb.ID] != portsBeforeB[snellInb.ID] {
@@ -599,7 +595,7 @@ func TestExtEntryDeleteForwardAndDeleteRelayNodeRevokesLandingAuth(t *testing.T)
 	if jpAfter2.Revision <= jpBefore2.Revision {
 		t.Fatalf("expected landing node revision bumped after DeleteNodeWithAffected: before=%d after=%d", jpBefore2.Revision, jpAfter2.Revision)
 	}
-	if nodesC, _ := st.ListAuthorizedNodeIDsForUser(ctx, userC.ID); len(nodesC) != 0 {
+	if nodesC, _ := st.ListEnabledInboundsForUser(ctx, userC.ID); len(nodesC) != 0 {
 		t.Fatalf("userC should lose landing authorization after DeleteNodeWithAffected, got %v", nodesC)
 	}
 	if portsAfterC, _ := st.ListUserPortsByUser(ctx, userC.ID); portsAfterC[snellInb.ID] != 0 {

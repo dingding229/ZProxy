@@ -111,14 +111,14 @@ func TestAccessRuleDomainRegexAPIValidationAndCapabilityGating(t *testing.T) {
 	}
 
 	// 4. GET /api/access-rules reports unsupported_regex_nodes for connected old nodes
-	oldNode, err := st.CreateNode(ctx, "old-agent", "203.0.113.10", "tok-old")
+	oldNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "old-agent", Address: "203.0.113.10", TokenHash: "tok-old"})
 	if err != nil {
 		t.Fatalf("create old node: %v", err)
 	}
 	if err := st.UpdateNodeHello(ctx, oldNode.ID, "1.0.1", `{}`, store.Now()); err != nil {
 		t.Fatalf("hello old node: %v", err)
 	}
-	newNode, err := st.CreateNode(ctx, "new-agent", "203.0.113.11", "tok-new")
+	newNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "new-agent", Address: "203.0.113.11", TokenHash: "tok-new"})
 	if err != nil {
 		t.Fatalf("create new node: %v", err)
 	}

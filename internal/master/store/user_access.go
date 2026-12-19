@@ -63,34 +63,3 @@ func listAuthorizedUserIDsForInboundTx(ctx context.Context, q interface {
 	}
 	return out, nil
 }
-
-// ListAuthorizedNodeIDsForUser 返回某用户当前拥有有效访问授权（active 套餐 plan_sub_nodes）的全部启用节点 ID（升序）。
-func (s *Store) ListAuthorizedNodeIDsForUser(ctx context.Context, userID int64) ([]int64, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT DISTINCT i.node_id
-		   FROM inbounds i
-		   JOIN nodes n ON n.id = i.node_id
-		  WHERE n.enabled = 1
-		    AND i.enabled = 1
-		    AND `+sqlUserAuthorizedForInbound("?", "i")+`
-		  ORDER BY i.node_id ASC`,
-		userID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list authorized nodes for user %d: %w", userID, err)
-	}
-	defer rows.Close()
-
-	var out []int64
-	for rows.Next() {
-		var nid int64
-		if err := rows.Scan(&nid); err != nil {
-			return nil, fmt.Errorf("store: scan authorized node for user %d: %w", userID, err)
-		}
-		out = append(out, nid)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate authorized nodes for user %d: %w", userID, err)
-	}
-	return out, nil
-}

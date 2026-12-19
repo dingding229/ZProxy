@@ -22,17 +22,17 @@ func TestN01_SingleAndBatchResetUsageClearBucketsAndChargeIdentically(t *testing
 
 	// 1. 单人清零
 	stSingle, n1, inb1, _, u1, up1 := setupR2BillingFixture(t, "max", 1.0)
-	if _, err := stSingle.IngestTraffic(ctx, n1.ID, 1, ts, []wire.TrafficItem{
+	if _, _, _, _, _, err := stSingle.IngestTrafficReportFullWithNet(ctx, n1.ID, 1, ts, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: inb1.Tag, Up: 100, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("single ingest 1: %v", err)
 	}
 	if _, _, err := stSingle.ResetUserPlanUsage(ctx, up1.ID, ts+60, time.UTC); err != nil {
 		t.Fatalf("single reset: %v", err)
 	}
-	if _, err := stSingle.IngestTraffic(ctx, n1.ID, 2, ts+90, []wire.TrafficItem{
+	if _, _, _, _, _, err := stSingle.IngestTrafficReportFullWithNet(ctx, n1.ID, 2, ts+90, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: inb1.Tag, Up: 0, Down: 80},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("single ingest 2: %v", err)
 	}
 	gotSingle, err := stSingle.GetUserPlan(ctx, up1.ID, ts+90, time.UTC)
@@ -42,9 +42,9 @@ func TestN01_SingleAndBatchResetUsageClearBucketsAndChargeIdentically(t *testing
 
 	// 2. 批量清零（旧代码未清 user_plan_usage_buckets，导致 max(100,80)-max(100,0)=0）
 	stBatch, n2, inb2, _, u2, up2 := setupR2BillingFixture(t, "max", 1.0)
-	if _, err := stBatch.IngestTraffic(ctx, n2.ID, 1, ts, []wire.TrafficItem{
+	if _, _, _, _, _, err := stBatch.IngestTrafficReportFullWithNet(ctx, n2.ID, 1, ts, []wire.TrafficItem{
 		{UserID: u2.ID, InboundTag: inb2.Tag, Up: 100, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("batch ingest 1: %v", err)
 	}
 	if _, _, err := stBatch.BatchResetUserPlanUsage(ctx, []UserPlan{up2}, ts+60, time.UTC); err != nil {
@@ -57,9 +57,9 @@ func TestN01_SingleAndBatchResetUsageClearBucketsAndChargeIdentically(t *testing
 	if bucketCount != 0 {
 		t.Fatalf("expected 0 buckets immediately after BatchResetUserPlanUsage, got %d", bucketCount)
 	}
-	if _, err := stBatch.IngestTraffic(ctx, n2.ID, 2, ts+90, []wire.TrafficItem{
+	if _, _, _, _, _, err := stBatch.IngestTrafficReportFullWithNet(ctx, n2.ID, 2, ts+90, []wire.TrafficItem{
 		{UserID: u2.ID, InboundTag: inb2.Tag, Up: 0, Down: 80},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("batch ingest 2: %v", err)
 	}
 	gotBatch, err := stBatch.GetUserPlan(ctx, up2.ID, ts+90, time.UTC)
@@ -121,23 +121,23 @@ func TestN02_SameHourMultiplierChangeEquivalent(t *testing.T) {
 
 	// 路径 A：在线逐批（14:10 -> 14:30 改倍率 -> 14:40 -> 15:05）
 	stOnline, nA, inbA, _, uA, upA := setupR2BillingFixture(t, "both", 1.0)
-	if _, err := stOnline.IngestTraffic(ctx, nA.ID, 1, t1410, []wire.TrafficItem{
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, nA.ID, 1, t1410, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inbA.Tag, Up: 100, Down: 50},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online ingest 14:10: %v", err)
 	}
 	if _, _, err := stOnline.UpdateUserPlan(ctx, UpdateUserPlanRequest{ID: upA.ID, Multiplier: &newMult}, t1430, time.UTC); err != nil {
 		t.Fatalf("online update multiplier: %v", err)
 	}
 	v2ID := pinLatestUserPlanTermsEffectiveFrom(t, stOnline, upA.ID, t1430)
-	if _, err := stOnline.IngestTraffic(ctx, nA.ID, 2, t1440, []wire.TrafficItem{
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, nA.ID, 2, t1440, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inbA.Tag, Up: 40, Down: 10},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online ingest 14:40: %v", err)
 	}
-	if _, err := stOnline.IngestTraffic(ctx, nA.ID, 3, t1505, []wire.TrafficItem{
+	if _, _, _, _, _, err := stOnline.IngestTrafficReportFullWithNet(ctx, nA.ID, 3, t1505, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inbA.Tag, Up: 60, Down: 40},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online ingest 15:05: %v", err)
 	}
 	gotOnline, err := stOnline.GetUserPlan(ctx, upA.ID, t1505, time.UTC)
@@ -162,14 +162,14 @@ func TestN02_SameHourMultiplierChangeEquivalent(t *testing.T) {
 		t.Fatalf("offline update multiplier: %v", err)
 	}
 	pinLatestUserPlanTermsEffectiveFrom(t, stOffline, upB.ID, t1430)
-	if _, err := stOffline.IngestTraffic(ctx, nB.ID, 1, h14, []wire.TrafficItem{
+	if _, _, _, _, _, err := stOffline.IngestTrafficReportFullWithNet(ctx, nB.ID, 1, h14, []wire.TrafficItem{
 		{UserID: uB.ID, InboundTag: inbB.Tag, Up: 140, Down: 60},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("offline ingest h14: %v", err)
 	}
-	if _, err := stOffline.IngestTraffic(ctx, nB.ID, 2, h14+3600, []wire.TrafficItem{
+	if _, _, _, _, _, err := stOffline.IngestTrafficReportFullWithNet(ctx, nB.ID, 2, h14+3600, []wire.TrafficItem{
 		{UserID: uB.ID, InboundTag: inbB.Tag, Up: 60, Down: 40},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("offline ingest h15: %v", err)
 	}
 	gotOffline, err := stOffline.GetUserPlan(ctx, upB.ID, t1505, time.UTC)
@@ -194,9 +194,9 @@ func TestN02_SameHourMultiplierChangeEquivalent(t *testing.T) {
 		{t1410, 100, 50},
 	}
 	for i, b := range shufBatches {
-		if _, err := stShuf.IngestTraffic(ctx, nC.ID, uint64(i+1), b.ts, []wire.TrafficItem{
+		if _, _, _, _, _, err := stShuf.IngestTrafficReportFullWithNet(ctx, nC.ID, uint64(i+1), b.ts, []wire.TrafficItem{
 			{UserID: uC.ID, InboundTag: inbC.Tag, Up: b.up, Down: b.down},
-		}, time.UTC, nil); err != nil {
+		}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 			t.Fatalf("shuffled ingest %d: %v", i, err)
 		}
 	}
@@ -235,14 +235,14 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 			t.Fatalf("open store: %v", err)
 		}
 		t.Cleanup(func() { _ = st.Close() })
-		node, err := st.CreateNode(ctx, "n", "1.2.3.4", "tok")
+		node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n", Address: "1.2.3.4", TokenHash: "tok"})
 		if err != nil {
 			t.Fatalf("create node: %v", err)
 		}
-		inb, err := st.CreateInbound(ctx, Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
 			Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inbound: %v", err)
 		}
@@ -294,9 +294,9 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 		{tDay2NextHr, 70, 30},
 	}
 	for i, s := range onlineSamples {
-		if _, err := stA.IngestTraffic(ctx, nA.ID, uint64(i+1), s.ts, []wire.TrafficItem{
+		if _, _, _, _, _, err := stA.IngestTrafficReportFullWithNet(ctx, nA.ID, uint64(i+1), s.ts, []wire.TrafficItem{
 			{UserID: uA.ID, InboundTag: inbA.Tag, Up: s.up, Down: s.down},
-		}, time.UTC, nil); err != nil {
+		}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 			t.Fatalf("online ingest %d: %v", i, err)
 		}
 	}
@@ -314,9 +314,9 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 		{HourStartUnix(tDay2NextHr), 70, 30},
 	}
 	for i, s := range offlineSamples {
-		if _, err := stB.IngestTraffic(ctx, nB.ID, uint64(i+1), s.ts, []wire.TrafficItem{
+		if _, _, _, _, _, err := stB.IngestTrafficReportFullWithNet(ctx, nB.ID, uint64(i+1), s.ts, []wire.TrafficItem{
 			{UserID: uB.ID, InboundTag: inbB.Tag, Up: s.up, Down: s.down},
-		}, time.UTC, nil); err != nil {
+		}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 			t.Fatalf("offline ingest %d: %v", i, err)
 		}
 	}
@@ -336,9 +336,9 @@ func TestN02_NonHourAlignedPlanCrossPeriodEquivalent(t *testing.T) {
 		{tDay2After + 60, 0, 80},
 	}
 	for i, s := range shufSamples {
-		if _, err := stC.IngestTraffic(ctx, nC.ID, uint64(i+1), s.ts, []wire.TrafficItem{
+		if _, _, _, _, _, err := stC.IngestTrafficReportFullWithNet(ctx, nC.ID, uint64(i+1), s.ts, []wire.TrafficItem{
 			{UserID: uC.ID, InboundTag: inbC.Tag, Up: s.up, Down: s.down},
-		}, time.UTC, nil); err != nil {
+		}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 			t.Fatalf("shuffled ingest %d: %v", i, err)
 		}
 	}
@@ -378,21 +378,21 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 			t.Fatalf("open store: %v", err)
 		}
 		t.Cleanup(func() { _ = st.Close() })
-		node, err := st.CreateNode(ctx, "n", "1.2.3.4", "tok")
+		node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n", Address: "1.2.3.4", TokenHash: "tok"})
 		if err != nil {
 			t.Fatalf("create node: %v", err)
 		}
-		inb1, err := st.CreateInbound(ctx, Inbound{
+		inb1, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
 			Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inb1: %v", err)
 		}
-		inb2, err := st.CreateInbound(ctx, Inbound{
+		inb2, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID: node.ID, Tag: "inb-2", Name: "inb-2", Protocol: wire.ProtoSocks5,
 			Listen: "::", Port: 1081, SettingsJSON: `{}`, Enabled: true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inb2: %v", err)
 		}
@@ -438,20 +438,20 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 
 	// 路径 A：在线顺序（11:10 inb1 -> 12:00 变更条款与入站 -> 13:10 inb2 -> 13:40 inb2）
 	stA, nA, inb1A, inb2A, uA, planA, upA := setupInbChangeFixture(t)
-	if _, err := stA.IngestTraffic(ctx, nA.ID, 1, h11+600, []wire.TrafficItem{
+	if _, _, _, _, _, err := stA.IngestTrafficReportFullWithNet(ctx, nA.ID, 1, h11+600, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inb1A.Tag, Up: 100, Down: 50},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online 11:10: %v", err)
 	}
 	applyV2ChangeAtH12(t, stA, planA, inb2A, upA)
-	if _, err := stA.IngestTraffic(ctx, nA.ID, 2, h13+600, []wire.TrafficItem{
+	if _, _, _, _, _, err := stA.IngestTrafficReportFullWithNet(ctx, nA.ID, 2, h13+600, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inb2A.Tag, Up: 100, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online 13:10: %v", err)
 	}
-	if _, err := stA.IngestTraffic(ctx, nA.ID, 3, h13+2400, []wire.TrafficItem{
+	if _, _, _, _, _, err := stA.IngestTrafficReportFullWithNet(ctx, nA.ID, 3, h13+2400, []wire.TrafficItem{
 		{UserID: uA.ID, InboundTag: inb2A.Tag, Up: 0, Down: 100},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("online 13:40: %v", err)
 	}
 	gotA, err := stA.GetUserPlan(ctx, upA.ID, h13+2400, time.UTC)
@@ -462,19 +462,19 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 	// 路径 B：乱序补报（已变更 v2 后，先报 13:10 inb2，再补报迟到的 11:10 inb1，再报 13:40 inb2）
 	stB, nB, inb1B, inb2B, uB, planB, upB := setupInbChangeFixture(t)
 	applyV2ChangeAtH12(t, stB, planB, inb2B, upB)
-	if _, err := stB.IngestTraffic(ctx, nB.ID, 1, h13+600, []wire.TrafficItem{
+	if _, _, _, _, _, err := stB.IngestTrafficReportFullWithNet(ctx, nB.ID, 1, h13+600, []wire.TrafficItem{
 		{UserID: uB.ID, InboundTag: inb2B.Tag, Up: 100, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ooo 13:10: %v", err)
 	}
-	if _, err := stB.IngestTraffic(ctx, nB.ID, 2, h11+600, []wire.TrafficItem{
+	if _, _, _, _, _, err := stB.IngestTrafficReportFullWithNet(ctx, nB.ID, 2, h11+600, []wire.TrafficItem{
 		{UserID: uB.ID, InboundTag: inb1B.Tag, Up: 100, Down: 50},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ooo late 11:10: %v", err)
 	}
-	if _, err := stB.IngestTraffic(ctx, nB.ID, 3, h13+2400, []wire.TrafficItem{
+	if _, _, _, _, _, err := stB.IngestTrafficReportFullWithNet(ctx, nB.ID, 3, h13+2400, []wire.TrafficItem{
 		{UserID: uB.ID, InboundTag: inb2B.Tag, Up: 0, Down: 100},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ooo 13:40: %v", err)
 	}
 	gotB, err := stB.GetUserPlan(ctx, upB.ID, h13+2400, time.UTC)
@@ -485,14 +485,14 @@ func TestN02_OutOfOrderBackfillAcrossTermsAndInboundChange(t *testing.T) {
 	// 路径 C：离线压缩（先报 13:00 合并桶，再报 11:00 合并桶）
 	stC, nC, inb1C, inb2C, uC, planC, upC := setupInbChangeFixture(t)
 	applyV2ChangeAtH12(t, stC, planC, inb2C, upC)
-	if _, err := stC.IngestTraffic(ctx, nC.ID, 1, h13, []wire.TrafficItem{
+	if _, _, _, _, _, err := stC.IngestTrafficReportFullWithNet(ctx, nC.ID, 1, h13, []wire.TrafficItem{
 		{UserID: uC.ID, InboundTag: inb2C.Tag, Up: 100, Down: 100},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("offline 13:00: %v", err)
 	}
-	if _, err := stC.IngestTraffic(ctx, nC.ID, 2, h11, []wire.TrafficItem{
+	if _, _, _, _, _, err := stC.IngestTrafficReportFullWithNet(ctx, nC.ID, 2, h11, []wire.TrafficItem{
 		{UserID: uC.ID, InboundTag: inb1C.Tag, Up: 100, Down: 50},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("offline 11:00: %v", err)
 	}
 	gotC, err := stC.GetUserPlan(ctx, upC.ID, h13+2400, time.UTC)
@@ -633,16 +633,16 @@ func BenchmarkN03_TrafficIngestSyncFullVsNormal(b *testing.B) {
 			inbounds := make([]Inbound, numNodes)
 			inbIDs := make([]int64, numNodes)
 			for i := 0; i < numNodes; i++ {
-				nd, err := st.CreateNode(ctx, fmt.Sprintf("node-%02d", i), fmt.Sprintf("10.0.0.%d", i+1), fmt.Sprintf("tok-%02d", i))
+				nd, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: fmt.Sprintf("node-%02d", i), Address: fmt.Sprintf("10.0.0.%d", i+1), TokenHash: fmt.Sprintf("tok-%02d", i)})
 				if err != nil {
 					b.Fatalf("create node %d: %v", i, err)
 				}
 				nodes[i] = nd
-				inb, err := st.CreateInbound(ctx, Inbound{
+				inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 					NodeID: nd.ID, Tag: fmt.Sprintf("inb-%02d", i), Name: fmt.Sprintf("inb-%02d", i),
 					Protocol: wire.ProtoSocks5, Listen: "::", Port: 20000 + i,
 					SettingsJSON: `{}`, Enabled: true,
-				})
+				}, nil)
 				if err != nil {
 					b.Fatalf("create inbound %d: %v", i, err)
 				}

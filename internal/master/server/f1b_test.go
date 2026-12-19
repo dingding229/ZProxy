@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -17,11 +18,11 @@ func TestF1bRelayEntriesAPI(t *testing.T) {
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "jp-landing", "203.0.113.20", "tok-landing")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "jp-landing", Address: "203.0.113.20", TokenHash: "tok-landing"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "hk-relay", "198.51.100.20", "tok-relay")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hk-relay", Address: "198.51.100.20", TokenHash: "tok-relay"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}

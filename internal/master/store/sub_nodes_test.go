@@ -13,6 +13,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	platformdb "zproxy/internal/platform/db"
 	"zproxy/internal/wire"
 	"zproxy/migrations"
 )
@@ -46,21 +47,21 @@ func TestSubNodesLifecycleAndAuthorization(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStoreForSubNodes(t)
 
-	landing, err := st.CreateNode(ctx, "jp-landing", "1.1.1.1", "h1")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "jp-landing", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create landing node: %v", err)
 	}
-	relay1Node, err := st.CreateNode(ctx, "hk-relay1", "2.2.2.2", "h2")
+	relay1Node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "hk-relay1", Address: "2.2.2.2", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create relay1 node: %v", err)
 	}
-	relay2Node, err := st.CreateNode(ctx, "sg-relay2", "3.3.3.3", "h3")
+	relay2Node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "sg-relay2", Address: "3.3.3.3", TokenHash: "h3"})
 	if err != nil {
 		t.Fatalf("create relay2 node: %v", err)
 	}
 
 	// 1. 创建入站自动生成 direct sub_node
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       landing.ID,
 		Tag:          "s5-main",
 		Name:         "JP Socks5",
@@ -69,7 +70,7 @@ func TestSubNodesLifecycleAndAuthorization(t *testing.T) {
 		Port:         18080,
 		SettingsJSON: `{"udp":true}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestSubNodesLifecycleAndAuthorization(t *testing.T) {
 	if len(sns) != 2 {
 		t.Fatalf("expected 2 sub_nodes after deleting relay2, got %d", len(sns))
 	}
-	if err := st.DeleteInbound(ctx, inb.ID); err != nil {
+	if _, _, err := st.DeleteInboundWithRelays(ctx, inb.ID); err != nil {
 		t.Fatalf("delete inbound: %v", err)
 	}
 	sns, err = st.ListSubNodes(ctx, SubNodeFilter{})
@@ -332,7 +333,7 @@ func TestMigration00003PreservesPlanSubscriptions(t *testing.T) {
 	}
 
 	// 使用 Store API 验证迁移后的订阅节点和套餐映射（1 direct + 2 relay = 3）
-	st := &Store{DB: db}
+	st := &Store{Database: &platformdb.Database{DB: db}}
 	vis, err := st.ListVisibleSubNodesForUser(ctx, 100)
 	if err != nil {
 		t.Fatalf("ListVisibleSubNodesForUser after migration: %v", err)
@@ -350,14 +351,14 @@ func TestMigration00003PreservesPlanSubscriptions(t *testing.T) {
 func TestSubNodesConcurrentAccess(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStoreForSubNodes(t)
-	n, err := st.CreateNode(ctx, "n1", "1.1.1.1", "h")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "h"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: n.ID, Tag: "s5", Name: "S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18081, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -385,14 +386,14 @@ func TestSubNodesConcurrentAccess(t *testing.T) {
 func TestSubNodeCustomName(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStoreForSubNodes(t)
-	n, err := st.CreateNode(ctx, "Demo SG", "1.1.1.1", "h")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo SG", Address: "1.1.1.1", TokenHash: "h"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: n.ID, Tag: "s5-sg", Name: "SG S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18082, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

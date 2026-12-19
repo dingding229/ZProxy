@@ -20,25 +20,25 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 	ctx := context.Background()
 
-	node, err := st.CreateNode(ctx, "f1-node", "203.0.113.10", "f1-token-hash")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "f1-node", Address: "203.0.113.10", TokenHash: "f1-token-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	landNode, err := st.CreateNode(ctx, "f1-land", "203.0.113.20", "f1-land-hash")
+	landNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "f1-land", Address: "203.0.113.20", TokenHash: "f1-land-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode land: %v", err)
 	}
-	landTCPInb, err := st.CreateInbound(ctx, store.Inbound{
+	landTCPInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landNode.ID, Tag: "land-tcp", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 29001, SettingsJSON: `{"udp":false}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound landTCP: %v", err)
 	}
-	landUDPInb, err := st.CreateInbound(ctx, store.Inbound{
+	landUDPInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landNode.ID, Tag: "land-udp", Protocol: wire.ProtoHysteria2,
 		Listen: "::", Port: 29002, SettingsJSON: `{"cert_pem":"c","key_pem":"k","udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound landUDP: %v", err)
 	}
@@ -172,11 +172,11 @@ func TestF1ForwardsAPIValidationPortConflictAndConfigBuild(t *testing.T) {
 
 	// 7. 注入流量和连接日志，验证查询接口
 	now := time.Now().Unix()
-	_, err = st.IngestTrafficReport(
+	_, _, _, _, _, err = st.IngestTrafficReportFullWithNet(
 		ctx, node.ID, 55, now,
 		nil,
 		[]wire.ForwardTraffic{{ForwardID: created.ID, Up: 1234, Down: 5678}},
-		[]wire.ConnEvent{{Time: now, ForwardID: created.ID, Network: "udp", Source: "198.51.100.7:12345", Target: "10.0.0.2:53"}},
+		[]wire.ConnEvent{{Time: now, ForwardID: created.ID, Network: "udp", Source: "198.51.100.7:12345", Target: "10.0.0.2:53"}}, nil, nil, nil, 0, false,
 		time.UTC, nil,
 	)
 	if err != nil {

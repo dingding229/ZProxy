@@ -34,7 +34,7 @@ func TestFXA_H01_WelcomeIsAlwaysFirstMessageEvenUnderConcurrentSend(t *testing.T
 	if err != nil {
 		t.Fatalf("token: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "node-h01", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-h01", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

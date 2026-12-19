@@ -35,7 +35,7 @@ func TestTD1TrafficDimensionAPIsAndRetentionSettings(t *testing.T) {
 	}
 
 	// 准备节点、用户、入站、转发
-	node, err := st.CreateNode(ctx, "td1-hk", "198.51.100.1", "td1-node-tok-hash")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "td1-hk", Address: "198.51.100.1", TokenHash: "td1-node-tok-hash"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -46,10 +46,10 @@ func TestTD1TrafficDimensionAPIsAndRetentionSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user A: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "td-socks", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18111, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -68,24 +68,19 @@ func TestTD1TrafficDimensionAPIsAndRetentionSettings(t *testing.T) {
 	hourStart := store.HourStartUnix(now)
 
 	// 写入代理、转发、出站、IP、峰值数据
-	if applied, err := st.IngestTrafficReport(ctx, node.ID, 1, now,
+	if applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, now,
 		[]wire.TrafficItem{{UserID: userA.ID, InboundTag: inb.Tag, Up: 2000, Down: 8000, PeakUpBps: 1500, PeakDownBps: 6000}},
 		[]wire.ForwardTraffic{{ForwardID: fwd.ID, Up: 500, Down: 1500}},
-		nil, loc, nil,
+		nil, []wire.OutboundTraffic{{Tag: "direct", Up: 2000, Down: 8000}}, nil, nil, 0, false, loc, nil,
 	); err != nil || !applied {
 		t.Fatalf("ingest traffic: applied=%v err=%v", applied, err)
 	}
-	if err := st.IngestRoutingStats(ctx, node.ID, now, []wire.OutboundTraffic{{Tag: "direct", Up: 2000, Down: 8000}}, nil, loc); err != nil {
-		t.Fatalf("ingest routing stats: %v", err)
-	}
+
 	if _, err := st.DB.ExecContext(ctx, `UPDATE node_traffic_daily SET rx = rx + 5000, tx = tx + 5000 WHERE node_id = ? AND day = ?`, node.ID, dayStart); err != nil {
 		t.Fatalf("bump nic: %v", err)
 	}
 	if err := st.UpsertUserIPDaily(ctx, now, []wire.OnlineUser{{UserID: userA.ID, Conns: 3, IPs: []string{"198.51.100.77:12345"}}}, loc); err != nil {
 		t.Fatalf("upsert ip: %v", err)
-	}
-	if err := st.IngestTrafficPeaks(ctx, node.ID, now, []wire.TrafficItem{{UserID: userA.ID, InboundTag: inb.Tag, PeakUpBps: 1500, PeakDownBps: 6000}}); err != nil {
-		t.Fatalf("ingest peaks: %v", err)
 	}
 	if err := st.RecordNodePeakHourly(ctx, node.ID, hourStart, 12000, 24000); err != nil {
 		t.Fatalf("record node peak: %v", err)

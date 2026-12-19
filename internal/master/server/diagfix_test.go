@@ -37,11 +37,11 @@ func TestDiagfixA2_ConnListTimeoutReturnsPartialNodes(t *testing.T) {
 
 	tokFast := "diagfix-fast-node"
 	tokSlow := "diagfix-slow-node"
-	nFast, err := st.CreateNode(ctx, "fast-node", "198.51.100.21", auth.HashToken(tokFast))
+	nFast, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "fast-node", Address: "198.51.100.21", TokenHash: auth.HashToken(tokFast)})
 	if err != nil {
 		t.Fatalf("CreateNode fast: %v", err)
 	}
-	nSlow, err := st.CreateNode(ctx, "slow-node", "198.51.100.22", auth.HashToken(tokSlow))
+	nSlow, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "slow-node", Address: "198.51.100.22", TokenHash: auth.HashToken(tokSlow)})
 	if err != nil {
 		t.Fatalf("CreateNode slow: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestDiagfixE_DiagnosticsZipRedactionModes(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
-	if _, err := st.CreateNode(ctx, "gz-node", "203.0.113.42", auth.HashToken("tok")); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "gz-node", Address: "203.0.113.42", TokenHash: auth.HashToken("tok")}); err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	if err := st.SetSetting(ctx, "admin_path", "/secret-panel-99"); err != nil {
@@ -308,7 +308,7 @@ func TestDiagfixB_MasterRestartNoReconnectWarnInErrorLogs(t *testing.T) {
 
 	srv, st, h := newTestServer(t, nil)
 	rawTok := "diagfix-restart-node-token"
-	node, err := st.CreateNode(ctx, "restart-node", "198.51.100.31", auth.HashToken(rawTok))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "restart-node", Address: "198.51.100.31", TokenHash: auth.HashToken(rawTok)})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

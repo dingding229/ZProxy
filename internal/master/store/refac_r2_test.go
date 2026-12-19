@@ -12,7 +12,7 @@ func TestRefacR2_RoutingCRUDAndStats(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
 
-	n, err := st.CreateNode(ctx, "n-route", "1.1.1.1", "tok-route")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-route", Address: "1.1.1.1", TokenHash: "tok-route"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestRefacR2_RoutingCRUDAndStats(t *testing.T) {
 		t.Fatalf("list all warp: %+v err=%v", allWarp, err)
 	}
 
-	// RouteSet + RouteRules + References
+	// RouteSet + RouteRules
 	rs, rules, err := st.CreateRouteSet(ctx, RouteSet{Name: "rs-1", DefaultOutbound: "direct"}, []RouteRule{
 		{Enabled: true, Outbound: ob.Tag(), ConditionsJSON: `{"domain":["example.com"]}`, Remark: "r1"},
 	})
@@ -62,11 +62,6 @@ func TestRefacR2_RoutingCRUDAndStats(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append route rules: %v", err)
 	}
-	refs, err := st.FindOutboundReferences(ctx, ob.Tag())
-	if err != nil || len(refs) != 1 {
-		t.Fatalf("find outbound refs: %+v err=%v", refs, err)
-	}
-
 	// GeoData
 	if err := st.UpsertGeoData(ctx, GeoDataRecord{Kind: "geoip", SHA256: "abc123", Size: 1024, FetchedAt: Now()}); err != nil {
 		t.Fatalf("upsert geodata: %v", err)
@@ -79,11 +74,11 @@ func TestRefacR2_RoutingCRUDAndStats(t *testing.T) {
 	}
 
 	// Routing stats
-	if err := st.IngestRoutingStats(ctx, n.ID, Now(), []wire.OutboundTraffic{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, n.ID, 2, Now(), nil, nil, nil, []wire.OutboundTraffic{
 		{Tag: ob.Tag(), Up: 100, Down: 200},
 	}, []wire.RuleHit{
 		{RuleID: rules[0].ID, Count: 3},
-	}, time.UTC); err != nil {
+	}, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest routing stats: %v", err)
 	}
 
@@ -99,21 +94,21 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 	st := openAudit2TestStore(t)
 	ctx := context.Background()
 
-	n, err := st.CreateNode(ctx, "n-inb", "1.2.3.4", "tok-inb")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-inb", Address: "1.2.3.4", TokenHash: "tok-inb"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	if _, err := st.CreateUser(ctx, makeAudit2User("u-inb")); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       n.ID,
 		Tag:          "vless-1",
 		Protocol:     "vless",
 		Port:         1443,
 		Enabled:      true,
 		SettingsJSON: "{}",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -122,7 +117,7 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 		t.Fatalf("SetInboundNameIfEmpty: changed=%v err=%v", changed, err)
 	}
 	inb.Name = "updated-name"
-	updated, err := st.UpdateInbound(ctx, inb)
+	updated, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, inb, nil)
 	if err != nil || updated.Name != "updated-name" {
 		t.Fatalf("UpdateInbound: %+v err=%v", updated, err)
 	}
@@ -132,12 +127,12 @@ func TestRefacR2_InboundsAndNodesUpdate(t *testing.T) {
 	}
 
 	// UpdateNodeConfigTx
-	updatedNode, _, err := st.UpdateNodeConfigTx(ctx, n.ID, "n-inb-2", "1.2.3.5", "", true, 10, nil, NodeQuotaConfig{
+	updatedNode, _, _, err := st.updateNodeConfigTx(ctx, n.ID, "n-inb-2", "1.2.3.5", "", true, "", true, "", true, 10, nil, NodeQuotaConfig{
 		QuotaBytes:    1024 * 1024,
 		QuotaResetDay: 1,
 		QuotaMode:     QuotaModeBoth,
 		QuotaAction:   QuotaActionNone,
-	})
+	}, nil)
 	if err != nil || updatedNode.Name != "n-inb-2" || updatedNode.QuotaBytes != 1024*1024 {
 		t.Fatalf("UpdateNodeConfigTx: %+v err=%v", updatedNode, err)
 	}
@@ -151,7 +146,7 @@ func TestRefacR2_TrafficDimensionsQueries(t *testing.T) {
 	day := DayStartUnix(now, loc)
 	hour := HourStartUnix(now)
 
-	n, err := st.CreateNode(ctx, "n-td", "3.3.3.3", "tok-td")
+	n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-td", Address: "3.3.3.3", TokenHash: "tok-td"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -159,7 +154,7 @@ func TestRefacR2_TrafficDimensionsQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{NodeID: n.ID, Tag: "inb-td", Protocol: "vless", Port: 12443, Enabled: true, SettingsJSON: "{}"})
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{NodeID: n.ID, Tag: "inb-td", Protocol: "vless", Port: 12443, Enabled: true, SettingsJSON: "{}"}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

@@ -274,7 +274,7 @@ func TestNodeOfflineMonitorAndV9BV9CDefaults(t *testing.T) {
 		t.Fatalf("create channel: %v", err)
 	}
 
-	node, err := st.CreateNode(ctx, "node-a", "1.2.3.4", "hash-a")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a", Address: "1.2.3.4", TokenHash: "hash-a"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

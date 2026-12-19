@@ -181,7 +181,7 @@ func TestFix107B_B14_NodeLocalAddrsStaleFlag(t *testing.T) {
 	srv, st, _ := newR2BarrierTestServer(t)
 	cookie := r2LoginCookie(t, srv, "adminpass")
 
-	node, err := st.CreateNode(ctx, "b14-node", "198.51.100.14", "hash-b14")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "b14-node", Address: "198.51.100.14", TokenHash: "hash-b14"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

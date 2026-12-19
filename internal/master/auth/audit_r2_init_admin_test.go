@@ -58,7 +58,7 @@ func TestAuditR2_06_AdminLoginDistinguishesTwoDBsByInstanceID(t *testing.T) {
 				_ = os.Remove(target + "-shm")
 				return os.Rename(candPath, target)
 			}
-			if rerr := st.ReplaceDB(ctx, swap, nil); rerr != nil {
+			if rerr := st.ReplaceDBWithCommit(ctx, swap, nil, nil, nil); rerr != nil {
 				t.Errorf("ReplaceDB in hook: %v", rerr)
 			}
 		})

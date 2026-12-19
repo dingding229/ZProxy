@@ -18,7 +18,7 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n1", "1.1.1.1", "h1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,10 +29,10 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.CreateInbound(ctx, Inbound{
+	_, err = st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "in1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 1080,
 		SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 	overflowVal := uint64(1) << 63 // would wrap negative in int64
 	overLimit := MaxSingleTrafficDelta + 1
 
-	applied, err := st.IngestTrafficReport(ctx, node.ID, 1, now,
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, now,
 		[]wire.TrafficItem{
 			{UserID: usr.ID, InboundTag: "in1", Up: 100, Down: 200},
 			{UserID: usr.ID, InboundTag: "in1", Up: overflowVal, Down: 10},
@@ -58,7 +58,7 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 			{ForwardID: fwd.ID, Up: 50, Down: 60},
 			{ForwardID: fwd.ID, Up: overflowVal, Down: 1},
 		},
-		nil, time.UTC, nil,
+		nil, nil, nil, nil, 0, false, time.UTC, nil,
 	)
 	if err != nil || !applied {
 		t.Fatalf("IngestTrafficReport: applied=%v err=%v", applied, err)
@@ -79,17 +79,13 @@ func TestQ1_H1_TrafficUpperBoundAndSaturatingAdd(t *testing.T) {
 	}
 
 	// Verify IngestRoutingStats drops over-limit OutboundTraffic & RuleHits
-	if err := st.IngestRoutingStats(ctx, node.ID, now,
-		[]wire.OutboundTraffic{
-			{Tag: "direct", Up: 300, Down: 400},
-			{Tag: "direct", Up: overflowVal, Down: 1},
-			{Tag: "out-1", Up: 1, Down: overLimit},
-		},
-		[]wire.RuleHit{
-			{RuleID: 999, Count: overflowVal},
-		},
-		time.UTC,
-	); err != nil {
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 2, now, nil, nil, nil, []wire.OutboundTraffic{
+		{Tag: "direct", Up: 300, Down: 400},
+		{Tag: "direct", Up: overflowVal, Down: 1},
+		{Tag: "out-1", Up: 1, Down: overLimit},
+	}, []wire.RuleHit{
+		{RuleID: 999, Count: overflowVal},
+	}, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("IngestRoutingStats: %v", err)
 	}
 	var obUp, obDown int64

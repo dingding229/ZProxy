@@ -69,11 +69,11 @@ func TestChargeTrafficItemsTxBatchPriorityAndFallback(t *testing.T) {
 	ctx := context.Background()
 	st := openPerfTestStore(t)
 
-	node, err := st.CreateNode(ctx, "n1", "1.2.3.4", "tokhash-n1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n1", Address: "1.2.3.4", TokenHash: "tokhash-n1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "socks-1",
 		Protocol:     wire.ProtoSocks5,
@@ -81,7 +81,7 @@ func TestChargeTrafficItemsTxBatchPriorityAndFallback(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{"udp":true}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestListNodeListExtrasAndSettingsCache(t *testing.T) {
 	ctx := context.Background()
 	st := openPerfTestStore(t)
 
-	node, err := st.CreateNode(ctx, "n-extra", "1.2.3.4", "tokhash-extra")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-extra", Address: "1.2.3.4", TokenHash: "tokhash-extra"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -247,12 +247,14 @@ func TestRenewAndBatchRenewInvalidateOnlineIPLimitsCache(t *testing.T) {
 		t.Fatalf("create up2: %v", err)
 	}
 	// 标记两份套餐为 expired 并预热缓存（此时两者生效限额均为 0）
+	prev1 := up1
 	up1.Status = PlanStatusExpired
+	prev2 := up2
 	up2.Status = PlanStatusExpired
-	if err := st.UpdateUserPlanStateFlags(ctx, up1); err != nil {
+	if applied, _, err := st.UpdateUserPlanStateFlagsAndBumpNodesTx(ctx, prev1, up1, nil, nil); err != nil || !applied {
 		t.Fatalf("expire up1: %v", err)
 	}
-	if err := st.UpdateUserPlanStateFlags(ctx, up2); err != nil {
+	if applied, _, err := st.UpdateUserPlanStateFlagsAndBumpNodesTx(ctx, prev2, up2, nil, nil); err != nil || !applied {
 		t.Fatalf("expire up2: %v", err)
 	}
 	lim0, err := st.LoadEffectiveOnlineIPLimits(ctx)
@@ -264,7 +266,7 @@ func TestRenewAndBatchRenewInvalidateOnlineIPLimitsCache(t *testing.T) {
 	}
 
 	// 1. 单用户续期 RenewUserPlan 恢复为 active -> 缓存必须立即失效并读到 3
-	if _, _, err := st.RenewUserPlan(ctx, up1.ID, 30, nowUnix, time.UTC); err != nil {
+	if _, _, err := st.RenewUserPlanWithExpiry(ctx, up1.ID, 30, nil, nowUnix, time.UTC); err != nil {
 		t.Fatalf("RenewUserPlan: %v", err)
 	}
 	lim1, err := st.LoadEffectiveOnlineIPLimits(ctx)

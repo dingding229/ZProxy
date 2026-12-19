@@ -177,7 +177,7 @@ func TestV9DConfigHistoryAndRollback(t *testing.T) {
 	}
 
 	// 3. 转发删除 -> 回滚重建
-	relayNode, err := st.CreateNode(ctx, "relay-hist", "203.0.113.88", "tok-relay-hist")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "relay-hist", Address: "203.0.113.88", TokenHash: "tok-relay-hist"})
 	if err != nil {
 		t.Fatalf("CreateNode relay-hist: %v", err)
 	}

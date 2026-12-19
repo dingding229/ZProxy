@@ -45,12 +45,12 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 	}
 	nodeIDs := make([]int64, 0, numNodes)
 	for i := 0; i < numNodes; i++ {
-		n, err := st.CreateNode(ctx, fmt.Sprintf("n-%d", i), fmt.Sprintf("10.0.0.%d", i+1), fmt.Sprintf("hash-%d", i))
+		n, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: fmt.Sprintf("n-%d", i), Address: fmt.Sprintf("10.0.0.%d", i+1), TokenHash: fmt.Sprintf("hash-%d", i)})
 		if err != nil {
 			t.Fatalf("create node: %v", err)
 		}
 		nodeIDs = append(nodeIDs, n.ID)
-		if _, err := st.CreateInbound(ctx, Inbound{
+		if _, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID:       n.ID,
 			Tag:          fmt.Sprintf("socks-%d", i),
 			Protocol:     "socks5",
@@ -58,7 +58,7 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 			Port:         20000 + i,
 			SettingsJSON: "{}",
 			Enabled:      true,
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("create inbound: %v", err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestSQLiteConcurrentWritesAndNoBusy(t *testing.T) {
 				})
 			}
 			for seq := uint64(1); seq <= 10; seq++ {
-				if _, err := st.IngestTrafficReport(ctx, nodeID, seq, Now(), items, nil, nil, loc, nil); err != nil {
+				if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, nodeID, seq, Now(), items, nil, nil, nil, nil, nil, 0, false, loc, nil); err != nil {
 					errCh <- fmt.Errorf("node %d seq %d: %w", nodeID, seq, err)
 					return
 				}
@@ -211,13 +211,6 @@ func TestTimezoneCacheInvalidationAndVersioning(t *testing.T) {
 	if loc0.String() != DefaultTimezone && loc0.String() != "CST" {
 		t.Fatalf("expected default timezone, got %s", loc0.String())
 	}
-	st.tzMu.RLock()
-	cached := st.tzLoaded
-	st.tzMu.RUnlock()
-	if !cached {
-		t.Fatalf("expected default timezone to be cached when row is absent")
-	}
-
 	// 2. 通过 SetSettingsBatch 修改时区（设置页实际入口），必须立即生效
 	if err := st.SetSettingsBatch(ctx, map[string]string{"timezone": "UTC"}); err != nil {
 		t.Fatalf("SetSettingsBatch: %v", err)

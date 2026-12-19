@@ -16,11 +16,11 @@ func TestBatchNodeMetricsWEB08(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
-	n1, err := st.CreateNode(ctx, "n1", "1.1.1.1", "tok-hash-1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "tok-hash-1"})
 	if err != nil {
 		t.Fatalf("create node 1: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "n2", "2.2.2.2", "tok-hash-2")
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n2", Address: "2.2.2.2", TokenHash: "tok-hash-2"})
 	if err != nil {
 		t.Fatalf("create node 2: %v", err)
 	}

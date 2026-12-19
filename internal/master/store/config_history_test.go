@@ -29,7 +29,7 @@ func TestConfigHistoryRedactionAndRetention(t *testing.T) {
 	})
 
 	// 1. 敏感字段脱敏：确定性哈希占位，不存明文
-	node, err := st.CreateNodeWithTokenEnc(ctx, "node-sec", "1.2.3.4", "super-secret-hash", "enc-token")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-sec", Address: "1.2.3.4", TokenHash: "super-secret-hash", TokenEnc: "enc-token"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestConfigHistoryRedactionAndRetention(t *testing.T) {
 		t.Fatalf("set max per object: %v", err)
 	}
 	for i := 1; i <= 5; i++ {
-		if _, _, err := st.UpdateNodeWithRelay(ctx, node.ID, "node-sec", "1.2.3.4", "", true, i); err != nil {
+		if _, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, "node-sec", "1.2.3.4", "", node.EgressIPs, node.CountryCode, true, i, node.RouteSetID, store.NodeQuotaConfig{}, nil); err != nil {
 			t.Fatalf("UpdateNode #%d: %v", i, err)
 		}
 	}
@@ -91,11 +91,11 @@ func TestConfigHistoryTxRollbackOnConflict(t *testing.T) {
 	st := openHistoryTestStore(t)
 	ctx := store.WithHistoryMeta(context.Background(), store.HistoryMeta{Actor: "admin", IP: "127.0.0.1"})
 
-	node, err := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	_, err = st.CreateInbound(ctx, store.Inbound{
+	_, err = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "s1",
 		Name:         "s1",
@@ -104,13 +104,13 @@ func TestConfigHistoryTxRollbackOnConflict(t *testing.T) {
 		Port:         10800,
 		SettingsJSON: "{}",
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound #1: %v", err)
 	}
 
 	// 端口冲突导致事务回滚，不应写入失败入站的 config_history
-	_, err = st.CreateInbound(ctx, store.Inbound{
+	_, err = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "s2",
 		Name:         "s2",
@@ -119,7 +119,7 @@ func TestConfigHistoryTxRollbackOnConflict(t *testing.T) {
 		Port:         10800,
 		SettingsJSON: "{}",
 		Enabled:      true,
-	})
+	}, nil)
 	if err == nil {
 		t.Fatalf("expected port conflict error")
 	}

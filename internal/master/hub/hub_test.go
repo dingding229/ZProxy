@@ -36,7 +36,7 @@ func openTestHub(t *testing.T, opts ...hub.Option) (*hub.Hub, *store.Store, stor
 	if err != nil {
 		t.Fatalf("token: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "node-1", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-1", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -371,10 +371,10 @@ func TestHubOnlineUsersTimeoutAndMetricsRing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(context.Background(), store.Inbound{
+	inb, err := st.CreateInboundWithSplit(context.Background(), store.Inbound{
 		NodeID: node.ID, Tag: "s5", Name: "s5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

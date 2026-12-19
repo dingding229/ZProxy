@@ -298,7 +298,7 @@ func TestOnDatabaseRestoredClearsUserBatchCache(t *testing.T) {
 
 	// 2. 模拟数据库恢复（清理缓存）；再把用户手动恢复为启用态，用同一 request_id 重试应真正重新执行而不是命中旧缓存
 	srv.OnDatabaseRestored(ctx)
-	if _, err := st.UpdateUser(ctx, u.ID, u.Name, u.Note, true); err != nil {
+	if _, err := st.UpdateUserWithSubEntries(ctx, u.ID, u.Name, u.Note, true, ""); err != nil {
 		t.Fatalf("re-enable user: %v", err)
 	}
 

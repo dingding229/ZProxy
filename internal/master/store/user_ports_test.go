@@ -34,7 +34,7 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStoreA1(t)
 
-	n1, err := st.CreateNode(ctx, "n1", "1.1.1.1", "tok1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.1.1.1", TokenHash: "tok1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 	u2, _ := st.CreateUser(ctx, mkUser("u2", true))
 
 	// 1. 创建 3 个端口范围的 chacha20 入站（20001-20003），绑定套餐后自动分配给 u1, u2
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       n1.ID,
 		Tag:          "ss-chacha",
 		Protocol:     wire.ProtoSS2022,
@@ -50,7 +50,7 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 		Port:         0,
 		SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20001,"port_range_end":20003}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create chacha inbound: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 	}
 
 	// 4. 停用 u2 -> 回收 20002，u1(20001) 与 u3(20003) 端口稳定不变
-	if _, err := st.UpdateUser(ctx, u2.ID, u2.Name, "", false); err != nil {
+	if _, err := st.UpdateUserWithSubEntries(ctx, u2.ID, u2.Name, "", false, ""); err != nil {
 		t.Fatalf("disable u2: %v", err)
 	}
 	inb, _ = st.GetInbound(ctx, inb.ID)
@@ -121,7 +121,7 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 	if portOf(u1.ID) != 20001 || portOf(u4.ID) != 20002 || portOf(u3.ID) != 20003 {
 		t.Fatalf("unexpected ports after u4: %+v", inb.UserPorts)
 	}
-	if _, err := st.UpdateUser(ctx, u2.ID, u2.Name, "", true); !errors.Is(err, store.ErrPortRangeExhausted) {
+	if _, err := st.UpdateUserWithSubEntries(ctx, u2.ID, u2.Name, "", true, ""); !errors.Is(err, store.ErrPortRangeExhausted) {
 		t.Fatalf("expected ErrPortRangeExhausted re-enabling u2, got %v", err)
 	}
 
@@ -135,27 +135,27 @@ func TestUserPortsAllocationStabilityReclaimConflictAndExhausted(t *testing.T) {
 	}
 
 	// 7. 端口范围冲突：同节点创建落在 20001-20003 内的单端口入站或重叠范围入站均返回 ErrPortConflict
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: n1.ID, Tag: "s5-conflict", Protocol: wire.ProtoSocks5, Listen: "::", Port: 20002,
 		SettingsJSON: `{"udp":true}`, Enabled: true,
-	}); !errors.Is(err, store.ErrPortConflict) {
+	}, nil); !errors.Is(err, store.ErrPortConflict) {
 		t.Fatalf("expected ErrPortConflict for single port in range, got %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: n1.ID, Tag: "ss-overlap", Protocol: wire.ProtoSS2022, Listen: "::", Port: 0,
 		SettingsJSON: `{"method":"2022-blake3-chacha20-poly1305","udp":true,"port_range_start":20003,"port_range_end":20010}`,
-		Enabled: true,
-	}); !errors.Is(err, store.ErrPortConflict) {
+		Enabled:      true,
+	}, nil); !errors.Is(err, store.ErrPortConflict) {
 		t.Fatalf("expected ErrPortConflict for overlapping range, got %v", err)
 	}
 
-	// 8. 并发调用 SyncInboundUserPorts 通过 -race
+	// 8. 并发调用 ReconcileAllRangeInboundUserPorts 通过 -race
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			if err := st.SyncInboundUserPorts(ctx, inb.ID); err != nil {
+			if _, err := st.ReconcileAllRangeInboundUserPorts(ctx); err != nil {
 				t.Errorf("concurrent sync %d failed: %v", idx, err)
 			}
 		}(g)

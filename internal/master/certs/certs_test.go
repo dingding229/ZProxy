@@ -305,7 +305,7 @@ func TestRenewSchedulerAndBackoff(t *testing.T) {
 	)
 
 	// Create node + inbound referencing cert
-	node, err := st.CreateNode(ctx, "n1", "1.2.3.4", "h1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "1.2.3.4", TokenHash: "h1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +325,11 @@ func TestRenewSchedulerAndBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.CreateInbound(ctx, store.Inbound{
+	_, err = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "tr1", Protocol: "trojan", Listen: "::", Port: 443,
 		SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"tls","cert_id":1}}`,
-		Enabled: true,
-	})
+		Enabled:      true,
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

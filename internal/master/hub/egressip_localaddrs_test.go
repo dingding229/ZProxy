@@ -18,7 +18,7 @@ func TestHandleReportedLocalAddrsEmptySnapshotVsUnsupported(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n1", "10.0.0.1", "tok-n1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok-n1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

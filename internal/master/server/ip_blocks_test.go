@@ -70,7 +70,7 @@ func TestIPBlockPrefixNormalizationAndProtection(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建节点并设置上报公网 IP
-	node, err := st.CreateNodeWithRegion(ctx, "HK-Node", "198.51.100.20", "HK", auth.HashToken("tok-hk"), "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK-Node", Address: "198.51.100.20", CountryCode: "HK", TokenHash: auth.HashToken("tok-hk")})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -152,11 +152,11 @@ func TestIPBlockCRUDCascadeAndUnsupportedNodes(t *testing.T) {
 	srv, st, _ := newTestServerWithOpts(t, nil, server.WithIPBlockDebounce(20*time.Millisecond))
 	ctx := context.Background()
 
-	n1, err := st.CreateNodeWithRegion(ctx, "Node-New", "198.51.100.1", "JP", auth.HashToken("tok-1"), "")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Node-New", Address: "198.51.100.1", CountryCode: "JP", TokenHash: auth.HashToken("tok-1")})
 	if err != nil {
 		t.Fatalf("create n1: %v", err)
 	}
-	n2, err := st.CreateNodeWithRegion(ctx, "Node-Old", "198.51.100.2", "US", auth.HashToken("tok-2"), "")
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Node-Old", Address: "198.51.100.2", CountryCode: "US", TokenHash: auth.HashToken("tok-2")})
 	if err != nil {
 		t.Fatalf("create n2: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestIPBlockCRUDCascadeAndUnsupportedNodes(t *testing.T) {
 	}
 
 	// 删除 n2 后，级联删除 ip_block_nodes，但该条目的 all_nodes 绝不能变成 true！
-	if err := st.DeleteNode(ctx, n2.ID); err != nil {
+	if _, err := st.DeleteNodeWithAffected(ctx, n2.ID); err != nil {
 		t.Fatalf("delete n2: %v", err)
 	}
 	afterDel, err := st.GetIPBlock(ctx, blkID)
@@ -275,7 +275,7 @@ func TestIPBlockPushCoalesceReportAndAutoBan(t *testing.T) {
 
 	// 创建节点并记录初始 revision
 	rawToken := "agent-tok-ib1"
-	node, err := st.CreateNodeWithRegion(ctx, "Edge-JP", "198.51.100.30", "JP", auth.HashToken(rawToken), "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-JP", Address: "198.51.100.30", CountryCode: "JP", TokenHash: auth.HashToken(rawToken)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestIPBlockConcurrentPushMonotonicity(t *testing.T) {
 	ctx := context.Background()
 
 	rawToken := "agent-tok-concurrent"
-	node, err := st.CreateNodeWithRegion(ctx, "Edge-Conc", "198.51.100.40", "JP", auth.HashToken(rawToken), "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-Conc", Address: "198.51.100.40", CountryCode: "JP", TokenHash: auth.HashToken(rawToken)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -627,7 +627,7 @@ func TestIPBlockRevisionPersistenceClockRollbackAndRestore(t *testing.T) {
 	ctx := context.Background()
 
 	rawToken := "agent-tok-rev"
-	_, err := st.CreateNodeWithRegion(ctx, "Edge-Rev", "198.51.100.41", "JP", auth.HashToken(rawToken), "")
+	_, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-Rev", Address: "198.51.100.41", CountryCode: "JP", TokenHash: auth.HashToken(rawToken)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -727,11 +727,11 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 
 	// 创建两个节点与一个用户：来源 IP 45.33.32.160 在节点 B 上在线
 	tokA := "agent-tok-a"
-	nodeA, err := st.CreateNodeWithRegion(ctx, "Node-A", "198.51.100.51", "JP", auth.HashToken(tokA), "")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Node-A", Address: "198.51.100.51", CountryCode: "JP", TokenHash: auth.HashToken(tokA)})
 	if err != nil {
 		t.Fatalf("create node A: %v", err)
 	}
-	nodeB, err := st.CreateNodeWithRegion(ctx, "Node-B", "198.51.100.52", "US", auth.HashToken("agent-tok-b"), "")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Node-B", Address: "198.51.100.52", CountryCode: "US", TokenHash: auth.HashToken("agent-tok-b")})
 	if err != nil {
 		t.Fatalf("create node B: %v", err)
 	}
@@ -744,10 +744,10 @@ func TestIPBlockAutoBanSkipsOnlineIPAndUsesMasterTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nodeB.ID, Tag: "s5-b", Name: "s5-b", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound on nodeB: %v", err)
 	}
 	// 在节点 B 上报该用户的活跃在线 IP 45.33.32.160
@@ -951,7 +951,7 @@ func TestIPBlockV2ObserveKnownUserAndCandidatesAPI(t *testing.T) {
 	ctx := context.Background()
 
 	tok := "agent-tok-ib2-obs"
-	node, err := st.CreateNodeWithRegion(ctx, "Edge-Obs", "198.51.100.60", "JP", auth.HashToken(tok), "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-Obs", Address: "198.51.100.60", CountryCode: "JP", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -1171,7 +1171,7 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	ctx := context.Background()
 
 	tok := "agent-tok-ib2-v6"
-	node, err := st.CreateNodeWithRegion(ctx, "Edge-V6", "198.51.100.70", "JP", auth.HashToken(tok), "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-V6", Address: "198.51.100.70", CountryCode: "JP", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -1179,10 +1179,10 @@ func TestIPBlockV2IPv6Prefix64AndHitPackets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s5-v6", Name: "s5-v6", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound on node: %v", err)
 	}
 
@@ -1312,7 +1312,7 @@ func TestIPBlockV2KnownUserQueryErrorFailSafe(t *testing.T) {
 	ctx := context.Background()
 
 	tok := "agent-tok-ib2-err"
-	if _, err := st.CreateNodeWithRegion(ctx, "Edge-Err", "198.51.100.75", "JP", auth.HashToken(tok), ""); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Edge-Err", Address: "198.51.100.75", CountryCode: "JP", TokenHash: auth.HashToken(tok)}); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 

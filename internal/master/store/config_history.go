@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -458,62 +457,15 @@ func (s *Store) CleanupConfigHistory(ctx context.Context, cutoffUnix int64) (int
 
 // SetSettingsBatch 在同一事务内批量更新系统设置，并写入一条 setting 变更历史。
 func (s *Store) SetSettingsBatch(ctx context.Context, updates map[string]string) error {
-	if len(updates) == 0 {
-		return nil
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin set settings batch: %w", err)
-	}
-	defer tx.Rollback()
-
-	keys := make([]string, 0, len(updates))
-	for k := range updates {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	before := make(map[string]string, len(keys))
-	after := make(map[string]string, len(keys))
-	changed := false
-	for _, k := range keys {
-		var oldVal string
-		err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, k).Scan(&oldVal)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("store: read setting %q before update: %w", k, err)
-		}
-		newVal := updates[k]
-		before[k] = oldVal
-		after[k] = newVal
-		if oldVal != newVal {
-			changed = true
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			k, newVal,
-		); err != nil {
-			return fmt.Errorf("store: set setting %q: %w", k, err)
-		}
-	}
-
-	if changed {
-		if _, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
+	return s.Database.SetSettingsBatch(ctx, updates, func(tx *sql.Tx, before, after map[string]string) error {
+		_, err := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
 			ObjectType: "setting",
 			ObjectID:   "global",
 			ObjectName: "系统设置",
 			Action:     HistoryActionUpdate,
 			Before:     before,
 			After:      after,
-		}); err != nil {
-			return err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit set settings batch: %w", err)
-	}
-	for k := range updates {
-		s.onSettingWritten(k)
-	}
-	return nil
+		})
+		return err
+	})
 }

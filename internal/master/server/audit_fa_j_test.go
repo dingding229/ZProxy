@@ -13,20 +13,21 @@ import (
 
 	"zproxy/internal/buildinfo"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/release"
 )
 
 func TestFAJ02BatchUpgradeTimeoutPreservesNonTerminalAndAcceptsLateInstalledConfirmed(t *testing.T) {
 	srv, _ := newInternalTestServer(t)
 	ctx := context.Background()
-	node, err := srv.store.CreateNode(ctx, "node-j02", "127.0.0.1", "hash-j02")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-j02", Address: "127.0.0.1", TokenHash: "hash-j02"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
 	// 1. 构造超时前仍处于 downloading 的任务，验证条件更新只改 message、保持非终态，
 	// 从而超时后到达的 installed 与 confirmed 仍可推进至 succeeded。
-	rec, err := srv.store.CreateAgentUpgrade(ctx, node.ID, "1.2.0", store.UpgradeStateDownloading, "upgrade dispatched")
+	rec, err := srv.store.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "1.2.0", store.UpgradeStateDownloading, "upgrade dispatched", "", "", "")
 	if err != nil {
 		t.Fatalf("create upgrade: %v", err)
 	}
@@ -47,16 +48,13 @@ func TestFAJ02BatchUpgradeTimeoutPreservesNonTerminalAndAcceptsLateInstalledConf
 	if err != nil || !updated {
 		t.Fatalf("expected conditional message update on downloading state, updated=%v err=%v", updated, err)
 	}
-	afterTimeout, err := srv.store.GetAgentUpgradeByID(ctx, rec.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	afterTimeout := storetest.Upgrade(t, srv.store, rec.ID)
 	if afterTimeout.State != store.UpgradeStateDownloading || afterTimeout.FinishedAt != 0 {
 		t.Fatalf("FA-J-02: timeout must keep state non-terminal (downloading, finished_at=0), got %+v", afterTimeout)
 	}
 
 	// 超时后到达的 installed 与 confirmed 必须仍被采纳
-	if err := srv.store.UpdateAgentUpgradeState(ctx, rec.ID, store.UpgradeStateInstalled, "installed on disk", false); err != nil {
+	if err := srv.store.UpdateAgentUpgradeStateForInstance(ctx, "", rec.ID, store.UpgradeStateInstalled, "installed on disk", false); err != nil {
 		t.Fatalf("update installed after timeout: %v", err)
 	}
 	// 再次尝试超时条件更新：已进入 installed，绝不得被覆盖！
@@ -76,10 +74,10 @@ func TestFAJ02BatchUpgradeTimeoutPreservesNonTerminalAndAcceptsLateInstalledConf
 	if err != nil || updated2 {
 		t.Fatalf("FA-J-02: conditional update must NOT overwrite installed state, updated=%v err=%v", updated2, err)
 	}
-	if err := srv.store.UpdateAgentUpgradeState(ctx, rec.ID, store.UpgradeStateSucceeded, "upgrade confirmed stable", true); err != nil {
+	if err := srv.store.UpdateAgentUpgradeStateForInstance(ctx, "", rec.ID, store.UpgradeStateSucceeded, "upgrade confirmed stable", true); err != nil {
 		t.Fatalf("update succeeded after timeout: %v", err)
 	}
-	finalRec, _ := srv.store.GetAgentUpgradeByID(ctx, rec.ID)
+	finalRec := storetest.Upgrade(t, srv.store, rec.ID)
 	if finalRec.State != store.UpgradeStateSucceeded || finalRec.FinishedAt == 0 {
 		t.Fatalf("expected late confirmed to reach succeeded, got %+v", finalRec)
 	}
@@ -136,11 +134,11 @@ func TestFAJ08ListAgentReleasesNeverMarksSignedWithoutValidKeyAndRejectsConcurre
 	}
 
 	// 3. FA-J-08：isUpgradeActiveInProgress 拦截重复并发升级
-	node, err := srv.store.CreateNode(ctx, "node-j08", "127.0.0.1", "hash-j08")
+	node, err := srv.store.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-j08", Address: "127.0.0.1", TokenHash: "hash-j08"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := srv.store.CreateAgentUpgrade(ctx, node.ID, "1.2.0", store.UpgradeStateDownloading, "in flight")
+	rec, err := srv.store.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "1.2.0", store.UpgradeStateDownloading, "in flight", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

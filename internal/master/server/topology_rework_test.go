@@ -150,7 +150,7 @@ func TestTopologyRework1_MultiHopSourceLiveAndRecentAndPerForwardSQL(t *testing.
 	// Case C: 验证 SQLite 单条 SQL 每转发独立限额与按去掉端口后的 IP 去重（真实 ip:port 格式，含 IPv6）
 	_, st, _ := setupInbSortTestServer(t)
 	ctx := context.Background()
-	n1, err := st.CreateNode(ctx, "sql-n1", "198.51.100.1", "tok-hash-sql-n1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "sql-n1", Address: "198.51.100.1", TokenHash: "tok-hash-sql-n1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -686,14 +686,14 @@ func TestTopologyRework7_8_9_10_11_TargetsPortSpanManualAndStatus(t *testing.T) 
 	if err := json.Unmarshal(wA.Body.Bytes(), &outA); err != nil {
 		t.Fatalf("decode nodeA: %v", err)
 	}
-	nodeB, err := st.CreateNode(ctx, "p-b", "203.0.113.2", "tok-hash-p-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "p-b", Address: "203.0.113.2", TokenHash: "tok-hash-p-b"})
 	if err != nil {
 		t.Fatalf("create nodeB: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nodeB.ID, Tag: "snell-p", Protocol: wire.ProtoSnell, Port: 0,
 		SettingsJSON: `{"port_range_start":35000,"port_range_end":35009}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}

@@ -180,15 +180,15 @@ func TestE2_CapabilityCheck_LoopDetection_409_RevisionBump(t *testing.T) {
 	ctx := context.Background()
 	srv, st, _, rc, cookie := newE2TestServer(t, "")
 
-	nA, err := st.CreateNode(ctx, "node-a", "1.1.1.1", "hA")
+	nA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a", Address: "1.1.1.1", TokenHash: "hA"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nB, err := st.CreateNode(ctx, "node-b", "2.2.2.2", "hB")
+	nB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-b", Address: "2.2.2.2", TokenHash: "hB"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nC, err := st.CreateNode(ctx, "node-c", "3.3.3.3", "hC")
+	nC, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-c", Address: "3.3.3.3", TokenHash: "hC"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,10 +201,10 @@ func TestE2_CapabilityCheck_LoopDetection_409_RevisionBump(t *testing.T) {
 	}
 
 	mkInbound := func(nodeID int64, tag string) store.Inbound {
-		inb, err := st.CreateInbound(ctx, store.Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 			NodeID: nodeID, Tag: tag, Protocol: wire.ProtoVLESS, Listen: "::", Port: 443,
 			SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`, Enabled: true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +381,7 @@ func TestE2_WarpRegister_And_GeoDataPublicDownload(t *testing.T) {
 	defer cfMock.Close()
 
 	srv, st, _, _, cookie := newE2TestServer(t, cfMock.URL)
-	nodeW, err := st.CreateNode(context.Background(), "warp-node", "4.4.4.4", "hW")
+	nodeW, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "warp-node", Address: "4.4.4.4", TokenHash: "hW"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,11 +523,11 @@ func TestE2_AutoWarpPerNode_And_UnavailableOutboundWarnings(t *testing.T) {
 	defer cfMock.Close()
 
 	srv, st, _, rc, cookie := newE2TestServer(t, cfMock.URL)
-	n1, err := st.CreateNode(ctx, "auto-n1", "10.0.0.1", "hn1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "auto-n1", Address: "10.0.0.1", TokenHash: "hn1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n2, err := st.CreateNode(ctx, "auto-n2", "10.0.0.2", "hn2")
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "auto-n2", Address: "10.0.0.2", TokenHash: "hn2"})
 	if err != nil {
 		t.Fatal(err)
 	}

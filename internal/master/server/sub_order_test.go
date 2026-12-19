@@ -16,6 +16,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -37,7 +38,7 @@ func TestSubOrder_EndToEndAPIAndIsolation(t *testing.T) {
 		ph := string(pwHash)
 		u, _ = st.UpdateUserPortalConfig(ctx, u.ID, &en, &ph, false)
 		rawTok := "sess-" + name
-		_, _ = st.CreateUserSession(ctx, store.UserSession{
+		_, _ = storetest.SeedPortalSession(ctx, st, store.UserSession{
 			UserID: u.ID, TokenHash: auth.HashToken(rawTok),
 			UserAgent: "test-ua", IP: "127.0.0.1", ExpiresAt: store.Now() + 3600,
 		})
@@ -48,19 +49,19 @@ func TestSubOrder_EndToEndAPIAndIsolation(t *testing.T) {
 	userB, cookieB := makeUser("order-bob", "subtok-order-bob")
 
 	// 为 userA 建 2 个 ZProxy 节点（inb1, inb2），为 userB 建 1 个 ZProxy 节点（inb3）
-	node1, _ := st.CreateNode(ctx, "ZP-HK", "198.51.100.1", "tok-ord-n1")
-	inb1, _ := st.CreateInbound(ctx, store.Inbound{
+	node1, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ZP-HK", Address: "198.51.100.1", TokenHash: "tok-ord-n1"})
+	inb1, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Tag: "s5-hk", Name: "HK S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19001, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
-	inb2, _ := st.CreateInbound(ctx, store.Inbound{
+	}, nil)
+	inb2, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Tag: "s5-jp", Name: "JP S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19002, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
-	inb3, _ := st.CreateInbound(ctx, store.Inbound{
+	}, nil)
+	inb3, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1.ID, Tag: "s5-us", Name: "US S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19003, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	sn1, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb1.ID})
 	sn2, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb2.ID})
 	sn3, _ := st.ListSubNodes(ctx, store.SubNodeFilter{InboundID: inb3.ID})

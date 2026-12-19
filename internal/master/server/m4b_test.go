@@ -363,8 +363,8 @@ func TestM4bTrafficGroupByAndCrossNodeInbounds(t *testing.T) {
 	ctx := context.Background()
 
 	// 创建 2 个节点、2 个入站（含 1 个 vless_reality）、2 个用户
-	n1, _ := st.CreateNode(ctx, "node-a", "1.1.1.1", "hash1")
-	n2, _ := st.CreateNode(ctx, "node-b", "2.2.2.2", "hash2")
+	n1, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a", Address: "1.1.1.1", TokenHash: "hash1"})
+	n2, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-b", Address: "2.2.2.2", TokenHash: "hash2"})
 	u1, _ := st.CreateUser(ctx, store.User{Name: "u1", Enabled: true, SubToken: "st1", UUID: "uuid1", SSKey: "k1", AnyTLSPass: "a1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "sn1"})
 	u2, _ := st.CreateUser(ctx, store.User{Name: "u2", Enabled: true, SubToken: "st2", UUID: "uuid2", SSKey: "k2", AnyTLSPass: "a2", SocksUser: "su2", SocksPass: "sp2", SnellPSK: "sn2"})
 
@@ -434,13 +434,13 @@ func TestM4bTrafficGroupByAndCrossNodeInbounds(t *testing.T) {
 	// 写入流量数据，测试 inbound_id 过滤和 group_by=user|node|inbound
 	now := store.Now()
 	loc := st.LoadTimezone(ctx)
-	_, _ = st.IngestTraffic(ctx, n1.ID, 1, now, []wire.TrafficItem{
+	_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, n1.ID, 1, now, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: "s5-a", Up: 100, Down: 300},
 		{UserID: u2.ID, InboundTag: "s5-a", Up: 500, Down: 1500},
-	}, loc, nil)
-	_, _ = st.IngestTraffic(ctx, n2.ID, 1, now, []wire.TrafficItem{
+	}, nil, nil, nil, nil, nil, 0, false, loc, nil)
+	_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, n2.ID, 1, now, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: "vr-b", Up: 1000, Down: 2000},
-	}, loc, nil)
+	}, nil, nil, nil, nil, nil, 0, false, loc, nil)
 
 	// 按 inbound_id 过滤（不分组）
 	inbStatsReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/stats/traffic?inbound_id=%d&granularity=hour", inb2.ID), nil)

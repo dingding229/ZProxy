@@ -17,7 +17,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "quota-node", "1.2.3.4", "tok-h09")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "quota-node", Address: "1.2.3.4", TokenHash: "tok-h09"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 		QuotaCalibBytes: 2000,
 		QuotaAction:     QuotaActionDisableInbounds,
 	}
-	afterDisable, err := st.UpdateNodeQuota(ctx, node.ID, qcfg)
+	afterDisable, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, qcfg, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeQuota none->disable: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 
 	// 方向 2：disable_inbounds -> none（通过 UpdateNodeQuota）
 	qcfg.QuotaAction = QuotaActionNone
-	afterWarn, err := st.UpdateNodeQuota(ctx, node.ID, qcfg)
+	afterWarn, _, _, err := st.UpdateNodeConfigTxWithRegion(ctx, node.ID, node.Name, node.Address, node.RelayAddress, node.EgressIPs, node.CountryCode, node.Enabled, node.Sort, node.RouteSetID, qcfg, nil)
 	if err != nil {
 		t.Fatalf("UpdateNodeQuota disable->none: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 	}
 
 	// 方向 3：通过 UpdateNodeConfigTx 再次双向切换
-	n3, _, err := st.UpdateNodeConfigTx(ctx, node.ID, node.Name, node.Address, node.RelayAddress,
+	n3, _, _, err := st.updateNodeConfigTx(ctx, node.ID, node.Name, node.Address, node.RelayAddress, true, "", true, "",
 		node.Enabled, node.Sort, node.RouteSetID,
 		NodeQuotaConfig{
 			QuotaBytes:      1000,
@@ -70,7 +70,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 			QuotaMode:       QuotaModeBoth,
 			QuotaCalibBytes: 2000,
 			QuotaAction:     QuotaActionDisableInbounds,
-		},
+		}, nil,
 	)
 	if err != nil {
 		t.Fatalf("UpdateNodeConfigTx none->disable: %v", err)
@@ -79,7 +79,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 		t.Fatalf("UpdateNodeConfigTx none->disable_inbounds must bump revision: before=%d after=%d", afterWarn.Revision, n3.Revision)
 	}
 
-	n4, _, err := st.UpdateNodeConfigTx(ctx, node.ID, node.Name, node.Address, node.RelayAddress,
+	n4, _, _, err := st.updateNodeConfigTx(ctx, node.ID, node.Name, node.Address, node.RelayAddress, true, "", true, "",
 		node.Enabled, node.Sort, node.RouteSetID,
 		NodeQuotaConfig{
 			QuotaBytes:      1000,
@@ -87,7 +87,7 @@ func TestCodexAudit_H09_QuotaActionToggleBumpsRevisionBothDirections(t *testing.
 			QuotaMode:       QuotaModeBoth,
 			QuotaCalibBytes: 2000,
 			QuotaAction:     QuotaActionNone,
-		},
+		}, nil,
 	)
 	if err != nil {
 		t.Fatalf("UpdateNodeConfigTx disable->none: %v", err)

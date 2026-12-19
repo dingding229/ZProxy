@@ -13,6 +13,7 @@ import (
 
 	"zproxy/internal/master/errlog"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 // R4-L02: 用合成占位值同时验证任务持久化记录、API 错误响应与诊断包均去除 URL 认证/查询信息并限长。
@@ -28,21 +29,18 @@ func TestR4_L02_PlaceholderRedactedInTaskAPIAndDiagnostics(t *testing.T) {
 	rawErr := `Get "https://user:` + phPass + `@dl.example.test/agent?custom_param=` + phQuery + `&token=` + phTok + `": connection reset`
 
 	// 1. 升级任务持久化记录（store.CreateAgentUpgrade / UpdateAgentUpgradeState）
-	node, err := env.st.CreateNode(ctx, "l02-node", "10.0.12.1", "tok-l02")
+	node, err := env.st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "l02-node", Address: "10.0.12.1", TokenHash: "tok-l02"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	upRec, err := env.st.CreateAgentUpgrade(ctx, node.ID, "v1.0.1", store.UpgradeStateFailed, rawErr)
+	upRec, err := env.st.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "v1.0.1", store.UpgradeStateFailed, rawErr, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.st.UpdateAgentUpgradeState(ctx, upRec.ID, store.UpgradeStateFailed, rawErr, true); err != nil {
+	if err := env.st.UpdateAgentUpgradeStateForInstance(ctx, "", upRec.ID, store.UpgradeStateFailed, rawErr, true); err != nil {
 		t.Fatal(err)
 	}
-	gotRec, err := env.st.GetAgentUpgradeByID(ctx, upRec.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gotRec := storetest.Upgrade(t, env.st, upRec.ID)
 	for _, s := range []string{phPass, phQuery, phTok} {
 		if strings.Contains(gotRec.Message, s) {
 			t.Fatalf("L02: agent_upgrades.message leaked %q: %s", s, gotRec.Message)

@@ -67,7 +67,7 @@ func TestHubCertSkipSurfacesErrorDedupLogsAndNoSelfHealLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("token: %v", err)
 	}
-	node, err := st.CreateNode(ctx, "node-1", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-1", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -81,16 +81,16 @@ func TestHubCertSkipSurfacesErrorDedupLogsAndNoSelfHealLoop(t *testing.T) {
 	)
 	t.Cleanup(func() { h.Close() })
 
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create good inbound: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "bad-anytls", Protocol: wire.ProtoAnyTLS,
 		Listen: "::", Port: 8443, SettingsJSON: `{}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create bad inbound: %v", err)
 	}
 

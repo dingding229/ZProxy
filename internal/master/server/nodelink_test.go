@@ -16,6 +16,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/extsub"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -27,23 +28,23 @@ func TestAdminUserSubscriptionPreviewLinks_PerUserCredentialsAndNoStore(t *testi
 	srv, st, adminCookie := newAudit4Server(t)
 	ctx := context.Background()
 
-	node, err := st.CreateNode(ctx, "Demo HK", "203.0.113.10", "tok-nodelink-n1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "203.0.113.10", TokenHash: "tok-nodelink-n1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	inbSnell, err := st.CreateInbound(ctx, store.Inbound{
+	inbSnell, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-snell", Name: "Demo Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0,
 		SettingsJSON: `{"version":5,"port_range_start":50000,"port_range_end":50020,"obfs":"off"}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound snell: %v", err)
 	}
-	inbSocks, err := st.CreateInbound(ctx, store.Inbound{
+	inbSocks, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-socks5", Name: "Demo Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound socks5: %v", err)
 	}
@@ -189,7 +190,7 @@ func TestPortalSubscriptionPreview_NeverExposesLink(t *testing.T) {
 	}
 
 	rawSess := "portal-sess-nodelink"
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		UserID: user.ID, TokenHash: auth.HashToken(rawSess),
 		UserAgent: "test-ua", IP: "127.0.0.1", ExpiresAt: store.Now() + 3600,
 	}); err != nil {
@@ -198,14 +199,14 @@ func TestPortalSubscriptionPreview_NeverExposesLink(t *testing.T) {
 	portalCookie := &http.Cookie{Name: PortalSessionCookieName, Value: rawSess}
 
 	// 自有节点
-	node, err := st.CreateNode(ctx, "Demo JP", "203.0.113.20", "tok-portal-nl-n1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.20", TokenHash: "tok-portal-nl-n1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-portal-s5", Name: "Demo Portal Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 19082, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

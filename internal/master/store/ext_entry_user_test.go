@@ -113,29 +113,29 @@ func TestExtEntryUserBindingPortMappingOverlapCascadeAndReassign(t *testing.T) {
 	}
 	defer st.Close()
 
-	landNode, err := st.CreateNode(ctx, "Demo JP", "203.0.113.10", "tok-jp")
+	landNode, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.10", TokenHash: "tok-jp"})
 	if err != nil {
 		t.Fatalf("create landNode: %v", err)
 	}
-	relayNode1, err := st.CreateNode(ctx, "Demo HK", "198.51.100.10", "tok-hk")
+	relayNode1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo HK", Address: "198.51.100.10", TokenHash: "tok-hk"})
 	if err != nil {
 		t.Fatalf("create relayNode1: %v", err)
 	}
-	relayNode2, err := st.CreateNode(ctx, "Demo SG", "198.51.100.20", "tok-sg")
+	relayNode2, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo SG", Address: "198.51.100.20", TokenHash: "tok-sg"})
 	if err != nil {
 		t.Fatalf("create relayNode2: %v", err)
 	}
 
-	inbSnell, err := st.CreateInbound(ctx, Inbound{
+	inbSnell, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landNode.ID, Tag: "snell-jp", Protocol: wire.ProtoSnell, Port: 20000, PublicPort: 40000,
 		SettingsJSON: `{"version":5,"port_range_start":20000,"port_range_end":20009}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}
-	inbVless, err := st.CreateInbound(ctx, Inbound{
+	inbVless, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landNode.ID, Tag: "vless-jp", Protocol: wire.ProtoVLESS, Port: 443, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create vless inbound: %v", err)
 	}

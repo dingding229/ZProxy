@@ -779,11 +779,11 @@ func TestTopologySubNodeNamesMatchSubNodesAPI(t *testing.T) {
 		t.Fatalf("set relay tmpl: %v", err)
 	}
 
-	entryNode, err := st.CreateNode(ctx, "Demo Entry", "198.51.100.11", "tok-entry-subname")
+	entryNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Entry", Address: "198.51.100.11", TokenHash: "tok-entry-subname"})
 	if err != nil {
 		t.Fatalf("create entry node: %v", err)
 	}
-	landNode, err := st.CreateNode(ctx, "Demo Landing", "203.0.113.22", "tok-land-subname")
+	landNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Landing", Address: "203.0.113.22", TokenHash: "tok-land-subname"})
 	if err != nil {
 		t.Fatalf("create land node: %v", err)
 	}

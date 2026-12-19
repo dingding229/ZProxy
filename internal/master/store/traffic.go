@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"sort"
 	"time"
 	"zproxy/internal/wire"
 )
 
 const (
-	DefaultTimezone = "Asia/Shanghai"
 	// MaxSingleTrafficDelta 是单条上报流量的上限（1 PiB），防止 uint64→int64 溢出回绕为负数。
 	MaxSingleTrafficDelta uint64 = 1 << 50
 )
@@ -64,137 +62,6 @@ type GroupedTrafficSeries struct {
 	total  int64
 }
 
-const maxSettingsCacheEntries = 512
-
-func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
-	cacheable := key != ""
-	var gen uint64
-	now := time.Now()
-	if cacheable {
-		s.settingsMu.RLock()
-		if s.settingsCache != nil {
-			if ent, ok := s.settingsCache[key]; ok && now.Before(ent.expiresAt) {
-				s.settingsMu.RUnlock()
-				return ent.val, nil
-			}
-		}
-		gen = s.settingsGen
-		s.settingsMu.RUnlock()
-	}
-
-	var val string
-	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
-	if errors.Is(err, sql.ErrNoRows) {
-		val = ""
-	} else if err != nil {
-		return "", fmt.Errorf("store: get setting %q: %w", key, err)
-	}
-
-	if cacheable {
-		s.settingsMu.Lock()
-		if s.settingsGen == gen {
-			if s.settingsCache == nil {
-				s.settingsCache = make(map[string]cachedSetting, 32)
-			}
-			if len(s.settingsCache) >= maxSettingsCacheEntries {
-				clear(s.settingsCache)
-			}
-			s.settingsCache[key] = cachedSetting{
-				val:       val,
-				expiresAt: now.Add(settingsCacheTTL),
-			}
-		}
-		s.settingsMu.Unlock()
-	}
-	return val, nil
-}
-
-func (s *Store) SetSetting(ctx context.Context, key, value string) error {
-	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		key, value,
-	)
-	if err != nil {
-		return fmt.Errorf("store: set setting %q: %w", key, err)
-	}
-	s.onSettingWritten(key)
-	return nil
-}
-
-// SetSettingsAtomic 在单个 SQLite 事务内原子写入多个设置项（不写配置历史，适合含加密凭据的备份/远端设置，I-06）。
-func (s *Store) SetSettingsAtomic(ctx context.Context, pairs map[string]string) error {
-	if len(pairs) == 0 {
-		return nil
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin set settings atomic: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	keys := make([]string, 0, len(pairs))
-	for k := range pairs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			k, pairs[k],
-		); err != nil {
-			return fmt.Errorf("store: set setting %q: %w", k, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit set settings atomic: %w", err)
-	}
-	for _, k := range keys {
-		s.onSettingWritten(k)
-	}
-	return nil
-}
-
-// LoadTimezone 加载配置的时区（默认 Asia/Shanghai），直查数据库并由 tzMu/tzGen 单一权威缓存，
-// 避免与 settingsCache 双层缓存交错失效导致旧值回填；库里无 timezone 行时同样缓存默认值。
-func (s *Store) LoadTimezone(ctx context.Context) *time.Location {
-	s.tzMu.RLock()
-	if s.tzLoaded && s.tzLoc != nil {
-		loc := s.tzLoc
-		s.tzMu.RUnlock()
-		return loc
-	}
-	gen := s.tzGen
-	hook := s.tzLoadHook
-	s.tzMu.RUnlock()
-
-	var tzName string
-	err := s.DB.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'timezone'`).Scan(&tzName)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-		tzName = ""
-	}
-	if err != nil || tzName == "" {
-		tzName = DefaultTimezone
-	}
-	loc, lerr := time.LoadLocation(tzName)
-	if lerr != nil {
-		loc = time.FixedZone("CST", 8*3600)
-	}
-	if hook != nil {
-		hook()
-	}
-	if err == nil {
-		s.tzMu.Lock()
-		if s.tzGen == gen {
-			s.tzLoaded = true
-			s.tzLoc = loc
-		}
-		s.tzMu.Unlock()
-	}
-	return loc
-}
-
 // DayStartUnix 返回 unixSec 在指定时区下当天零点的 unix 秒。
 func DayStartUnix(unixSec int64, loc *time.Location) int64 {
 	t := time.Unix(unixSec, 0).In(loc)
@@ -213,60 +80,6 @@ func HourStartUnix(unixSec int64) int64 {
 		return 0
 	}
 	return unixSec - (unixSec % 3600)
-}
-
-// IngestTraffic 在单个事务里去重并累加节点上报的流量增量。
-// 若 seq <= nodes.last_traffic_seq 则直接返回 applied=false, nil（调用方仍应回 ack）。
-func (s *Store) IngestTraffic(
-	ctx context.Context,
-	nodeID int64,
-	seq uint64,
-	reportTime int64,
-	items []wire.TrafficItem,
-	loc *time.Location,
-	onUnknownTag func(tag string),
-) (bool, error) {
-	return s.IngestTrafficReport(ctx, nodeID, seq, reportTime, items, nil, nil, loc, onUnknownTag)
-}
-
-// IngestTrafficReport 在单个事务里去重并累加代理流量、转发流量、转发连接日志及节点日流量。
-// 若 seq <= nodes.last_traffic_seq 则直接返回 applied=false, nil（调用方仍应回 ack）。
-func (s *Store) IngestTrafficReport(
-	ctx context.Context,
-	nodeID int64,
-	seq uint64,
-	reportTime int64,
-	items []wire.TrafficItem,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	loc *time.Location,
-	onUnknownTag func(tag string),
-) (bool, error) {
-	return s.IngestTrafficReportFull(ctx, nodeID, seq, reportTime, items, forwards, connEvents, nil, nil, false, loc, onUnknownTag)
-}
-
-// IngestTrafficReportFull 在单个事务内原子提交全部流量维度（代理、套餐扣费、转发、连接日志、出站流量、规则命中与 last_traffic_seq，M14）。
-// 当 skipPlanCharge=true（例如超过 7 天的过旧补报，M15）时，明细仍按原始时间写入但不扣当前套餐。
-func (s *Store) IngestTrafficReportFull(
-	ctx context.Context,
-	nodeID int64,
-	seq uint64,
-	reportTime int64,
-	items []wire.TrafficItem,
-	forwards []wire.ForwardTraffic,
-	connEvents []wire.ConnEvent,
-	outbounds []wire.OutboundTraffic,
-	ruleHits []wire.RuleHit,
-	skipPlanCharge bool,
-	loc *time.Location,
-	onUnknownTag func(tag string),
-) (bool, error) {
-	applied, _, _, _, _, err := s.IngestTrafficReportFullWithNet(
-		ctx, nodeID, seq, reportTime,
-		items, forwards, connEvents, outbounds, ruleHits,
-		nil, 0, skipPlanCharge, loc, onUnknownTag,
-	)
-	return applied, err
 }
 
 // IngestTrafficReportFullWithNet 在同一个 SQLite 事务内原子提交全部流量维度、网卡分时快照（R-08）与 last_traffic_seq。
@@ -559,15 +372,6 @@ func (s *Store) IngestTrafficReportFullWithNet(
 		return false, 0, 0, 0, 0, fmt.Errorf("store: commit ingest traffic: %w", err)
 	}
 	return true, netDeltaRx, netDeltaTx, lastNetRx, lastNetTx, nil
-}
-
-// CleanupOldHourlyTraffic 分批删除早于 cutoffUnix 的小时流量记录（30 天保留期，FA-D L3）。
-func (s *Store) CleanupOldHourlyTraffic(ctx context.Context, cutoffUnix int64) (int64, error) {
-	n, err := s.deleteBatched(ctx, "traffic_hourly", "hour < ?", cutoffUnix)
-	if err != nil {
-		return n, fmt.Errorf("store: cleanup traffic_hourly: %w", err)
-	}
-	return n, nil
 }
 
 // UserTrafficTotals 返回所有用户今日和本月的流量合计。

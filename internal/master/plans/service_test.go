@@ -19,15 +19,15 @@ func TestPlanStateMachineTransitionsAndEvents(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
-	inb1, _ := st.CreateInbound(ctx, store.Inbound{
+	node, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
+	inb1, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
 		SettingsJSON: `{}`, Enabled: true,
-	})
-	inb2, _ := st.CreateInbound(ctx, store.Inbound{
+	}, nil)
+	inb2, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s2", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18101,
 		SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "11111111-1111-1111-1111-111111111111",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
@@ -75,7 +75,7 @@ func TestPlanStateMachineTransitionsAndEvents(t *testing.T) {
 	}
 
 	// 1. Ingest 850 bytes -> 80% event, still active
-	_, _ = st.IngestTraffic(ctx, node.ID, 1, now.Unix(), []wire.TrafficItem{{UserID: u.ID, InboundTag: "s1", Up: 400, Down: 450}}, time.UTC, nil)
+	_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, now.Unix(), []wire.TrafficItem{{UserID: u.ID, InboundTag: "s1", Up: 400, Down: 450}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	svc.EvaluateUsers(ctx, []int64{u.ID})
 	got1, _ := st.GetUserPlan(ctx, up1.ID, now.Unix(), time.UTC)
 	if got1.Status != store.PlanStatusActive || !got1.Warned80 || got1.Warned100 {
@@ -83,7 +83,7 @@ func TestPlanStateMachineTransitionsAndEvents(t *testing.T) {
 	}
 
 	// 2. Ingest 200 more bytes (1050 >= 1000) -> exhausted, node pushed, NOT full-user killed because up2 is still active on node!
-	_, _ = st.IngestTraffic(ctx, node.ID, 2, now.Unix(), []wire.TrafficItem{{UserID: u.ID, InboundTag: "s1", Up: 100, Down: 100}}, time.UTC, nil)
+	_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, node.ID, 2, now.Unix(), []wire.TrafficItem{{UserID: u.ID, InboundTag: "s1", Up: 100, Down: 100}}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 	svc.EvaluateUsers(ctx, []int64{u.ID})
 	got1, _ = st.GetUserPlan(ctx, up1.ID, now.Unix(), time.UTC)
 	if got1.Status != store.PlanStatusExhausted || !got1.Warned100 {
@@ -170,11 +170,11 @@ func TestEvaluateUsersCompletesWithCancelledContext(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
-	inb, _ := st.CreateInbound(ctx, store.Inbound{
+	node, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
+	inb, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18200,
 		SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "22222222-2222-2222-2222-222222222222",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",

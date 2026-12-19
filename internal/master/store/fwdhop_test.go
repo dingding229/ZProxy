@@ -139,20 +139,20 @@ func TestUpdateUpstreamListenCascadesDownstreamTargetsAndReconcile(t *testing.T)
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "landing", "198.51.100.10", "tok-land")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "landing", Address: "198.51.100.10", TokenHash: "tok-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	nodeB, err := st.CreateNode(ctx, "mid-B", "203.0.113.2", "tok-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "mid-B", Address: "203.0.113.2", TokenHash: "tok-b"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeB: %v", err)
 	}
-	nodeA, err := st.CreateNode(ctx, "entry-A", "203.0.113.100", "tok-a")
+	nodeA, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "entry-A", Address: "203.0.113.100", TokenHash: "tok-a"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeA: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-land",
 		Name:         "Landing",
@@ -161,7 +161,7 @@ func TestUpdateUpstreamListenCascadesDownstreamTargetsAndReconcile(t *testing.T)
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

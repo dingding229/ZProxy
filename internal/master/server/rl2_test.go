@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -33,11 +34,11 @@ func TestRL2PortRangeRelayAPIAndTrafficAccumulation(t *testing.T) {
 		return rr
 	}
 
-	landing, err := st.CreateNode(ctx, "jp-rl2", "203.0.113.30", "hash-rl2-l")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "jp-rl2", Address: "203.0.113.30", TokenHash: "hash-rl2-l"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "hk-rl2", "198.51.100.40", "hash-rl2-r")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hk-rl2", Address: "198.51.100.40", TokenHash: "hash-rl2-r"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}
@@ -155,13 +156,13 @@ func TestRL2PortRangeRelayAPIAndTrafficAccumulation(t *testing.T) {
 
 	// 6. 验证多条同 forward_id 流量增量累加
 	now := time.Now().Unix()
-	_, err = st.IngestTrafficReport(
+	_, _, _, _, _, err = st.IngestTrafficReportFullWithNet(
 		ctx, relayNode.ID, 1, now, nil,
 		[]wire.ForwardTraffic{
 			{ForwardID: fwdID, Up: 1000, Down: 2000},
 			{ForwardID: fwdID, Up: 500, Down: 700},
 		},
-		nil, time.UTC, nil,
+		nil, nil, nil, nil, 0, false, time.UTC, nil,
 	)
 	if err != nil {
 		t.Fatalf("IngestTrafficReport: %v", err)

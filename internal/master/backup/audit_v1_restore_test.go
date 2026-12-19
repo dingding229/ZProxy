@@ -20,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func openTestBackupEnv(t *testing.T) (*store.Store, *Service, string) {
@@ -364,9 +365,11 @@ func TestAuditV1_H03_CandidateSessionClearAndBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := makeUser(t, st, "portal-user")
+	enabled := true
+	if _, err := st.UpdateUserPortalConfig(ctx, u.ID, &enabled, nil, false); err != nil { t.Fatal(err) }
 
 	// 在备份前写入有效的管理员会话与门户会话
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: "admin-sess-hash-in-backup",
 		AdminID:   admin.ID,
 		IP:        "127.0.0.1",
@@ -375,7 +378,7 @@ func TestAuditV1_H03_CandidateSessionClearAndBarrier(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateUserSession(ctx, store.UserSession{
+	if _, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		TokenHash:  "portal-sess-hash-in-backup",
 		UserID:     u.ID,
 		IP:         "127.0.0.1",

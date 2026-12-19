@@ -8,6 +8,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 // TestFAB_M01_AuthenticateEpochCheckConcurrentInvalidateAndRestore 验证 FA-B-M01：
@@ -31,7 +32,7 @@ func TestFAB_M01_AuthenticateEpochCheckConcurrentInvalidateAndRestore(t *testing
 	}
 	hash := HashToken(rawToken)
 	now := store.Now()
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: hash,
 		AdminID:   adm.ID,
 		CreatedAt: now,
@@ -56,7 +57,7 @@ func TestFAB_M01_AuthenticateEpochCheckConcurrentInvalidateAndRestore(t *testing
 	// 3. 验证数据库恢复代次变化（InvalidateAllSessions）后清空 authEpochInit
 	rawToken2, _ := RandomToken()
 	hash2 := HashToken(rawToken2)
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: hash2,
 		AdminID:   adm.ID,
 		CreatedAt: now,

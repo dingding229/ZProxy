@@ -66,7 +66,7 @@ func TestRandomPortAndInboundReorderAPI(t *testing.T) {
 	ctx := context.Background()
 	srv, st, cookie := setupInbSortTestServer(t)
 
-	node, err := st.CreateNode(ctx, "Demo JP", "198.51.100.30", "tok-demo-jp")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "198.51.100.30", TokenHash: "tok-demo-jp"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -109,24 +109,24 @@ func TestRandomPortAndInboundReorderAPI(t *testing.T) {
 	}
 
 	// 3. 创建 3 个入站并测试 PUT /api/inbounds/reorder
-	i1, err := st.CreateInbound(ctx, store.Inbound{
+	i1, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-1", Name: "Demo 1", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 17001, SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create i1: %v", err)
 	}
-	i2, err := st.CreateInbound(ctx, store.Inbound{
+	i2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-2", Name: "Demo 2", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 17002, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create i2: %v", err)
 	}
-	i3, err := st.CreateInbound(ctx, store.Inbound{
+	i3, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "demo-3", Name: "Demo 3", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 17003, SettingsJSON: `{"transport":{"type":"tcp"},"security":{"type":"none"}}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create i3: %v", err)
 	}

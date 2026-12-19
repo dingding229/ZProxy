@@ -19,59 +19,59 @@ func TestExtEntrySubscriptionOutputAllProtocolsAndNoLeak(t *testing.T) {
 	defer st.Close()
 
 	// 服务器：落地 JP（IPv4 198.51.100.10）、中转 HK（198.51.100.20）、中转 SG（198.51.100.30）
-	jp, err := st.CreateNode(ctx, "Demo JP", "198.51.100.10", "h1")
+	jp, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "198.51.100.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create jp: %v", err)
 	}
-	hk, err := st.CreateNode(ctx, "Demo HK", "198.51.100.20", "h2")
+	hk, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "198.51.100.20", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create hk: %v", err)
 	}
-	sg, err := st.CreateNode(ctx, "Demo SG", "198.51.100.30", "h3")
+	sg, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo SG", Address: "198.51.100.30", TokenHash: "h3"})
 	if err != nil {
 		t.Fatalf("create sg: %v", err)
 	}
 
 	// 1. VLESS + TLS + 显式服务器域名
-	vlessTLS, err := st.CreateInbound(ctx, store.Inbound{
+	vlessTLS, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jp.ID, Tag: "vless-tls", Name: "JP VLESS TLS", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 443,
 		SettingsJSON: `{"transport":{"type":"ws","path":"/ws"},"security":{"type":"tls","server_name":"jp-tls.example.net"}}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create vless-tls: %v", err)
 	}
 
 	// 2. VLESS + REALITY
-	vlessReality, err := st.CreateInbound(ctx, store.Inbound{
+	vlessReality, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jp.ID, Tag: "vless-reality", Name: "JP REALITY", Protocol: wire.ProtoVLESS,
 		Listen: "::", Port: 8443,
 		SettingsJSON: `{"decryption":"none","transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"www.example.com:443","server_names":["www.example.com"],"private_key":"cO5v7N5g1v0x5Q8x6v8Q1v0x5Q8x6v8Q1v0x5Q8x6l0","short_ids":["aabbccdd"]}}}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create vless-reality: %v", err)
 	}
 
 	// 3. Hysteria2 带端口跳跃
-	hy2, err := st.CreateInbound(ctx, store.Inbound{
+	hy2, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jp.ID, Tag: "hy2-jp", Name: "JP Hy2", Protocol: wire.ProtoHysteria2,
 		Listen: "::", Port: 18443,
 		SettingsJSON: `{"port_hop_start":30000,"port_hop_end":30010,"obfs_password":"secret","udp":true}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create hy2: %v", err)
 	}
 
 	// 4. Snell v5 端口段 20000-20004 (span=5)
-	snellInb, err := st.CreateInbound(ctx, store.Inbound{
+	snellInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: jp.ID, Tag: "snell-jp", Name: "JP Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 20000,
 		SettingsJSON: `{"version":5,"port_range_start":20000,"port_range_end":20004}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell: %v", err)
 	}

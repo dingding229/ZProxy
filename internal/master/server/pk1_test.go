@@ -77,15 +77,15 @@ func TestPK1PlansAPIAndConfigBuild(t *testing.T) {
 	}
 
 	// Setup node, 2 inbounds (both all_users=true), 2 users (uPlan with plan, uLegacy without plan)
-	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
-	inb1, _ := st.CreateInbound(ctx, store.Inbound{
+	node, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
+	inb1, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18100,
 		SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
-	_, _ = st.CreateInbound(ctx, store.Inbound{
+	}, nil)
+	_, _ = st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-2", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18101,
 		SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 
 	rec := doJSON(http.MethodPost, "/api/users", map[string]any{"name": "u-plan"})
 	if rec.Code != http.StatusCreated {

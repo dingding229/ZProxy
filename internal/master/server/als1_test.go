@@ -54,10 +54,10 @@ func TestALS1AccessStatsAndSettingsUsage(t *testing.T) {
 
 	node1ID, node1Token := createNode("ALS-Node-1", "203.0.113.11")
 	node2ID, _ := createNode("ALS-Node-Offline", "203.0.113.12")
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node1ID, Tag: "socks-als1", Name: "ALS1 | Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 20801, SettingsJSON: `{"udp":false}`, AccessLog: true, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInbound node1: %v", err)
 	}
 

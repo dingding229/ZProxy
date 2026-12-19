@@ -46,7 +46,7 @@ func TestBuildForNodeSkipsDeterministicCertErrors(t *testing.T) {
 			}
 			defer st.Close()
 
-			node, err := st.CreateNode(ctx, "node-h3", "1.2.3.4", "hash-h3")
+			node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-h3", Address: "1.2.3.4", TokenHash: "hash-h3"})
 			if err != nil {
 				t.Fatalf("create node: %v", err)
 			}
@@ -57,10 +57,10 @@ func TestBuildForNodeSkipsDeterministicCertErrors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create user: %v", err)
 			}
-			goodInb, err := st.CreateInbound(ctx, store.Inbound{
+			goodInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 				NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
 				Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("create good inbound: %v", err)
 			}
@@ -72,10 +72,10 @@ func TestBuildForNodeSkipsDeterministicCertErrors(t *testing.T) {
 			if _, _, err := st.CreateUserPlan(ctx, store.CreateUserPlanRequest{UserID: u.ID, PlanID: plan.ID}, nil); err != nil {
 				t.Fatalf("bind plan: %v", err)
 			}
-			if _, err := st.CreateInbound(ctx, store.Inbound{
+			if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 				NodeID: node.ID, Tag: "bad-anytls", Protocol: wire.ProtoAnyTLS,
 				Listen: "::", Port: 8443, SettingsJSON: `{}`, Enabled: true,
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatalf("create bad inbound: %v", err)
 			}
 
@@ -99,7 +99,7 @@ func TestBuildForNodeSkipsDeterministicCertErrors(t *testing.T) {
 			}
 
 			// 禁用用户仍能正常生效，不被坏证书入站卡住
-			if _, err := st.UpdateUser(ctx, u.ID, u.Name, u.Note, false); err != nil {
+			if _, err := st.UpdateUserWithSubEntries(ctx, u.ID, u.Name, u.Note, false, ""); err != nil {
 				t.Fatalf("disable user: %v", err)
 			}
 			cfg2, err := configbuild.BuildForNodeWithResolver(ctx, st, node.ID, resolver)
@@ -141,20 +141,20 @@ func TestBuildForNodeTransientCertErrorFailsWholeNode(t *testing.T) {
 			}
 			defer st.Close()
 
-			node, err := st.CreateNode(ctx, "node-transient", "1.2.3.4", "hash-t")
+			node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-transient", Address: "1.2.3.4", TokenHash: "hash-t"})
 			if err != nil {
 				t.Fatalf("create node: %v", err)
 			}
-			if _, err := st.CreateInbound(ctx, store.Inbound{
+			if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 				NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
 				Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatalf("create good inbound: %v", err)
 			}
-			if _, err := st.CreateInbound(ctx, store.Inbound{
+			if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 				NodeID: node.ID, Tag: "tls-inb", Protocol: wire.ProtoAnyTLS,
 				Listen: "::", Port: 8443, SettingsJSON: `{}`, Enabled: true,
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatalf("create tls inbound: %v", err)
 			}
 

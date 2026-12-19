@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -19,7 +20,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r208", "127.0.0.1", "hash-r208")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r208", Address: "127.0.0.1", TokenHash: "hash-r208"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -40,7 +41,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 	}
 
 	// 任务 1：v1.2.0
-	task1, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.2.0", store.UpgradeStateInstalled, "installed")
+	task1, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "v1.2.0", store.UpgradeStateInstalled, "installed", "", "", "")
 	if err != nil {
 		t.Fatalf("create task1: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 		Version:   "v1.2.0",
 		Phase:     "unknown_future_phase",
 	})
-	got, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
+	got := storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("unknown non-empty OK phase must be rejected, got state=%q", got.State)
 	}
@@ -65,7 +66,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 		Phase:     "mystery_error_phase",
 		Error:     "boom",
 	})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("unknown non-empty error phase must be rejected, got state=%q", got.State)
 	}
@@ -77,7 +78,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 		Version:   "v1.1.0",
 		Phase:     wire.UpgradePhaseConfirmed,
 	})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("version-mismatched confirmed must be rejected, got state=%q", got.State)
 	}
@@ -89,7 +90,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 		Version:   "",
 		Phase:     wire.UpgradePhaseConfirmed,
 	})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("confirmed without version must be rejected, got state=%q", got.State)
 	}
@@ -103,7 +104,7 @@ func TestR208RejectUnknownNonEmptyPhaseAndVersionMismatch(t *testing.T) {
 		BinarySHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		Generation:   "gen-120",
 	})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateSucceeded || got.FinishedAt == 0 {
 		t.Fatalf("expected valid confirmed to succeed, got %+v", got)
 	}

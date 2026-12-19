@@ -77,7 +77,7 @@ func TestAudit4_H2_ReplaceDBConcurrentWritesAndCancelRollback(t *testing.T) {
 	savedOrig := filepath.Join(dir, "orig.bak")
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	var rollbackCalled atomic.Bool
-	err = st.ReplaceDB(cancelCtx, func(p string) error {
+	err = st.ReplaceDBWithCommit(cancelCtx, func(p string) error {
 		if err := copyFile(p, savedOrig); err != nil {
 			return err
 		}
@@ -90,7 +90,7 @@ func TestAudit4_H2_ReplaceDBConcurrentWritesAndCancelRollback(t *testing.T) {
 	}, func(p string) error {
 		rollbackCalled.Store(true)
 		return copyFile(savedOrig, p)
-	})
+	}, nil, nil)
 	close(stopWriters)
 	writerWG.Wait()
 
@@ -111,7 +111,7 @@ func TestAudit4_H2_ReplaceDBConcurrentWritesAndCancelRollback(t *testing.T) {
 		t.Fatalf("write corrupt: %v", err)
 	}
 	var rbOnCorrupt atomic.Bool
-	err = st.ReplaceDB(context.Background(), func(p string) error {
+	err = st.ReplaceDBWithCommit(context.Background(), func(p string) error {
 		if err := copyFile(p, savedOrig); err != nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func TestAudit4_H2_ReplaceDBConcurrentWritesAndCancelRollback(t *testing.T) {
 	}, func(p string) error {
 		rbOnCorrupt.Store(true)
 		return copyFile(savedOrig, p)
-	})
+	}, nil, nil)
 	if err == nil || !rbOnCorrupt.Load() {
 		t.Fatalf("expected migrate failure + rollback, got err=%v rollback=%v", err, rbOnCorrupt.Load())
 	}

@@ -218,7 +218,7 @@ func TestM04ConcurrentUpdateAndRenewNoLostUpdate(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		_, _, err2 = st.RenewUserPlan(ctx, up.ID, 10, baseNow, time.UTC)
+		_, _, err2 = st.RenewUserPlanWithExpiry(ctx, up.ID, 10, nil, baseNow, time.UTC)
 	}()
 	wg.Wait()
 	if err1 != nil || err2 != nil {
@@ -242,18 +242,18 @@ func TestM05SingleMutationsBumpNodeRevisionInTx(t *testing.T) {
 	ctx := context.Background()
 	st := openAuditTestStore(t)
 
-	node, err := st.CreateNode(ctx, "m05-node", "1.2.3.4", "tok-m05")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "m05-node", Address: "1.2.3.4", TokenHash: "tok-m05"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ib, err := st.CreateInbound(ctx, Inbound{
+	ib, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:   node.ID,
 		Name:     "ib1",
 		Protocol: "vless",
 		Listen:   "0.0.0.0",
 		Port:     10001,
 		Enabled:  true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestM05SingleMutationsBumpNodeRevisionInTx(t *testing.T) {
 		t.Fatalf("UpdateUserPlan did not bump node revision: %d -> %d", r1, r2)
 	}
 
-	if _, _, err := st.RenewUserPlan(ctx, up.ID, 5, Now(), time.UTC); err != nil {
+	if _, _, err := st.RenewUserPlanWithExpiry(ctx, up.ID, 5, nil, Now(), time.UTC); err != nil {
 		t.Fatal(err)
 	}
 	r3 := getRev()
@@ -324,51 +324,6 @@ func TestM05SingleMutationsBumpNodeRevisionInTx(t *testing.T) {
 	r5 := getRev()
 	if r5 <= r4 {
 		t.Fatalf("ResetUserPlanUsage did not bump node revision: %d -> %d", r4, r5)
-	}
-}
-
-// M07: 屏障并发测试证明 LoadTimezone 与 InvalidateTimezoneCache 交错时不会把旧时区回填到缓存。
-func TestM07TimezoneCacheBarrierNoStaleBackfill(t *testing.T) {
-	ctx := context.Background()
-	st := openAuditTestStore(t)
-
-	if err := st.SetSetting(ctx, "timezone", "America/New_York"); err != nil {
-		t.Fatal(err)
-	}
-	// 先预热 settingsCache 再清空 tzLoaded，模拟旧双层缓存竞态窗口
-	if _, err := st.GetSetting(ctx, "timezone"); err != nil {
-		t.Fatal(err)
-	}
-	st.tzMu.Lock()
-	st.tzLoaded = false
-	st.tzLoc = nil
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	st.tzLoadHook = func() {
-		close(entered)
-		<-release
-	}
-	st.tzMu.Unlock()
-
-	done := make(chan *time.Location, 1)
-	go func() {
-		done <- st.LoadTimezone(ctx)
-	}()
-
-	<-entered
-	// 并发写入新时区（触发 InvalidateTimezoneCache）
-	if err := st.SetSetting(ctx, "timezone", "Asia/Tokyo"); err != nil {
-		t.Fatal(err)
-	}
-	st.tzMu.Lock()
-	st.tzLoadHook = nil
-	st.tzMu.Unlock()
-	close(release)
-	<-done
-
-	got := st.LoadTimezone(ctx)
-	if got.String() != "Asia/Tokyo" {
-		t.Fatalf("expected Asia/Tokyo after concurrent invalidation, got %s (stale backfill!)", got.String())
 	}
 }
 
@@ -416,7 +371,7 @@ func TestM12OverflowProtection(t *testing.T) {
 		t.Fatalf("SaturatingAddSignedInt64 MinInt64 = %d, want 0", got)
 	}
 
-	node, err := st.CreateNode(ctx, "m12-node", "1.2.3.4", "tok-m12")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "m12-node", Address: "1.2.3.4", TokenHash: "tok-m12"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,14 +18,14 @@ func TestExtEntryUserHTTPPutOmitVsNullHistoryAndTopology(t *testing.T) {
 	srv, st, cookie := setupInbSortTestServer(t)
 	ctx := context.Background()
 
-	node, err := st.CreateNode(ctx, "Demo JP", "203.0.113.10", "tok-extuser-http")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.10", TokenHash: "tok-extuser-http"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "snell-jp", Protocol: wire.ProtoSnell, Port: 20000,
 		SettingsJSON: `{"version":5,"port_range_start":20000,"port_range_end":20009}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snell inbound: %v", err)
 	}

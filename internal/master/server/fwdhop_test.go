@@ -18,15 +18,15 @@ func TestRelayTargetHostValidationWarningsAndTargetRecalc(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "land-hop", "198.51.100.10", "tok-land")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "land-hop", Address: "198.51.100.10", TokenHash: "tok-land"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	nodeB, err := st.CreateNode(ctx, "mid-B", "203.0.113.2", "tok-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "mid-B", Address: "203.0.113.2", TokenHash: "tok-b"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeB: %v", err)
 	}
-	nodeA, err := st.CreateNode(ctx, "entry-A", "203.0.113.100", "tok-a")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "entry-A", Address: "203.0.113.100", TokenHash: "tok-a"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeA: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestRelayTargetHostValidationWarningsAndTargetRecalc(t *testing.T) {
 		t.Fatalf("UpdateNodeLocalAddrs B: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-hop",
 		Name:         "Landing",
@@ -45,7 +45,7 @@ func TestRelayTargetHostValidationWarningsAndTargetRecalc(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}

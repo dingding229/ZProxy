@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"zproxy/internal/master/store"
 )
 
 func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
@@ -45,7 +46,7 @@ func TestDCY1RealityDecoyValidationAndLoopbackDest(t *testing.T) {
 	}
 
 	// 创建节点 + 证书 + 生成 Reality 密钥对
-	node, err := st.CreateNode(ctx, "dcy1-node", "127.0.0.1", "dcy1-token-hash")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "dcy1-node", Address: "127.0.0.1", TokenHash: "dcy1-token-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

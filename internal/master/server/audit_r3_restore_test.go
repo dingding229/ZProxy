@@ -101,7 +101,7 @@ func TestAuditR3_N07_BgJobsAndGetSideEffectsInstanceChecked(t *testing.T) {
 	srv, st, bk := newR2BarrierTestServer(t)
 
 	// 创建节点与用户，保存备份
-	node, err := st.CreateNode(ctx, "node-n07", "tok-hash-n07", "")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-n07", Address: "tok-hash-n07"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestAuditR3_N07_BgJobsAndGetSideEffectsInstanceChecked(t *testing.T) {
 	if _, err := srv.dispatchNodeUpgradeForInstance(ctx, oldInstID, oldGen, true, node.ID, "1.0.0", "sha"); !errors.Is(err, store.ErrDBInstanceMismatch) {
 		t.Fatalf("dispatchNodeUpgradeForInstance expected ErrDBInstanceMismatch, got %v", err)
 	}
-	if _, err := st.CreateAgentUpgradeForInstance(ctx, oldInstID, node.ID, "1.0.0", store.UpgradeStateDownloading, "stale"); !errors.Is(err, store.ErrDBInstanceMismatch) {
+	if _, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, oldInstID, node.ID, "1.0.0", store.UpgradeStateDownloading, "stale", "", "", ""); !errors.Is(err, store.ErrDBInstanceMismatch) {
 		t.Fatalf("CreateAgentUpgradeForInstance expected ErrDBInstanceMismatch, got %v", err)
 	}
 	if err := st.UpdateAgentUpgradeStateForInstance(ctx, oldInstID, 1, store.UpgradeStateFailed, "stale", true); !errors.Is(err, store.ErrDBInstanceMismatch) {

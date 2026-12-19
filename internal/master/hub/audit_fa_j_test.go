@@ -19,7 +19,7 @@ func TestFAJ04UpgradeResultAckForMissingRecord(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-j04", "127.0.0.1", "hash-j04")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-j04", Address: "127.0.0.1", TokenHash: "hash-j04"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

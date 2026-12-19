@@ -42,7 +42,7 @@ func TestSourceBlockProtection(t *testing.T) {
 		calls.Add(1)
 		return []netip.Addr{netip.MustParseAddr("192.0.2.15")}, nil
 	}
-	n, err := st.CreateNode(t.Context(), "Demo HK", "example.com", "demo")
+	n, err := st.CreateNodeAtomic(t.Context(), store.CreateNodeAtomicParams{Name: "Demo HK", Address: "example.com", TokenHash: "demo"})
 	if err != nil {
 		t.Fatal(err)
 	}

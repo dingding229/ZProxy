@@ -21,14 +21,14 @@ func TestProbeTargetsBatchSuccessRollbackDuplicateLimitAndSelfSkip(t *testing.T)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 	ctx := context.Background()
 
-	n1, err := st.CreateNode(ctx, "node-a", "198.51.100.10", auth.HashToken("tok-a"))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-a", Address: "198.51.100.10", TokenHash: auth.HashToken("tok-a")})
 	if err != nil {
 		t.Fatalf("CreateNode a: %v", err)
 	}
 	if err := st.UpdateNodeReportedIP(ctx, n1.ID, "203.0.113.11", "2001:db8::11", store.Now()); err != nil {
 		t.Fatalf("UpdateNodeReportedIP: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "node-b", "198.51.100.20", auth.HashToken("tok-b"))
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-b", Address: "198.51.100.20", TokenHash: auth.HashToken("tok-b")})
 	if err != nil {
 		t.Fatalf("CreateNode b: %v", err)
 	}

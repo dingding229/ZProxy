@@ -24,11 +24,11 @@ func TestP1ProbeTargetsSettingsConfigBuildAndQuery(t *testing.T) {
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 	ctx := context.Background()
 
-	n1, err := st.CreateNode(ctx, "node-1", "203.0.113.1", auth.HashToken("tok-1"))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-1", Address: "203.0.113.1", TokenHash: auth.HashToken("tok-1")})
 	if err != nil {
 		t.Fatalf("CreateNode 1: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "node-2", "203.0.113.2", auth.HashToken("tok-2"))
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-2", Address: "203.0.113.2", TokenHash: auth.HashToken("tok-2")})
 	if err != nil {
 		t.Fatalf("CreateNode 2: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestP1RealityProbeOnlineAndConcurrencyLimit(t *testing.T) {
 	ctx := context.Background()
 
 	nodeTok := "agent-secret-token-p1"
-	node, err := st.CreateNode(ctx, "online-node", "127.0.0.1", auth.HashToken(nodeTok))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "online-node", Address: "127.0.0.1", TokenHash: auth.HashToken(nodeTok)})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

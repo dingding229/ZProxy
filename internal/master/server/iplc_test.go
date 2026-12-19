@@ -159,7 +159,7 @@ func TestIPLCPublicPortAPIAndAgentConfigUsesListenPort(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	n, err := st.CreateNode(ctx, "IPLC-Node", "203.0.113.60", "tok-iplc-60")
+	n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "IPLC-Node", Address: "203.0.113.60", TokenHash: "tok-iplc-60"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestIPLCPublicPortAPIAndAgentConfigUsesListenPort(t *testing.T) {
 	}
 
 	// 中转节点创建带 public_port 的转发，验证 Agent 下发仍监听真实端口
-	relayNode, err := st.CreateNode(ctx, "IPLC-Relay", "203.0.113.61", "tok-iplc-61")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "IPLC-Relay", Address: "203.0.113.61", TokenHash: "tok-iplc-61"})
 	if err != nil {
 		t.Fatalf("CreateNode relay: %v", err)
 	}

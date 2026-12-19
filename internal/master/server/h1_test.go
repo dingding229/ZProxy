@@ -10,13 +10,14 @@ import (
 	"testing"
 
 	"zproxy/internal/master/configbuild"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
 func TestH1Hysteria2InboundValidationPortConflictsAndConfigBuild(t *testing.T) {
 	srv, st, _ := newTestServer(t, nil)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
-	node, err := st.CreateNode(context.Background(), "hy2-node", "1.2.3.4", "hy2-token-hash")
+	node, err := st.CreateNodeAtomic(context.Background(), store.CreateNodeAtomicParams{Name: "hy2-node", Address: "1.2.3.4", TokenHash: "hy2-token-hash"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

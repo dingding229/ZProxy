@@ -23,23 +23,23 @@ func TestBuildNodesForUserSubNodesVisibilitySortAndUnion(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "JP", "1.1.1.1", "h1")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	relay1Node, err := st.CreateNode(ctx, "HK1", "2.2.2.2", "h2")
+	relay1Node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK1", Address: "2.2.2.2", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create relay1: %v", err)
 	}
-	relay2Node, err := st.CreateNode(ctx, "SG2", "3.3.3.3", "h3")
+	relay2Node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "SG2", Address: "3.3.3.3", TokenHash: "h3"})
 	if err != nil {
 		t.Fatalf("create relay2: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "s5", Name: "JP S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -138,21 +138,21 @@ func TestSubNodeCustomNameRenderingAndDedup(t *testing.T) {
 	}
 	defer st.Close()
 
-	nLanding, err := st.CreateNode(ctx, "Demo SG", "1.1.1.1", "h1")
+	nLanding, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo SG", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
 	if _, err := st.DB.ExecContext(ctx, `UPDATE nodes SET country_code = 'SG' WHERE id = ?`, nLanding.ID); err != nil {
 		t.Fatalf("set landing country: %v", err)
 	}
-	nRelay, err := st.CreateNode(ctx, "Tencent SH", "2.2.2.2", "h2")
+	nRelay, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Tencent SH", Address: "2.2.2.2", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create relay: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nLanding.ID, Tag: "s5-sg", Name: "SG S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18080, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

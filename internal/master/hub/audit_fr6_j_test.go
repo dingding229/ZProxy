@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -21,7 +22,7 @@ func TestFR6BoundTaskRejectsZeroUpgradeID(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-zero-id", "127.0.0.1", "hash-zero-id")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-zero-id", Address: "127.0.0.1", TokenHash: "hash-zero-id"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func TestFR6BoundTaskRejectsZeroUpgradeID(t *testing.T) {
 		t.Fatalf("expected NO ack on zero upgrade_id, got %s", string(got))
 	default:
 	}
-	if got, _ := st.GetAgentUpgradeByID(ctx, rec.ID); got.State != store.UpgradeStateDownloading {
+	if got := storetest.Upgrade(t, st, rec.ID); got.State != store.UpgradeStateDownloading {
 		t.Fatalf("bound task must stay downloading on zero upgrade_id, got %s", got.State)
 	}
 }
@@ -62,7 +63,7 @@ func TestFR6R603HelloActiveUpgradeAndManualCancelLateTerminalAck(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r603", "127.0.0.1", "hash-r603")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r603", Address: "127.0.0.1", TokenHash: "hash-r603"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestFR6R603HelloActiveUpgradeAndManualCancelLateTerminalAck(t *testing.T) {
 		ActiveUpgradeID:      rec1.ID,
 		ActiveUpgradeTaskUID: rec1.TaskUID,
 	}, now)
-	if got, _ := st.GetAgentUpgradeByID(ctx, rec1.ID); got.State != store.UpgradeStateDownloading {
+	if got := storetest.Upgrade(t, st, rec1.ID); got.State != store.UpgradeStateDownloading {
 		t.Fatalf("R6-03: active slow download reconnect must keep downloading, got %s", got.State)
 	}
 
@@ -93,7 +94,7 @@ func TestFR6R603HelloActiveUpgradeAndManualCancelLateTerminalAck(t *testing.T) {
 		AgentVersion:    "1.3.0",
 		ActiveUpgradeID: 0,
 	}, now)
-	if got, _ := st.GetAgentUpgradeByID(ctx, rec1.ID); got.State != store.UpgradeStateFailed || got.FinishedAt == 0 {
+	if got := storetest.Upgrade(t, st, rec1.ID); got.State != store.UpgradeStateFailed || got.FinishedAt == 0 {
 		t.Fatalf("R6-03: inactive reconnect must converge to failed and release slot, got %+v", got)
 	}
 
@@ -125,7 +126,7 @@ func TestFR6R603HelloActiveUpgradeAndManualCancelLateTerminalAck(t *testing.T) {
 		Generation:   "gen-late-confirm",
 	})
 	sess.handleUpgradeResult(wire.Envelope{Type: wire.TypeUpgradeResult, Data: lateRaw})
-	got3, _ := st.GetAgentUpgradeByID(ctx, rec3.ID)
+	got3 := storetest.Upgrade(t, st, rec3.ID)
 	if got3.State != store.UpgradeStateFailed || !strings.Contains(got3.ConflictNote, "reported_state=succeeded") {
 		t.Fatalf("R6-03: expected conflict_note recorded on manual-canceled task, got %+v", got3)
 	}

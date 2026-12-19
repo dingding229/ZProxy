@@ -170,7 +170,7 @@ func TestAudit4_H3_RunBatchUpgradeCancelDoesNotDeadlock(t *testing.T) {
 	// 为了精确卡住 sem，我们给一个已取消或短超时的 parentCtx，并验证 runBatchUpgrade 绝不死锁。
 	var nodeIDs []int64
 	for i := 0; i < 5; i++ {
-		n, err := st.CreateNode(ctx, "n-"+string(rune('a'+i)), "127.0.0.1", "tok-h3-"+string(rune('a'+i)))
+		n, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n-" + string(rune('a'+i)), Address: "127.0.0.1", TokenHash: "tok-h3-" + string(rune('a'+i))})
 		if err != nil {
 			t.Fatalf("create node: %v", err)
 		}

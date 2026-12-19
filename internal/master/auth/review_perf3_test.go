@@ -15,6 +15,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 // TestSessionCacheLogoutAuthenticateRace1000 验证 1000 次交错并发 Authenticate 与 Logout：
@@ -45,7 +46,7 @@ func TestSessionCacheLogoutAuthenticateRace1000(t *testing.T) {
 			t.Fatalf("iter %d random token: %v", i, err)
 		}
 		tokHash := auth.HashToken(tok)
-		if err := st.CreateSession(ctx, store.Session{TokenHash: tokHash, AdminID: admin.ID, ExpiresAt: now + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
+		if err := storetest.SeedAdminSession(ctx, st, store.Session{TokenHash: tokHash, AdminID: admin.ID, ExpiresAt: now + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
 			t.Fatalf("iter %d create session: %v", i, err)
 		}
 
@@ -122,7 +123,7 @@ func TestCrossProcessCLIAuthEpochInvalidation(t *testing.T) {
 		t.Fatalf("random token: %v", err)
 	}
 	tokHash := auth.HashToken(tok)
-	if err := stDaemon.CreateSession(ctx, store.Session{TokenHash: tokHash, AdminID: admin.ID, ExpiresAt: nowFn().Unix() + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
+	if err := storetest.SeedAdminSession(ctx, stDaemon, store.Session{TokenHash: tokHash, AdminID: admin.ID, ExpiresAt: nowFn().Unix() + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	if _, _, err := svc.Authenticate(ctx, tok); err != nil {
@@ -143,7 +144,7 @@ func TestCrossProcessCLIAuthEpochInvalidation(t *testing.T) {
 	// 3. 验证 CLI ResetAdminTOTP 同样在 <=2s 内使运行中主控感知 TOTPEnabled=false
 	tok2, _ := auth.RandomToken()
 	tokHash2 := auth.HashToken(tok2)
-	if err := stDaemon.CreateSession(ctx, store.Session{TokenHash: tokHash2, AdminID: admin.ID, ExpiresAt: nowFn().Unix() + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
+	if err := storetest.SeedAdminSession(ctx, stDaemon, store.Session{TokenHash: tokHash2, AdminID: admin.ID, ExpiresAt: nowFn().Unix() + 3600, IP: "127.0.0.1", UserAgent: "test"}); err != nil {
 		t.Fatalf("create session 2: %v", err)
 	}
 	if err := stDaemon.EnableAdminTOTP(ctx, admin.ID, "enc", 1, []string{"h1"}); err != nil {

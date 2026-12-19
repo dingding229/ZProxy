@@ -275,10 +275,10 @@ func TestNR1ManualRegionWorksWithoutIPGeoOrPublicIP(t *testing.T) {
 	}
 
 	// 2. Empty-name legacy inbound on manual-region node gets backfilled even when ipgeo is unavailable
-	legacyInb, err := st.CreateInbound(ctx, store.Inbound{
+	legacyInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: created.Node.ID, Tag: "socks-legacy", Name: "", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -289,14 +289,14 @@ func TestNR1ManualRegionWorksWithoutIPGeoOrPublicIP(t *testing.T) {
 	}
 
 	// 3. Auto-name inbound without flag ("NoGeo Node | Socks5") gets upgraded when manual region is set later
-	autoNode, err := st.CreateNode(ctx, "NoGeo Node", "nogeo.example.com", "hash-nr1-nogeo")
+	autoNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "NoGeo Node", Address: "nogeo.example.com", TokenHash: "hash-nr1-nogeo"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
-	noFlagInb, err := st.CreateInbound(ctx, store.Inbound{
+	noFlagInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: autoNode.ID, Tag: "socks-noflag", Name: "NoGeo Node | Socks5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1081, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound noFlagInb: %v", err)
 	}

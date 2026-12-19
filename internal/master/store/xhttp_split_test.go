@@ -58,13 +58,13 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-1", "203.0.113.10", "hash-1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "node-1", Address: "203.0.113.10", TokenHash: "hash-1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 
 	realityJSON, pubKey := testRealitySettingsJSON(t, "a1b2c3d4")
-	realityInb, err := st.CreateInbound(ctx, Inbound{
+	realityInb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       node.ID,
 		Tag:          "reality-dl",
 		Protocol:     wire.ProtoVLESS,
@@ -72,7 +72,7 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 		Port:         443,
 		SettingsJSON: realityJSON,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create reality inbound: %v", err)
 	}
@@ -126,20 +126,21 @@ func TestXHTTPSplitLifecycleAndFallbackSync(t *testing.T) {
 
 	disabledReality := gotReality
 	disabledReality.Enabled = false
-	if _, _, err := st.UpdateInboundWithRelays(ctx, disabledReality); !errors.Is(err, ErrInboundInUse) {
+	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, disabledReality, nil); !errors.Is(err, ErrInboundInUse) {
 		t.Fatalf("expected ErrInboundInUse on disable, got %v", err)
 	}
 
-	// 3. Updating REALITY port is immediately reflected in GetXHTTPSplitDetail (for M7).
+	// 3. Updating REALITY port is immediately reflected in ListXHTTPSplitDetails (for M7).
 	updatedReality := gotReality
 	updatedReality.Port = 8443
-	if _, _, err := st.UpdateInboundWithRelays(ctx, updatedReality); err != nil {
+	if _, _, err := st.UpdateInboundWithRelaysAndSplit(ctx, updatedReality, nil); err != nil {
 		t.Fatalf("update reality port: %v", err)
 	}
-	detail, err := st.GetXHTTPSplitDetail(ctx, xhttpInb.ID)
+	details, err := st.ListXHTTPSplitDetails(ctx, []int64{xhttpInb.ID})
 	if err != nil {
-		t.Fatalf("GetXHTTPSplitDetail: %v", err)
+		t.Fatalf("ListXHTTPSplitDetails: %v", err)
 	}
+	detail := details[xhttpInb.ID]
 	if detail.DownloadInbound.Port != 8443 || detail.DownloadPublicKey != pubKey || detail.DownloadNodeAddress != "203.0.113.10" {
 		t.Fatalf("unexpected split detail: %+v", detail)
 	}

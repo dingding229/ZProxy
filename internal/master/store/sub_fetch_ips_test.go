@@ -43,11 +43,11 @@ func TestSubFetchIPsUpsertRiskAndCleanup(t *testing.T) {
 	}
 
 	// 1. Upsert 计数递增且保留 first_seen
-	if err := st.UpsertSubFetchIP(ctx, u1.ID, "1.1.1.1", "US", "Clash/1.0", false); err != nil {
+	if err := st.UpsertSubFetchIPForInstance(ctx, "", u1.ID, "1.1.1.1", "US", "Clash/1.0", false); err != nil {
 		t.Fatalf("upsert 1: %v", err)
 	}
 	store.Now = func() int64 { return baseTime + 60 }
-	if err := st.UpsertSubFetchIP(ctx, u1.ID, "1.1.1.1", "", "Clash/2.0", false); err != nil {
+	if err := st.UpsertSubFetchIPForInstance(ctx, "", u1.ID, "1.1.1.1", "", "Clash/2.0", false); err != nil {
 		t.Fatalf("upsert 1 again: %v", err)
 	}
 	rows, err := st.ListSubFetchIPs(ctx, u1.ID, baseTime-3600)
@@ -60,7 +60,7 @@ func TestSubFetchIPsUpsertRiskAndCleanup(t *testing.T) {
 
 	// 2. 经节点出口 IP 不计入风险统计
 	for _, ip := range []string{"2.2.2.1", "2.2.2.2", "2.2.2.3", "2.2.2.4", "2.2.2.5"} {
-		if err := st.UpsertSubFetchIP(ctx, u1.ID, ip, "JP", "Surge/5", true); err != nil {
+		if err := st.UpsertSubFetchIPForInstance(ctx, "", u1.ID, ip, "JP", "Surge/5", true); err != nil {
 			t.Fatalf("upsert via_node %s: %v", ip, err)
 		}
 	}
@@ -74,9 +74,9 @@ func TestSubFetchIPsUpsertRiskAndCleanup(t *testing.T) {
 	}
 
 	// 3. 不同国家数达到 3 触发风险（u2 只有 3 个 IP 但来自 3 个国家）
-	_ = st.UpsertSubFetchIP(ctx, u2.ID, "8.8.8.1", "US", "mihomo", false)
-	_ = st.UpsertSubFetchIP(ctx, u2.ID, "8.8.8.2", "JP", "mihomo", false)
-	_ = st.UpsertSubFetchIP(ctx, u2.ID, "8.8.8.3", "DE", "mihomo", false)
+	_ = st.UpsertSubFetchIPForInstance(ctx, "", u2.ID, "8.8.8.1", "US", "mihomo", false)
+	_ = st.UpsertSubFetchIPForInstance(ctx, "", u2.ID, "8.8.8.2", "JP", "mihomo", false)
+	_ = st.UpsertSubFetchIPForInstance(ctx, "", u2.ID, "8.8.8.3", "DE", "mihomo", false)
 
 	riskMap, err := st.ComputeAllUsersSubRisk(ctx, cfg)
 	if err != nil {
@@ -117,7 +117,7 @@ func TestSubFetchIPsIPv6Slash64Aggregation(t *testing.T) {
 		"2001:db8:abcd:1::5",
 		"2001:db8:abcd:1::6",
 	} {
-		if err := st.UpsertSubFetchIP(ctx, u.ID, ip, "US", "Clash/1.0", false); err != nil {
+		if err := st.UpsertSubFetchIPForInstance(ctx, "", u.ID, ip, "US", "Clash/1.0", false); err != nil {
 			t.Fatalf("upsert %s: %v", ip, err)
 		}
 	}
@@ -152,7 +152,7 @@ func TestSubFetchIPsIPv6Slash64Aggregation(t *testing.T) {
 		"2001:db8:abcd:4::1",
 		"2001:db8:abcd:5::1",
 	} {
-		if err := st.UpsertSubFetchIP(ctx, u.ID, ip, "US", "Clash/1.0", false); err != nil {
+		if err := st.UpsertSubFetchIPForInstance(ctx, "", u.ID, ip, "US", "Clash/1.0", false); err != nil {
 			t.Fatalf("upsert %s: %v", ip, err)
 		}
 	}

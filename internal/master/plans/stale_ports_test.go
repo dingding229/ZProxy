@@ -25,16 +25,16 @@ func TestPlanExpiryReclaimsRangeUserPortsAndBumpsRevision(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "hk", "203.0.113.10", "h1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "hk", Address: "203.0.113.10", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "snell-hk", Name: "HK Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0,
 		SettingsJSON: `{"version":5,"obfs":"off","port_range_start":30000,"port_range_end":30010}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

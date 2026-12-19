@@ -246,29 +246,6 @@ LIMIT ? OFFSET ?`
 	return out, total, rows.Err()
 }
 
-// GetErrorLog 读取单条问题详情。
-func (s *Store) GetErrorLog(ctx context.Context, id int64) (ErrorLog, error) {
-	var e ErrorLog
-	err := s.DB.QueryRowContext(ctx, `
-SELECT e.id, e.source, e.node_id, COALESCE(n.name, ''), e.level, e.component,
-       e.message, e.fingerprint, e.count, e.first_at, e.last_at,
-       e.last_request_id, e.detail, e.resolved_at, e.master_version, e.agent_version, COALESCE(n.agent_version, ''), e.resolution_reason
-FROM error_logs e
-LEFT JOIN nodes n ON n.id = e.node_id
-WHERE e.id = ?`, id).Scan(
-		&e.ID, &e.Source, &e.NodeID, &e.NodeName, &e.Level, &e.Component,
-		&e.Message, &e.Fingerprint, &e.Count, &e.FirstAt, &e.LastAt,
-		&e.LastRequestID, &e.Detail, &e.ResolvedAt, &e.MasterVersion, &e.AgentVersion, &e.CurrentAgentVersion, &e.ResolutionReason,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrorLog{}, ErrNotFound
-	}
-	if err != nil {
-		return ErrorLog{}, fmt.Errorf("error_logs: get %d: %w", id, err)
-	}
-	return e, nil
-}
-
 // ResolveErrorLog 标记问题为已解决或重新打开。
 func (s *Store) ResolveErrorLog(ctx context.Context, id int64, resolved bool) error {
 	var ts int64
@@ -460,22 +437,4 @@ func (s *Store) SQLiteDiagnostics(ctx context.Context) (string, int64, map[strin
 		}
 	}
 	return qc, migVer, counts, nil
-}
-
-// GetAllSettings 读取 settings 表全部键值对（供诊断包脱敏导出使用）。
-func (s *Store) GetAllSettings(ctx context.Context) (map[string]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT key, value FROM settings ORDER BY key`)
-	if err != nil {
-		return nil, fmt.Errorf("settings: list all: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[string]string)
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return nil, fmt.Errorf("settings: scan: %w", err)
-		}
-		out[k] = v
-	}
-	return out, rows.Err()
 }

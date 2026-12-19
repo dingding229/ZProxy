@@ -23,7 +23,7 @@ func TestProbeTargetsAndSettings(t *testing.T) {
 	ctx := context.Background()
 	st := openTestProbeStore(t)
 
-	n1, err := st.CreateNode(ctx, "node-a", "10.0.0.1", "hash-a")
+	n1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "node-a", Address: "10.0.0.1", TokenHash: "hash-a"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestProbeResultsAggregationMatrixAndCleanup(t *testing.T) {
 	ctx := context.Background()
 	st := openTestProbeStore(t)
 
-	n1, err := st.CreateNode(ctx, "node-1", "10.0.0.1", "hash-1")
+	n1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "node-1", Address: "10.0.0.1", TokenHash: "hash-1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

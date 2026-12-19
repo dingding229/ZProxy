@@ -533,13 +533,13 @@ func TestTopologyExtEntriesHTTPIntegration(t *testing.T) {
 	srv, st, cookie := setupInbSortTestServer(t)
 	ctx := context.Background()
 
-	node, err := st.CreateNode(ctx, "ext-land", "203.0.113.10", "tok-hash-ext-land")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ext-land", Address: "203.0.113.10", TokenHash: "tok-hash-ext-land"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "socks-ext", Protocol: wire.ProtoSocks5, Port: 18105, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

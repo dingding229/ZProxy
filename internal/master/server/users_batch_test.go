@@ -72,14 +72,14 @@ func newBatchTestEnv(t *testing.T) *batchTestEnv {
 		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
 	}
 
-	node, err := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "inb-1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18200,
 		SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +646,7 @@ func TestUserBatchStoreReReadsInTx(t *testing.T) {
 
 	// 1. 模拟单人并发续期 +10 天，再把旧快照传给 BatchRenewUserPlans(+5天)，结果应为 +15 天而非 +5 天
 	nowUnix := store.Now()
-	if _, _, err := env.st.RenewUserPlan(ctx, created.ID, 10, nowUnix, loc); err != nil {
+	if _, _, err := env.st.RenewUserPlanWithExpiry(ctx, created.ID, 10, nil, nowUnix, loc); err != nil {
 		t.Fatal(err)
 	}
 	updated, _, err := env.st.BatchRenewUserPlans(ctx, []store.UserPlan{staleSnapshot}, 5, nowUnix, loc)

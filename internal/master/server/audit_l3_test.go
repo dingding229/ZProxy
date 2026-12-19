@@ -247,7 +247,7 @@ func TestDecodeOptionalJSONChunked(t *testing.T) {
 func TestSubLeakDetectorConcurrentLookupRace(t *testing.T) {
 	ctx := context.Background()
 	srv, st := newInternalTestServer(t)
-	_, err := st.CreateNode(ctx, "n1", "node1.example.com", "h1")
+	_, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "node1.example.com", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}

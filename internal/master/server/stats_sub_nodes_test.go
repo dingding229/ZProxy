@@ -15,11 +15,11 @@ func TestHandleStatsSubNodesAndOverviewComparison(t *testing.T) {
 	srv, st, cookie := newIPLCTestServer(t)
 	ctx := context.Background()
 
-	landing, err := st.CreateNode(ctx, "Demo HK", "203.0.113.10", "tok-hk")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "203.0.113.10", TokenHash: "tok-hk"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	relay, err := st.CreateNode(ctx, "Demo JP", "203.0.113.20", "tok-jp")
+	relay, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.20", TokenHash: "tok-jp"})
 	if err != nil {
 		t.Fatalf("create relay: %v", err)
 	}
@@ -27,10 +27,10 @@ func TestHandleStatsSubNodesAndOverviewComparison(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "vless-1", Name: "VLESS 1",
 		Protocol: "vless", Listen: "0.0.0.0", Port: 20100, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}

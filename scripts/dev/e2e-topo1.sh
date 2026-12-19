@@ -551,7 +551,12 @@ PYEOF
 remote "docker rm -f $CLIENT_EXT1_CTR $CLIENT_EXT2_CTR >/dev/null 2>&1 || true"
 
 echo "[6/7] 校验 POST /api/topology/links/{id}/probe（新 Agent 成功、5s 限频、旧 Agent 拒绝、外部入口拒绝）…"
-PROBE_OK="$(remote "curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{}' $BASE_URL/api/topology/links/fwd:$ENTRY_FWD_ID/probe")"
+# 两次请求在同一 SSH 会话内紧邻执行，避免建连耗时跨过 5s 冷却期。
+PROBE_PAIR="$(remote "set -e
+  curl -fsS -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{}' $BASE_URL/api/topology/links/fwd:$ENTRY_FWD_ID/probe
+  curl -sS -o /dev/null -w '\n%{http_code}' -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{}' $BASE_URL/api/topology/links/fwd:$ENTRY_FWD_ID/probe")" || fail "immediate probe requests failed"
+PROBE_OK="${PROBE_PAIR%$'\n'*}"
+RL_CODE="${PROBE_PAIR##*$'\n'}"
 printf '%s' "$PROBE_OK" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -561,7 +566,6 @@ assert len(d["targets"]) == 1 and d["targets"][0]["ok"] is True, d
 print("  [OK] immediate probe succeeded:", d["status"], "latency_ms=", d["latency_ms"])
 '
 
-RL_CODE="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{}' $BASE_URL/api/topology/links/fwd:$ENTRY_FWD_ID/probe")"
 [ "$RL_CODE" = "429" ] || fail "expected 429 rate_limited within 5s, got $RL_CODE"
 
 OLD_CODE="$(remote "curl -s -o /dev/null -w '%{http_code}' -b $DEVDATA/cookies.txt -X POST -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d '{}' $BASE_URL/api/topology/links/fwd:$OLD_FWD_ID/probe")"

@@ -40,46 +40,6 @@ type AgentUpgrade struct {
 	ConflictNote   string `json:"conflict_note,omitempty"`
 }
 
-func (s *Store) CreateAgentUpgrade(ctx context.Context, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
-	return s.CreateAgentUpgradeForInstance(ctx, "", nodeID, targetVersion, state, message)
-}
-
-// CreateAgentUpgradeWithFinished 插入升级记录，finished=true 时立即记录 finished_at（FA-J-04 / R5-18）。
-func (s *Store) CreateAgentUpgradeWithFinished(ctx context.Context, nodeID int64, targetVersion, state, message string, finished bool) (AgentUpgrade, error) {
-	message = logx.SanitizeError("", message, 512)
-	now := Now()
-	var finishedAt int64
-	if finished {
-		finishedAt = now
-	}
-	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO agent_upgrades (node_id, target_version, state, message, started_at, finished_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		nodeID, targetVersion, state, message, now, finishedAt,
-	)
-	if err != nil {
-		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return AgentUpgrade{}, fmt.Errorf("store: create agent upgrade id: %w", err)
-	}
-	return AgentUpgrade{
-		ID:            id,
-		NodeID:        nodeID,
-		TargetVersion: targetVersion,
-		State:         state,
-		Message:       message,
-		StartedAt:     now,
-		FinishedAt:    finishedAt,
-	}, nil
-}
-
-// CreateAgentUpgradeForInstance 在写事务内校验 db_instance_id 后再插入升级记录（N07）。
-func (s *Store) CreateAgentUpgradeForInstance(ctx context.Context, expectedDBInstanceID string, nodeID int64, targetVersion, state, message string) (AgentUpgrade, error) {
-	return s.CreateAgentUpgradeWithBindingForInstance(ctx, expectedDBInstanceID, nodeID, targetVersion, state, message, "", "", "")
-}
-
 // CreateAgentUpgradeWithBindingForInstance 在写事务内校验 db_instance_id 后插入绑定唯一任务身份的升级记录（H11）。
 func (s *Store) CreateAgentUpgradeWithBindingForInstance(
 	ctx context.Context,
@@ -147,10 +107,6 @@ func (s *Store) CreateAgentUpgradeWithBindingForInstance(
 		DBInstanceID:   dbInstanceID,
 		ExpectedSHA256: expectedSHA256,
 	}, nil
-}
-
-func (s *Store) UpdateAgentUpgradeState(ctx context.Context, id int64, state, message string, finished bool) error {
-	return s.UpdateAgentUpgradeStateForInstance(ctx, "", id, state, message, finished)
 }
 
 // UpdateAgentUpgradeStateForInstance 在写事务内校验 db_instance_id 后再更新升级状态（N07）。
@@ -562,22 +518,6 @@ func (s *Store) TransitionAgentUpgradeStateTx(ctx context.Context, in UpgradeTra
 	}, nil
 }
 
-func (s *Store) GetAgentUpgradeByID(ctx context.Context, id int64) (AgentUpgrade, error) {
-	u, err := scanAgentUpgrade(s.DB.QueryRowContext(ctx,
-		`SELECT `+agentUpgradeColumns+`
-		   FROM agent_upgrades a
-		  WHERE a.id = ?`,
-		id,
-	).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return AgentUpgrade{}, ErrNotFound
-	}
-	if err != nil {
-		return AgentUpgrade{}, fmt.Errorf("store: get agent upgrade %d: %w", id, err)
-	}
-	return u, nil
-}
-
 func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentUpgrade, error) {
 	u, err := scanAgentUpgrade(s.DB.QueryRowContext(ctx,
 		`SELECT `+agentUpgradeColumns+`
@@ -594,28 +534,6 @@ func (s *Store) GetLatestAgentUpgrade(ctx context.Context, nodeID int64) (AgentU
 		return AgentUpgrade{}, fmt.Errorf("store: get latest agent upgrade for node %d: %w", nodeID, err)
 	}
 	return u, nil
-}
-
-func (s *Store) ListLatestAgentUpgrades(ctx context.Context) (map[int64]AgentUpgrade, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT `+agentUpgradeColumns+`
-		   FROM agent_upgrades a
-		   JOIN (SELECT node_id, MAX(id) AS max_id FROM agent_upgrades GROUP BY node_id) latest
-		     ON a.id = latest.max_id`,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("store: list latest agent upgrades: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[int64]AgentUpgrade)
-	for rows.Next() {
-		u, err := scanAgentUpgrade(rows.Scan)
-		if err != nil {
-			return nil, fmt.Errorf("store: scan latest agent upgrade: %w", err)
-		}
-		out[u.NodeID] = u
-	}
-	return out, rows.Err()
 }
 
 // CleanupOldAgentUpgrades 删除早于 cutoffUnix 的已结束升级记录。

@@ -98,7 +98,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       created.Node.ID,
 		Tag:          "socks-empty-addr",
 		Protocol:     wire.ProtoSocks5,
@@ -106,7 +106,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 		Port:         10800,
 		SettingsJSON: "{}",
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestNS1EmptyAddressTokenEncAndHeartbeatAutoFill(t *testing.T) {
 
 	// 3. 节点连入 WS 并通过心跳上报公网 IP 自动填入空 address
 	legacyToken, _ := auth.RandomToken()
-	legacyNode, err := st.CreateNode(ctx, "legacy-node", "", auth.HashToken(legacyToken))
+	legacyNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "legacy-node", TokenHash: auth.HashToken(legacyToken)})
 	if err != nil {
 		t.Fatalf("create legacy node: %v", err)
 	}

@@ -42,7 +42,7 @@ func TestBM05_PushInitialConfigRecordsIssuedScope(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-bm05", "203.0.113.10", "tok-hash-bm05")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-bm05", Address: "203.0.113.10", TokenHash: "tok-hash-bm05"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestBM05_PushInitialConfigRecordsIssuedScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Name:         "socks-1",
 		Tag:          "socks-1",
@@ -65,7 +65,7 @@ func TestBM05_PushInitialConfigRecordsIssuedScope(t *testing.T) {
 		Port:         10800,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
 	bindUsersToAllSubNodes(t, st, u.ID)
@@ -163,7 +163,7 @@ func TestR204_ThreeStateScopeCurrentOnlineAndSampleTime(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r204", "203.0.113.20", "tok-r204")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r204", Address: "203.0.113.20", TokenHash: "tok-r204"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestR228_ScopeRefreshThrottleAndNegCache(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-r228", "203.0.113.28", "tok-r228")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-r228", Address: "203.0.113.28", TokenHash: "tok-r228"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,14 +317,14 @@ func TestR228_ScopeRefreshThrottleAndNegCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Name:         "socks-r228",
 		Protocol:     wire.ProtoSocks5,
 		Port:         10828,
 		Enabled:      true,
 		SettingsJSON: `{}`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

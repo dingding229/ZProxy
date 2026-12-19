@@ -61,18 +61,18 @@ func TestSubNodesAPILifecycleAndUserSubNodes(t *testing.T) {
 		return rr
 	}
 
-	landing, err := st.CreateNode(ctx, "JP", "1.1.1.1", "h1")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP", Address: "1.1.1.1", TokenHash: "h1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	relayNode, err := st.CreateNode(ctx, "HK", "2.2.2.2", "h2")
+	relayNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK", Address: "2.2.2.2", TokenHash: "h2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: landing.ID, Tag: "s5", Name: "JP S5", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -119,18 +119,18 @@ func TestDiagfix2A3_SnellNFTMissingFlagOnNodesAPI(t *testing.T) {
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
 	tok1, tok2 := "diagfix2-snell-1", "diagfix2-snell-2"
-	n1, err := st.CreateNode(ctx, "Demo HK", "203.0.113.10", auth.HashToken(tok1))
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo HK", Address: "203.0.113.10", TokenHash: auth.HashToken(tok1)})
 	if err != nil {
 		t.Fatalf("CreateNode 1: %v", err)
 	}
-	n2, err := st.CreateNode(ctx, "Demo JP", "203.0.113.11", auth.HashToken(tok2))
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.11", TokenHash: auth.HashToken(tok2)})
 	if err != nil {
 		t.Fatalf("CreateNode 2: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: n1.ID, Tag: "demo-snell-1", Name: "Demo Snell", Protocol: wire.ProtoSnell,
 		Listen: "0.0.0.0", Port: 31001, SettingsJSON: `{"version":5,"obfs":"off"}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
 
@@ -247,7 +247,7 @@ func TestDiagfix2B2_FanoutRPCClientCancelDoesNotWarnButTimeoutDoes(t *testing.T)
 	cookie := loginForTest(t, srv, "admin", "adminpass")
 
 	tok := "diagfix2-slow-node"
-	node, err := st.CreateNode(ctx, "Demo Slow", "198.51.100.31", auth.HashToken(tok))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Slow", Address: "198.51.100.31", TokenHash: auth.HashToken(tok)})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

@@ -24,7 +24,7 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	st := openTD1TestStore(t)
 	loc := time.FixedZone("CST", 8*3600)
 
-	node, err := st.CreateNode(ctx, "td-node-1", "10.0.0.1", "tok-hash-td1")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "td-node-1", Address: "10.0.0.1", TokenHash: "tok-hash-td1"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -42,10 +42,10 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user B: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "in-socks", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 18100, SettingsJSON: `{"udp":true}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	hourStart := HourStartUnix(ts1)
 
 	// 1. Proxy + Forward traffic
-	applied, err := st.IngestTrafficReport(ctx, node.ID, 1, ts1,
+	applied, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, ts1,
 		[]wire.TrafficItem{
 			{UserID: userA.ID, InboundTag: inb.Tag, Up: 1000, Down: 4000, PeakUpBps: 500, PeakDownBps: 2000},
 			{UserID: userB.ID, InboundTag: inb.Tag, Up: 300, Down: 700, PeakUpBps: 0, PeakDownBps: 0}, // 旧 Agent 兼容
@@ -72,18 +72,14 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 		[]wire.ForwardTraffic{
 			{ForwardID: fwd.ID, Up: 200, Down: 800},
 		},
-		nil, loc, nil,
+		nil, []wire.OutboundTraffic{
+		{Tag: "direct", Up: 1300, Down: 4700},
+	}, nil, nil, 0, false, loc, nil,
 	)
 	if err != nil || !applied {
 		t.Fatalf("ingest traffic report: applied=%v err=%v", applied, err)
 	}
 
-	// Outbound traffic
-	if err := st.IngestRoutingStats(ctx, node.ID, ts1, []wire.OutboundTraffic{
-		{Tag: "direct", Up: 1300, Down: 4700},
-	}, nil, loc); err != nil {
-		t.Fatalf("ingest routing stats: %v", err)
-	}
 
 	// Extra NIC traffic (simulate non-proxy traffic on node_traffic_daily -> unattributed = 3000)
 	if _, err := st.DB.ExecContext(ctx,
@@ -94,15 +90,9 @@ func TestTrafficDimensionsIngestAndQuery(t *testing.T) {
 	}
 
 	// 2. Peaks: max merge + old agent zero skipped
-	if err := st.IngestTrafficPeaks(ctx, node.ID, ts1, []wire.TrafficItem{
-		{UserID: userA.ID, InboundTag: inb.Tag, PeakUpBps: 500, PeakDownBps: 2000},
-		{UserID: userB.ID, InboundTag: inb.Tag, PeakUpBps: 0, PeakDownBps: 0},
-	}); err != nil {
-		t.Fatalf("ingest peaks 1: %v", err)
-	}
-	if err := st.IngestTrafficPeaks(ctx, node.ID, ts2, []wire.TrafficItem{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 2, ts2, []wire.TrafficItem{
 		{UserID: userA.ID, InboundTag: inb.Tag, PeakUpBps: 800, PeakDownBps: 1500},
-	}); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, loc, nil); err != nil {
 		t.Fatalf("ingest peaks 2: %v", err)
 	}
 

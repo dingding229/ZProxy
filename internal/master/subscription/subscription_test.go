@@ -1067,7 +1067,7 @@ func TestBuildNodesForUserWithCertLibrary(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "JP-CertLib", "jp-cert.example.com", "hash-jp-cert")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-CertLib", Address: "jp-cert.example.com", TokenHash: "hash-jp-cert"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -1103,7 +1103,7 @@ func TestBuildNodesForUserWithCertLibrary(t *testing.T) {
 	}
 
 	settingsJSON := fmt.Sprintf(`{"udp":true,"transport":{"type":"tcp"},"security":{"type":"tls","cert_id":%d}}`, cert.ID)
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "vless-certlib",
 		Protocol:     wire.ProtoVLESS,
@@ -1111,7 +1111,7 @@ func TestBuildNodesForUserWithCertLibrary(t *testing.T) {
 		Port:         8443,
 		SettingsJSON: settingsJSON,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -1158,7 +1158,7 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "US-Split", "us-split.example.com", "hash-us-split")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "US-Split", Address: "us-split.example.com", TokenHash: "hash-us-split"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -1178,7 +1178,7 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 		`{"decryption":"none","udp":true,"transport":{"type":"tcp"},"security":{"type":"reality","reality":{"dest":"www.microsoft.com:443","server_names":["www.microsoft.com"],"private_key":%s,"short_ids":["abcd1234"]}}}`,
 		jsonQuote(privB64),
 	)
-	dlInb, err := st.CreateInbound(ctx, store.Inbound{
+	dlInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       node.ID,
 		Tag:          "reality-dl",
 		Protocol:     wire.ProtoVLESS,
@@ -1186,7 +1186,7 @@ func TestBuildNodesForUserWithXHTTPSplit(t *testing.T) {
 		Port:         8443,
 		SettingsJSON: realitySettings,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound reality: %v", err)
 	}

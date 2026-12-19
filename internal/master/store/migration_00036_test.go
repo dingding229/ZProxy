@@ -19,7 +19,7 @@ func TestNR1NodeCountryCodeAndAtomicInboundRename(t *testing.T) {
 	defer st.Close()
 
 	// 1. Default country_code is empty string; CreateNodeWithRegion persists country_code
-	nDefault, err := st.CreateNode(ctx, "AutoNode", "203.0.113.1", "hash-nr1-auto")
+	nDefault, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "AutoNode", Address: "203.0.113.1", TokenHash: "hash-nr1-auto"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
@@ -27,7 +27,7 @@ func TestNR1NodeCountryCodeAndAtomicInboundRename(t *testing.T) {
 		t.Fatalf("expected empty default country_code, got %q", nDefault.CountryCode)
 	}
 
-	nJP, err := st.CreateNodeWithRegion(ctx, "TokyoNode", "203.0.113.2", "JP", "hash-nr1-jp", "")
+	nJP, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "TokyoNode", Address: "203.0.113.2", CountryCode: "JP", TokenHash: "hash-nr1-jp"})
 	if err != nil {
 		t.Fatalf("CreateNodeWithRegion: %v", err)
 	}
@@ -40,30 +40,27 @@ func TestNR1NodeCountryCodeAndAtomicInboundRename(t *testing.T) {
 	}
 
 	// 2. UpdateNodeWithRelayAndRegion atomically updates country_code + inbound name + config_history
-	inb, err := st.CreateInbound(ctx, store.Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nJP.ID, Tag: "snell-1", Name: "🇯🇵 TokyoNode | Snell", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 0, SettingsJSON: `{"version":6,"mode":"default","port_range_start":30000,"port_range_end":30005}`,
 		Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
 
-	updated, _, renamed, err := st.UpdateNodeWithRelayAndRegion(
-		ctx, nJP.ID, nJP.Name, nJP.Address, nJP.RelayAddress, "SG", nJP.Enabled, nJP.Sort,
-		func(oldNode, newNode store.Node, inbounds []store.Inbound) []store.InboundNameUpdate {
-			if oldNode.CountryCode != "JP" || newNode.CountryCode != "SG" {
-				t.Errorf("unexpected old/new country_code: %q -> %q", oldNode.CountryCode, newNode.CountryCode)
+	updated, _, renamed, err := st.UpdateNodeConfigTxWithRegion(ctx, nJP.ID, nJP.Name, nJP.Address, nJP.RelayAddress, nJP.EgressIPs, "SG", nJP.Enabled, nJP.Sort, nJP.RouteSetID, store.NodeQuotaConfig{}, func(oldNode, newNode store.Node, inbounds []store.Inbound) []store.InboundNameUpdate {
+		if oldNode.CountryCode != "JP" || newNode.CountryCode != "SG" {
+			t.Errorf("unexpected old/new country_code: %q -> %q", oldNode.CountryCode, newNode.CountryCode)
+		}
+		var out []store.InboundNameUpdate
+		for _, ib := range inbounds {
+			if ib.ID == inb.ID {
+				out = append(out, store.InboundNameUpdate{InboundID: ib.ID, NewName: "🇸🇬 TokyoNode | Snell"})
 			}
-			var out []store.InboundNameUpdate
-			for _, ib := range inbounds {
-				if ib.ID == inb.ID {
-					out = append(out, store.InboundNameUpdate{InboundID: ib.ID, NewName: "🇸🇬 TokyoNode | Snell"})
-				}
-			}
-			return out
-		},
-	)
+		}
+		return out
+	})
 	if err != nil {
 		t.Fatalf("UpdateNodeWithRelayAndRegion: %v", err)
 	}

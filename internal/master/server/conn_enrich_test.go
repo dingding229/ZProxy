@@ -15,15 +15,15 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 	ctx := context.Background()
 
 	// 节点：落地节点、第一跳中转、第二跳中转
-	landNode, err := st.CreateNode(ctx, "Demo Land", "198.51.100.21", "h1")
+	landNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Land", Address: "198.51.100.21", TokenHash: "h1"})
 	if err != nil {
 		t.Fatalf("create landNode: %v", err)
 	}
-	hop1Node, err := st.CreateNode(ctx, "Demo Hop1", "198.51.100.22", "h2")
+	hop1Node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Hop1", Address: "198.51.100.22", TokenHash: "h2"})
 	if err != nil {
 		t.Fatalf("create hop1Node: %v", err)
 	}
-	hop2Node, err := st.CreateNode(ctx, "Demo Hop2", "198.51.100.23", "h3")
+	hop2Node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "Demo Hop2", Address: "198.51.100.23", TokenHash: "h3"})
 	if err != nil {
 		t.Fatalf("create hop2Node: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 	}
 
 	// 1. 普通单端口入站 + 单端口中转
-	singleInb, err := st.CreateInbound(ctx, store.Inbound{
+	singleInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landNode.ID,
 		Tag:          "demo-socks-10800",
 		Name:         "Demo Socks",
@@ -43,7 +43,7 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 		Port:         10800,
 		SettingsJSON: `{"udp":true}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create singleInb: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 		"port_range_start": 30000,
 		"port_range_end":   30020,
 	})
-	snellInb, err := st.CreateInbound(ctx, store.Inbound{
+	snellInb, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID:       landNode.ID,
 		Tag:          "demo-snell-30000",
 		Name:         "Demo Snell",
@@ -72,7 +72,7 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 		Port:         0,
 		SettingsJSON: string(snellSettings),
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create snellInb: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestEnrichForwardConnections_Single_Range_MultiHop_Deleted(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("create user plan: %v", err)
 	}
-	if err := st.SyncInboundUserPorts(ctx, snellInb.ID); err != nil {
+	if _, err := st.ReconcileAllRangeInboundUserPorts(ctx); err != nil {
 		t.Fatalf("sync inbound user ports: %v", err)
 	}
 	ups, err := st.ListUserPortsByInbound(ctx, snellInb.ID)

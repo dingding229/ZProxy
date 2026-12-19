@@ -95,7 +95,7 @@ func TestReplaceDBInvalidatesTimezoneCache(t *testing.T) {
 		_ = os.Remove(targetDB + "-shm")
 		return os.Rename(candPath, targetDB)
 	}
-	if err := st1.ReplaceDB(ctx, swap, nil); err != nil {
+	if err := st1.ReplaceDBWithCommit(ctx, swap, nil, nil, nil); err != nil {
 		t.Fatalf("ReplaceDB: %v", err)
 	}
 

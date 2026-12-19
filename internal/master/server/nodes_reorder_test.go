@@ -37,11 +37,11 @@ func TestNodeSort_ReorderAPIValidationConflictAuditAndNoPush(t *testing.T) {
 	}
 
 	// 1. 创建 3 个节点（测试 CreateNodeWithRegionAndEgress 与 POST /api/nodes -> CreateNodeAtomic 两个入口）
-	n1, err := st.CreateNodeWithRegionAndEgress(ctx, "node-alpha", "198.51.100.1", "", "JP", "hash-n1", "")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-alpha", Address: "198.51.100.1", CountryCode: "JP", TokenHash: "hash-n1"})
 	if err != nil {
 		t.Fatalf("create n1: %v", err)
 	}
-	n2, err := st.CreateNodeWithRegionAndEgress(ctx, "node-beta", "198.51.100.2", "", "SG", "hash-n2", "")
+	n2, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-beta", Address: "198.51.100.2", CountryCode: "SG", TokenHash: "hash-n2"})
 	if err != nil {
 		t.Fatalf("create n2: %v", err)
 	}
@@ -243,24 +243,24 @@ func TestNodeSort_DoesNotAffectSubscriptionOutput(t *testing.T) {
 	cookie := r2LoginCookie(t, srv, "adminpass")
 
 	// 创建 2 个节点 + 各 1 个 socks5 入站 + 1 个套餐 + 1 个用户
-	nA, err := st.CreateNode(ctx, "sub-node-a", "198.51.100.21", "hash-sub-a")
+	nA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "sub-node-a", Address: "198.51.100.21", TokenHash: "hash-sub-a"})
 	if err != nil {
 		t.Fatalf("create nA: %v", err)
 	}
-	nB, err := st.CreateNode(ctx, "sub-node-b", "198.51.100.22", "hash-sub-b")
+	nB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "sub-node-b", Address: "198.51.100.22", TokenHash: "hash-sub-b"})
 	if err != nil {
 		t.Fatalf("create nB: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nA.ID, Tag: "socks-a", Name: "Alpha", Protocol: "socks5",
 		Listen: "::", Port: 21001, SettingsJSON: "{}", Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbA: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: nB.ID, Tag: "socks-b", Name: "Beta", Protocol: "socks5",
 		Listen: "::", Port: 21002, SettingsJSON: "{}", Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create inbB: %v", err)
 	}
 	allSNs, err := st.ListSubNodes(ctx, store.SubNodeFilter{})

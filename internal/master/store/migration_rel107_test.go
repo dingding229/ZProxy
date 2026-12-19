@@ -181,14 +181,14 @@ func TestMigrationUpgradeFrom106ToExtSub00009(t *testing.T) {
 			u.ExtSourcesAllowed, u.ExtMergeEnabled, u.ExtMergePosition)
 	}
 
-	src, err := st.CreateUserExtSource(ctx, UserExtSource{
+	src, err := st.CreateUserExtSourceWithLimit(ctx, UserExtSource{
 		UserID: u.ID, Kind: ExtSourceKindManual, Name: "m1", ContentEnc: "enc", Enabled: true, RefreshIntervalMin: 360,
-	})
+	}, 0)
 	if err != nil {
 		_ = st.Close()
 		t.Fatalf("create ext source: %v", err)
 	}
-	if err := st.SaveExtSourceFetchSuccess(ctx, src.ID, now, "cache-enc", "etag1", 2, 0); err != nil {
+	if ok, err := st.SaveExtSourceFetchSuccessIfMatch(ctx, st.CurrentDBInstanceID(), u.ID, src.ID, src.ConfigGen, now, "", "cache-enc", "etag1", 2, 0); err != nil || !ok {
 		_ = st.Close()
 		t.Fatalf("save cache: %v", err)
 	}

@@ -17,15 +17,15 @@ func TestSubNodeTrafficDeduplicationAndBoundaries(t *testing.T) {
 	defer st.Close()
 
 	// 创建 3 台示例节点：Demo HK（落地）、Demo JP（中转 B）、Demo SG（中转 A）
-	landing, err := st.CreateNode(ctx, "Demo HK", "203.0.113.10", "tok-hk")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo HK", Address: "203.0.113.10", TokenHash: "tok-hk"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	relayB, err := st.CreateNode(ctx, "Demo JP", "203.0.113.20", "tok-jp")
+	relayB, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo JP", Address: "203.0.113.20", TokenHash: "tok-jp"})
 	if err != nil {
 		t.Fatalf("create relayB: %v", err)
 	}
-	relayA, err := st.CreateNode(ctx, "Demo SG", "203.0.113.30", "tok-sg")
+	relayA, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo SG", Address: "203.0.113.30", TokenHash: "tok-sg"})
 	if err != nil {
 		t.Fatalf("create relayA: %v", err)
 	}
@@ -37,28 +37,28 @@ func TestSubNodeTrafficDeduplicationAndBoundaries(t *testing.T) {
 	}
 
 	// 入站 1：纯直连（无任何转发指向）
-	inbPure, err := st.CreateInbound(ctx, Inbound{
+	inbPure, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "vless-pure", Name: "Pure Direct",
 		Protocol: "vless", Listen: "0.0.0.0", Port: 20001, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbPure: %v", err)
 	}
 
 	// 入站 2：有单跳与多跳指向（A -> B -> inbShared）
-	inbShared, err := st.CreateInbound(ctx, Inbound{
+	inbShared, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "vless-shared", Name: "Shared Landing",
 		Protocol: "vless", Listen: "0.0.0.0", Port: 20002, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbShared: %v", err)
 	}
 
 	// 入站 3：测试负值截断（转发流量因开销略大于入站）
-	inbClamp, err := st.CreateInbound(ctx, Inbound{
+	inbClamp, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "vless-clamp", Name: "Clamp Landing",
 		Protocol: "vless", Listen: "0.0.0.0", Port: 20003, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbClamp: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestOverviewComparisonStats(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "Demo US", "203.0.113.50", "tok-us")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo US", Address: "203.0.113.50", TokenHash: "tok-us"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -223,9 +223,9 @@ func TestOverviewComparisonStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "in-1", Name: "In 1", Protocol: "vless", Listen: "0.0.0.0", Port: 21000, SettingsJSON: "{}", Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -313,11 +313,11 @@ func TestSubNodeTrafficPerf100Nodes30Days(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "Demo Perf", "203.0.113.99", "tok-perf")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo Perf", Address: "203.0.113.99", TokenHash: "tok-perf"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	relay, err := st.CreateNode(ctx, "Demo Relay", "203.0.113.100", "tok-relay")
+	relay, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "Demo Relay", Address: "203.0.113.100", TokenHash: "tok-relay"})
 	if err != nil {
 		t.Fatalf("create relay: %v", err)
 	}
@@ -330,10 +330,10 @@ func TestSubNodeTrafficPerf100Nodes30Days(t *testing.T) {
 	inbIDs := make([]int64, 50)
 	fwdIDs := make([]int64, 50)
 	for i := 0; i < 50; i++ {
-		inb, err := st.CreateInbound(ctx, Inbound{
+		inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 			NodeID: node.ID, Tag: fmt.Sprintf("in-%d", i), Name: fmt.Sprintf("Demo In %d", i),
 			Protocol: "vless", Listen: "0.0.0.0", Port: 25000 + i, SettingsJSON: "{}", Enabled: true,
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("create inbound %d: %v", i, err)
 		}

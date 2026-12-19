@@ -22,7 +22,7 @@ func TestN12_ScopeIntervalsStableConfigAndRevokeWindow(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-n12", "203.0.113.12", "tok-n12")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-n12", Address: "203.0.113.12", TokenHash: "tok-n12"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +44,9 @@ func TestN12_ScopeIntervalsStableConfigAndRevokeWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Name: "inb-1", Tag: "inb-1", Protocol: wire.ProtoSocks5, Port: 10812, Enabled: true, SettingsJSON: `{}`,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -157,7 +157,7 @@ func TestN13_OnlineSnapshotExplicitAndLegacyCompat(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-n13", "203.0.113.13", "tok-n13")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-n13", Address: "203.0.113.13", TokenHash: "tok-n13"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +167,9 @@ func TestN13_OnlineSnapshotExplicitAndLegacyCompat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Name: "inb-1", Tag: "inb-1", Protocol: wire.ProtoSocks5, Port: 10813, Enabled: true, SettingsJSON: `{}`,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	bindUsersToAllSubNodes(t, st, u1.ID)
@@ -233,7 +233,7 @@ func TestN22_IndeterminateScopeFailureBackoffAndSharedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := st.CreateNode(ctx, "node-n22", "203.0.113.22", "tok-n22")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-n22", Address: "203.0.113.22", TokenHash: "tok-n22"})
 	if err != nil {
 		t.Fatal(err)
 	}

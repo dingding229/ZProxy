@@ -145,7 +145,7 @@ func TestUPD1SystemUpdateAndBatchUpgradeOfflineSkip(t *testing.T) {
 	}
 
 	// 5. POST /api/nodes/upgrade-batch skips offline node with clear reason
-	n1, err := st.CreateNode(ctx, "offline-node", "1.2.3.4", "tokhash1")
+	n1, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "offline-node", Address: "1.2.3.4", TokenHash: "tokhash1"})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

@@ -97,11 +97,6 @@ func (s *Store) LoadSubLeakConfig(ctx context.Context) SubLeakConfig {
 	return cfg
 }
 
-// UpsertSubFetchIP 记录或更新某用户从指定 IP 拉取订阅的聚合信息。
-func (s *Store) UpsertSubFetchIP(ctx context.Context, userID int64, ip, countryCode, ua string, viaNode bool) error {
-	return s.UpsertSubFetchIPForInstance(ctx, "", userID, ip, countryCode, ua, viaNode)
-}
-
 // UpsertSubFetchIPForInstance 在写事务内校验 db_instance_id 后记录或更新订阅拉取来源 IP（H08）。
 func (s *Store) UpsertSubFetchIPForInstance(ctx context.Context, expectedDBInstanceID string, userID int64, ip, countryCode, ua string, viaNode bool) error {
 	ip = strings.TrimSpace(ip)
@@ -271,14 +266,6 @@ func (s *Store) ComputeAllUsersSubRisk(ctx context.Context, cfg SubLeakConfig) (
 		out[uid] = SubRiskWarn
 	}
 	return out, rows.Err()
-}
-
-// DeleteSubFetchIPsByUser 清空某用户的全部订阅拉取来源记录（用于重置订阅链接后消除旧风险残留）。
-func (s *Store) DeleteSubFetchIPsByUser(ctx context.Context, userID int64) error {
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sub_fetch_ips WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("store: delete sub_fetch_ips for user %d: %w", userID, err)
-	}
-	return nil
 }
 
 // CleanupOldSubFetchIPs 分批删除 last_seen 早于 cutoffUnix 的过期订阅拉取 IP 记录。

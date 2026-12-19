@@ -17,6 +17,7 @@ import (
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/config"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -203,7 +204,7 @@ func TestResetAdminPassword(t *testing.T) {
 	}
 
 	// 重置密码并清空会话
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: auth.HashToken("tok"),
 		AdminID:   admin.ID,
 		ExpiresAt: time.Now().Add(time.Hour).Unix(),

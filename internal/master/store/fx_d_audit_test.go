@@ -24,18 +24,18 @@ func TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds(t *testing.T) {
 	}
 	defer st.Close()
 
-	landing, err := st.CreateNode(ctx, "landing", "10.0.1.1", "tok-l")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "landing", Address: "10.0.1.1", TokenHash: "tok-l"})
 	if err != nil {
 		t.Fatalf("create landing: %v", err)
 	}
-	relayNode, err := st.CreateNode(ctx, "relay", "10.0.1.2", "tok-r")
+	relayNode, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay", Address: "10.0.1.2", TokenHash: "tok-r"})
 	if err != nil {
 		t.Fatalf("create relay: %v", err)
 	}
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: landing.ID, Tag: "snell-plan", Name: "snell-plan", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 31000, SettingsJSON: `{"port_range_start":31000,"port_range_end":31005}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbound: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds(t *testing.T) {
 	}
 
 	u, err := st.CreateUser(ctx, User{
-		Name: "plan-only-user", Enabled: true, SubToken: "sub-h1",
+		Name: "plan-only-user", Enabled: true, LoginEnabled: true, SubToken: "sub-h1",
 		UUID: "11111111-1111-1111-1111-111111111101", SocksUser: "u-h1", SnellPSK: "psk-h1",
 	})
 	if err != nil {
@@ -72,19 +72,11 @@ func TestFXD_H1_AffectedNodeIDsIncludesPlanInbounds(t *testing.T) {
 		t.Fatalf("expected affected nodes to include landing=%d and relay=%d, got %v", landing.ID, relayNode.ID, affected)
 	}
 
-	authNodes, err := st.ListAuthorizedNodeIDsForUser(ctx, u.ID)
-	if err != nil {
-		t.Fatalf("ListAuthorizedNodeIDsForUser: %v", err)
-	}
-	if !slices.Equal(authNodes, []int64{landing.ID}) {
-		t.Fatalf("expected authorized nodes [%d], got %v", landing.ID, authNodes)
-	}
-
 	// L6：禁用用户同时清除 user_sessions
-	if _, err := st.CreateUserSession(ctx, UserSession{
+	if _, ok, err := st.CreateUserSessionIfCredentialMatches(ctx, UserSession{
 		TokenHash: "hash-h1", UserID: u.ID, IP: "127.0.0.1", UserAgent: "ua",
 		CreatedAt: Now(), ExpiresAt: Now() + 3600, LastSeenAt: Now(),
-	}); err != nil {
+	}, u.CredentialVersion, u.TOTPEnabled, st.CurrentDBInstanceID()); err != nil || !ok {
 		t.Fatalf("create user session: %v", err)
 	}
 	if _, err := st.UpdateUserWithSubEntries(ctx, u.ID, u.Name, u.Note, false, ""); err != nil {
@@ -105,23 +97,23 @@ func TestFXD_H2_UserPortsRespectsPlanAuthorization(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-h2", "10.0.2.1", "tok-h2")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-h2", Address: "10.0.2.1", TokenHash: "tok-h2"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	// 入站 1：all_users=0，仅通过套餐授权
-	inbPlanOnly, err := st.CreateInbound(ctx, Inbound{
+	inbPlanOnly, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "snell-p", Name: "snell-p", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 32000, SettingsJSON: `{"port_range_start":32000,"port_range_end":32002}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbPlanOnly: %v", err)
 	}
 	// 入站 2：all_users=1，对无套餐用户开放，但不应给持有其他套餐的用户占端口
-	inbAllUsers, err := st.CreateInbound(ctx, Inbound{
+	inbAllUsers, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "snell-all", Name: "snell-all", Protocol: wire.ProtoSnell,
 		Listen: "::", Port: 33000, SettingsJSON: `{"port_range_start":33000,"port_range_end":33000}`, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inbAllUsers: %v", err)
 	}
@@ -225,21 +217,21 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "n-med", "10.0.3.1", "tok-med")
+	node, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-med", Address: "10.0.3.1", TokenHash: "tok-med"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	inb1, err := st.CreateInbound(ctx, Inbound{
+	inb1, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-b", Name: "inb-b", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 21001, SettingsJSON: `{}`, Enabled: true, Sort: 20,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb1: %v", err)
 	}
-	inb2, err := st.CreateInbound(ctx, Inbound{
+	inb2, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-a", Name: "inb-a", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 21002, SettingsJSON: `{}`, Enabled: true, Sort: 5,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("create inb2: %v", err)
 	}
@@ -324,11 +316,11 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 	}
 
 	// M6：RestoreIPListSnapshot 节点全删时自动停用并写提示；名称冲突返回 ErrConflict
-	nodeTmp, err := st.CreateNode(ctx, "n-tmp", "10.0.3.2", "tok-tmp")
+	nodeTmp, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-tmp", Address: "10.0.3.2", TokenHash: "tok-tmp"})
 	if err != nil {
 		t.Fatalf("create nodeTmp: %v", err)
 	}
-	if err := st.DeleteNode(ctx, nodeTmp.ID); err != nil {
+	if _, err := st.DeleteNodeWithAffected(ctx, nodeTmp.ID); err != nil {
 		t.Fatalf("delete nodeTmp: %v", err)
 	}
 	restored, err := st.RestoreIPListSnapshot(ctx, IPListSnapshot{
@@ -373,7 +365,7 @@ func TestFXD_M2_M3_M4_M5_M6_M7_M9_M11_L7_L8_L9(t *testing.T) {
 	}
 	fwd2.NodeID = 999999 // 误传其他/零值节点 ID
 	fwd2.Port = fwd1.Port
-	if _, err := st.UpdateForward(ctx, fwd2); err == nil {
+	if _, _, err := st.UpdateForwardWithCascade(ctx, fwd2, nil); err == nil {
 		t.Fatalf("M9 violated: expected port conflict on oldFwd.NodeID even when f.NodeID is bogus")
 	}
 
@@ -464,9 +456,9 @@ func TestR4_H05_MidHourInboundAddDisableReenableAndNewHighPrioPlan(t *testing.T)
 	}
 	pinLatestPlanInboundsEffectiveFrom(t, st1, p1.ID, t1430)
 
-	if _, err := st1.IngestTraffic(ctx, n1.ID, 1, t1440, []wire.TrafficItem{
+	if _, _, _, _, _, err := st1.IngestTrafficReportFullWithNet(ctx, n1.ID, 1, t1440, []wire.TrafficItem{
 		{UserID: u1.ID, InboundTag: inb2.Tag, Up: 100, Down: 200},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest mid-hour added inbound: %v", err)
 	}
 	got1, err := st1.GetUserPlan(ctx, up1.ID, t1440, time.UTC)
@@ -494,9 +486,9 @@ func TestR4_H05_MidHourInboundAddDisableReenableAndNewHighPrioPlan(t *testing.T)
 	}
 	pinLatestUserPlanTermsEffectiveFrom(t, st2, upA.ID, h12)
 	// 迟报 11:00 流量（A 当时处于 disabled，B 处于 active）
-	if _, err := st2.IngestTraffic(ctx, n2.ID, 1, h11+600, []wire.TrafficItem{
+	if _, _, _, _, _, err := st2.IngestTrafficReportFullWithNet(ctx, n2.ID, 1, h11+600, []wire.TrafficItem{
 		{UserID: u2.ID, InboundTag: inb21.Tag, Up: 150, Down: 50},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest late 11:00: %v", err)
 	}
 	gotA, _ := st2.GetUserPlan(ctx, upA.ID, h12+60, time.UTC)
@@ -520,14 +512,14 @@ func TestR4_H05_MidHourInboundAddDisableReenableAndNewHighPrioPlan(t *testing.T)
 	if err != nil {
 		t.Fatalf("create upNew: %v", err)
 	}
-	if _, err := st3.IngestTraffic(ctx, n3.ID, 1, t1440, []wire.TrafficItem{
+	if _, _, _, _, _, err := st3.IngestTrafficReportFullWithNet(ctx, n3.ID, 1, t1440, []wire.TrafficItem{
 		{UserID: u3.ID, InboundTag: inb31.Tag, Up: 100, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest 14:40: %v", err)
 	}
-	if _, err := st3.IngestTraffic(ctx, n3.ID, 2, t1505, []wire.TrafficItem{
+	if _, _, _, _, _, err := st3.IngestTrafficReportFullWithNet(ctx, n3.ID, 2, t1505, []wire.TrafficItem{
 		{UserID: u3.ID, InboundTag: inb31.Tag, Up: 250, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest 15:05: %v", err)
 	}
 	gotOld, _ := st3.GetUserPlan(ctx, upOld.ID, t1505, time.UTC)
@@ -548,11 +540,11 @@ func TestR4_H06_UnifiedPeriodAndResetWatermark(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, _ := st.CreateNode(ctx, "n-h06", "10.0.6.1", "tok-h06")
-	inb, _ := st.CreateInbound(ctx, Inbound{
+	node, _ := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "n-h06", Address: "10.0.6.1", TokenHash: "tok-h06"})
+	inb, _ := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID: node.ID, Tag: "inb-1", Name: "inb-1", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 26001, SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	u, _ := st.CreateUser(ctx, User{
 		Name: "u-h06", Enabled: true, SubToken: "sub-h06",
 		UUID: "11111111-1111-1111-1111-111111111601", SocksUser: "u-h06",
@@ -581,9 +573,9 @@ func TestR4_H06_UnifiedPeriodAndResetWatermark(t *testing.T) {
 		t.Fatalf("reset at 14:30: %v", err)
 	}
 	// 清零后到达一条 11:00（早于 reset_before_hour=14:00）的迟报 -> 必须被水位拦截，不重建旧桶
-	if _, err := st.IngestTraffic(ctx, node.ID, 1, t1100, []wire.TrafficItem{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, t1100, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: inb.Tag, Up: 999, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest pre-reset late 11:00: %v", err)
 	}
 	gotAfterLate, _ := st.GetUserPlan(ctx, up.ID, t1430, time.UTC)
@@ -591,9 +583,9 @@ func TestR4_H06_UnifiedPeriodAndResetWatermark(t *testing.T) {
 		t.Fatalf("R4-H06(watermark) violated: pre-reset late 11:00 inflated reset period to %d", gotAfterLate.UsedBytes)
 	}
 	// 14:40 产生新流量 -> 与 14:30 展示/加量在同一周期，GetUserPlan(14:40) 必须立即可见 UsedBytes=120 且 ExtraBytes=500
-	if _, err := st.IngestTraffic(ctx, node.ID, 2, t1440, []wire.TrafficItem{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, node.ID, 2, t1440, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: inb.Tag, Up: 120, Down: 0},
-	}, time.UTC, nil); err != nil {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err != nil {
 		t.Fatalf("ingest 14:40: %v", err)
 	}
 	got1440, _ := st.GetUserPlan(ctx, up.ID, t1440, time.UTC)
@@ -645,9 +637,9 @@ func TestR4_M10_CorruptPlanInboundsJSONErrorsAndHistoryCompaction(t *testing.T) 
 	if _, err := st.DB.ExecContext(ctx, `UPDATE plan_inbounds_history SET inbound_ids = '{corrupt' WHERE plan_id = ?`, up.PlanID); err != nil {
 		t.Fatalf("corrupt inbound_ids: %v", err)
 	}
-	if _, err := st.IngestTraffic(ctx, n.ID, 1, 10000, []wire.TrafficItem{
+	if _, _, _, _, _, err := st.IngestTrafficReportFullWithNet(ctx, n.ID, 1, 10000, []wire.TrafficItem{
 		{UserID: u.ID, InboundTag: inb1.Tag, Up: 100, Down: 100},
-	}, time.UTC, nil); err == nil || !strings.Contains(err.Error(), "decode plan_inbounds_history") {
+	}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil); err == nil || !strings.Contains(err.Error(), "decode plan_inbounds_history") {
 		t.Fatalf("R4-M10 violated: expected decode error on corrupt inbound_ids, got %v", err)
 	}
 }

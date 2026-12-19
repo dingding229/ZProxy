@@ -20,11 +20,11 @@ func TestH2EvaluateDoesNotOverwriteConcurrentAdminChanges(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, _ := st.CreateNode(ctx, "n1", "10.0.0.1", "tok1")
-	inb, _ := st.CreateInbound(ctx, store.Inbound{
+	node, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n1", Address: "10.0.0.1", TokenHash: "tok1"})
+	inb, _ := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "s1", Protocol: wire.ProtoSocks5, Listen: "::", Port: 18300,
 		SettingsJSON: `{}`, Enabled: true,
-	})
+	}, nil)
 	u, _ := st.CreateUser(ctx, store.User{
 		Name: "u1", Enabled: true, SubToken: "st1", UUID: "33333333-3333-3333-3333-333333333333",
 		SSKey: "k1", AnyTLSPass: "p1", SocksUser: "su1", SocksPass: "sp1", SnellPSK: "psk1",
@@ -49,7 +49,7 @@ func TestH2EvaluateDoesNotOverwriteConcurrentAdminChanges(t *testing.T) {
 		svc := NewService(st, nil, WithNow(func() time.Time { return expiredNow }))
 		svc.beforeWriteHook = func(prev store.UserPlan) {
 			if prev.ID == up.ID {
-				_, _, _ = st.RenewUserPlan(ctx, up.ID, 30, expiredNow.Unix(), time.UTC)
+				_, _, _ = st.RenewUserPlanWithExpiry(ctx, up.ID, 30, nil, expiredNow.Unix(), time.UTC)
 			}
 		}
 		svc.EvaluateUsers(ctx, []int64{u.ID})
@@ -99,9 +99,9 @@ func TestH2EvaluateDoesNotOverwriteConcurrentAdminChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = st.IngestTraffic(ctx, node.ID, 1, start.Unix(), []wire.TrafficItem{
+		_, _, _, _, _, _ = st.IngestTrafficReportFullWithNet(ctx, node.ID, 1, start.Unix(), []wire.TrafficItem{
 			{UserID: u.ID, InboundTag: "s1", Up: 600, Down: 600},
-		}, time.UTC, nil)
+		}, nil, nil, nil, nil, nil, 0, false, time.UTC, nil)
 
 		svc := NewService(st, nil, WithNow(func() time.Time { return start }))
 		svc.beforeWriteHook = func(prev store.UserPlan) {

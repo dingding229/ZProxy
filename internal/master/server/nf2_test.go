@@ -37,22 +37,22 @@ func TestNF2MultiHopValidationCascadeSubAndDelete(t *testing.T) {
 	}
 
 	// Create 6 nodes to test up to 5-hop limit and 6th-hop rejection.
-	landing, err := st.CreateNode(ctx, "JP-Landing", "203.0.113.10", "hash-nf2-l")
+	landing, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-Landing", Address: "203.0.113.10", TokenHash: "hash-nf2-l"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	nodeB, err := st.CreateNode(ctx, "JP-Relay", "198.51.100.20", "hash-nf2-b")
+	nodeB, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP-Relay", Address: "198.51.100.20", TokenHash: "hash-nf2-b"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeB: %v", err)
 	}
-	nodeA, err := st.CreateNode(ctx, "HK", "198.51.100.30", "hash-nf2-a")
+	nodeA, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "HK", Address: "198.51.100.30", TokenHash: "hash-nf2-a"})
 	if err != nil {
 		t.Fatalf("CreateNode nodeA: %v", err)
 	}
-	nodeC, _ := st.CreateNode(ctx, "SG", "198.51.100.40", "hash-nf2-c")
-	nodeD, _ := st.CreateNode(ctx, "US", "198.51.100.50", "hash-nf2-d")
-	nodeE, _ := st.CreateNode(ctx, "DE", "198.51.100.60", "hash-nf2-e")
-	nodeF, _ := st.CreateNode(ctx, "UK", "198.51.100.70", "hash-nf2-f")
+	nodeC, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "SG", Address: "198.51.100.40", TokenHash: "hash-nf2-c"})
+	nodeD, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "US", Address: "198.51.100.50", TokenHash: "hash-nf2-d"})
+	nodeE, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "DE", Address: "198.51.100.60", TokenHash: "hash-nf2-e"})
+	nodeF, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "UK", Address: "198.51.100.70", TokenHash: "hash-nf2-f"})
 
 	// Create a user with subscription token.
 	u, err := st.CreateUser(ctx, store.User{
@@ -428,9 +428,9 @@ func TestNF2MultiHopPortRangeExpansion(t *testing.T) {
 		return rr
 	}
 
-	landing, _ := st.CreateNode(ctx, "JP", "203.0.113.11", "hash-nf2-r-l")
-	nodeB, _ := st.CreateNode(ctx, "RelayB", "198.51.100.21", "hash-nf2-r-b")
-	nodeA, _ := st.CreateNode(ctx, "RelayA", "198.51.100.31", "hash-nf2-r-a")
+	landing, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "JP", Address: "203.0.113.11", TokenHash: "hash-nf2-r-l"})
+	nodeB, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "RelayB", Address: "198.51.100.21", TokenHash: "hash-nf2-r-b"})
+	nodeA, _ := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "RelayA", Address: "198.51.100.31", TokenHash: "hash-nf2-r-a"})
 
 	_, err := st.CreateUser(ctx, store.User{
 		Name:     "rangeuser",

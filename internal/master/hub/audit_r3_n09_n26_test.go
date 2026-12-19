@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -19,7 +20,7 @@ func TestN09EmptyPhaseRejectedAndConfirmedIdempotentAck(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-n09", "127.0.0.1", "hash-n09")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-n09", Address: "127.0.0.1", TokenHash: "hash-n09"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -27,7 +28,7 @@ func TestN09EmptyPhaseRejectedAndConfirmedIdempotentAck(t *testing.T) {
 	defer h.Close()
 
 	// 1. 空 phase 一律拒绝（OK=true 与 OK=false 均拒绝）
-	taskNew, err := st.CreateAgentUpgrade(ctx, node.ID, "v2.0.0", store.UpgradeStateInstalled, "installed")
+	taskNew, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "v2.0.0", store.UpgradeStateInstalled, "installed", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestN09EmptyPhaseRejectedAndConfirmedIdempotentAck(t *testing.T) {
 	}
 
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: true, Version: "v2.0.0", Phase: ""})
-	got, _ := st.GetAgentUpgradeByID(ctx, taskNew.ID)
+	got := storetest.Upgrade(t, st, taskNew.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("empty OK phase must be rejected, got state=%q", got.State)
 	}
@@ -52,14 +53,14 @@ func TestN09EmptyPhaseRejectedAndConfirmedIdempotentAck(t *testing.T) {
 	}
 
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: false, Version: "v2.0.0", Phase: "", Error: "err"})
-	got, _ = st.GetAgentUpgradeByID(ctx, taskNew.ID)
+	got = storetest.Upgrade(t, st, taskNew.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("empty error phase must be rejected, got state=%q", got.State)
 	}
 
 	// 2. 合法 confirmed -> 落库 succeeded 并回复 upgrade.result.ack；重复发送仍幂等回复 ACK（N26）
 	send(newSess, wire.UpgradeResult{UpgradeID: taskNew.ID, OK: true, Version: "v2.0.0", Phase: wire.UpgradePhaseConfirmed})
-	got, _ = st.GetAgentUpgradeByID(ctx, taskNew.ID)
+	got = storetest.Upgrade(t, st, taskNew.ID)
 	if got.State != store.UpgradeStateSucceeded {
 		t.Fatalf("expected succeeded, got %q", got.State)
 	}

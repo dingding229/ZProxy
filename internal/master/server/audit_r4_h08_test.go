@@ -11,6 +11,7 @@ import (
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 // TestAuditR4_H08_AdminGETRejectedAcrossRestore 验证 H08：
@@ -35,7 +36,7 @@ func TestAuditR4_H08_AdminGETRejectedAcrossRestore(t *testing.T) {
 	}
 
 	// 将当前库改为 DB-A（同 ID=1，不同身份 alice-dbA）
-	if _, err := st.UpdateUser(ctx, uB.ID, "alice-dbA", "", uB.Enabled); err != nil {
+	if _, err := st.UpdateUserWithSubEntries(ctx, uB.ID, "alice-dbA", "", uB.Enabled, ""); err != nil {
 		t.Fatalf("UpdateUser(DB-A): %v", err)
 	}
 
@@ -136,7 +137,7 @@ func TestAuditR4_H08_DerivedWritesRejectStaleInstance(t *testing.T) {
 
 	// 在新库中创建一条门户会话（验证旧实例删除/touch 不会影响它）
 	newTokenHash := auth.HashToken("new-db-portal-token")
-	sess, err := st.CreateUserSession(ctx, store.UserSession{
+	sess, err := storetest.SeedPortalSession(ctx, st, store.UserSession{
 		TokenHash:  newTokenHash,
 		UserID:     u.ID,
 		IP:         "198.51.100.1",

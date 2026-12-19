@@ -285,84 +285,6 @@ func (s *Store) ListEnabledForwardsByNode(ctx context.Context, nodeID int64) ([]
 	return out, nil
 }
 
-func (s *Store) UpdateForward(ctx context.Context, f Forward) (Forward, error) {
-	targetsJSON, err := marshalForwardTargets(f)
-	if err != nil {
-		return Forward{}, err
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: begin update forward: %w", err)
-	}
-	defer tx.Rollback()
-
-	oldFwd, err := getForwardTx(ctx, tx, f.ID)
-	if err != nil {
-		return Forward{}, err
-	}
-	portSpan := oldFwd.PortSpan
-	if portSpan < 1 {
-		portSpan = 1
-	}
-	portEnd := f.Port + portSpan - 1
-	if f.Port < 1 || portEnd > 65535 {
-		return Forward{}, fmt.Errorf("store: port range %d-%d exceeds 65535: %w", f.Port, portEnd, ErrNoFreePort)
-	}
-
-	ports, err := nodePortUsageQuery(ctx, tx, oldFwd.NodeID)
-	if err != nil {
-		return Forward{}, err
-	}
-	if netName, conflict := ports.Conflict(f.Network, f.Port, portEnd, "forward", f.ID); conflict != nil {
-		return Forward{}, &PortConflictError{
-			NodeID:   oldFwd.NodeID,
-			Start:    f.Port,
-			End:      portEnd,
-			Network:  netName,
-			Conflict: *conflict,
-		}
-	}
-
-	now := Now()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE forwards
-		    SET name = ?, listen = ?, send_through = ?, port = ?, public_port = ?, network = ?, targets = ?,
-		        health_check = ?, conn_log = ?, udp_idle_sec = ?, enabled = ?, remark = ?, updated_at = ?
-		  WHERE id = ?`,
-		f.Name, f.Listen, f.SendThrough, f.Port, f.PublicPort, f.Network, targetsJSON,
-		boolToInt(f.HealthCheck), boolToInt(f.ConnLog), f.UDPIdleSec,
-		boolToInt(f.Enabled), f.Remark, now, f.ID,
-	)
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: update forward %d: %w", f.ID, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: update forward rows affected: %w", err)
-	}
-	if n == 0 {
-		return Forward{}, ErrNotFound
-	}
-	newFwd, err := getForwardTx(ctx, tx, f.ID)
-	if err != nil {
-		return Forward{}, fmt.Errorf("store: reload updated forward %d for history: %w", f.ID, err)
-	}
-	if _, herr := RecordConfigHistoryTx(ctx, tx, ConfigHistoryInput{
-		ObjectType: "forward",
-		ObjectID:   strconv.FormatInt(f.ID, 10),
-		ObjectName: newFwd.Name,
-		Action:     HistoryActionUpdate,
-		Before:     makeForwardSnapshot(oldFwd),
-		After:      makeForwardSnapshot(newFwd),
-	}); herr != nil {
-		return Forward{}, herr
-	}
-	if err := tx.Commit(); err != nil {
-		return Forward{}, fmt.Errorf("store: commit update forward: %w", err)
-	}
-	return s.GetForward(ctx, f.ID)
-}
-
 func (s *Store) DeleteForward(ctx context.Context, id int64) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -493,24 +415,6 @@ func (s *Store) CountForwardsByNode(ctx context.Context, nodeID int64) (int, err
 		return 0, fmt.Errorf("store: count forwards for node %d: %w", nodeID, err)
 	}
 	return n, nil
-}
-
-func (s *Store) CountForwardsByAllNodes(ctx context.Context) (map[int64]int, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT node_id, COUNT(*) FROM forwards GROUP BY node_id`)
-	if err != nil {
-		return nil, fmt.Errorf("store: count forwards by all nodes: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[int64]int)
-	for rows.Next() {
-		var nid int64
-		var cnt int
-		if err := rows.Scan(&nid, &cnt); err != nil {
-			return nil, fmt.Errorf("store: scan forward count: %w", err)
-		}
-		out[nid] = cnt
-	}
-	return out, rows.Err()
 }
 
 // ForwardTrafficTotals 返回所有转发规则今日和本月的流量合计。

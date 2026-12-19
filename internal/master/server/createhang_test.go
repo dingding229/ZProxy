@@ -286,11 +286,11 @@ func TestCreateHang_ConnsAggregate2sDefaultAndEnvOverride(t *testing.T) {
 
 	tokFast := "ch-fast-node"
 	tokSlow := "ch-slow-node"
-	nFast, err := st.CreateNode(ctx, "ch-fast-node", "198.51.100.41", auth.HashToken(tokFast))
+	nFast, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ch-fast-node", Address: "198.51.100.41", TokenHash: auth.HashToken(tokFast)})
 	if err != nil {
 		t.Fatalf("CreateNode fast: %v", err)
 	}
-	nSlow, err := st.CreateNode(ctx, "ch-slow-node", "198.51.100.42", auth.HashToken(tokSlow))
+	nSlow, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "ch-slow-node", Address: "198.51.100.42", TokenHash: auth.HashToken(tokSlow)})
 	if err != nil {
 		t.Fatalf("CreateNode slow: %v", err)
 	}

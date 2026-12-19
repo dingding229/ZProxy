@@ -283,13 +283,13 @@ func TestR226_UpdateUserPlanDoesNotDoubleBumpNodeRevision(t *testing.T) {
 	ctx := context.Background()
 	loc := env.st.LoadTimezone(ctx)
 
-	n1, err := env.st.CreateNode(ctx, "r226-node", "10.0.9.1", "tok-r226")
+	n1, err := env.st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "r226-node", Address: "10.0.9.1", TokenHash: "tok-r226"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ib1, err := env.st.CreateInbound(ctx, store.Inbound{
+	ib1, err := env.st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: n1.ID, Name: "r226-ib", Protocol: "vless", Listen: "0.0.0.0", Port: 22601, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,14 +338,14 @@ func TestN21_BatchPlanOpsDoNotDoubleBumpNodeRevision(t *testing.T) {
 	ctx := context.Background()
 	loc := env.st.LoadTimezone(ctx)
 
-	n1, err := env.st.CreateNode(ctx, "n21-node", "10.0.10.1", "tok-n21")
+	n1, err := env.st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "n21-node", Address: "10.0.10.1", TokenHash: "tok-n21"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	u1 := env.createUser(t, "n21-u1")
-	ib1, err := env.st.CreateInbound(ctx, store.Inbound{
+	ib1, err := env.st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: n1.ID, Tag: "n21-ib", Name: "n21-ib", Protocol: "vless", Listen: "0.0.0.0", Port: 22101, Enabled: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

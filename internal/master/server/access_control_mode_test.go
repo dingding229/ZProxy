@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -137,7 +138,7 @@ func TestAccessControlNodeStatus(t *testing.T) {
 		return rr
 	}
 
-	seenNode, err := st.CreateNode(ctx, "seen-node", "198.51.100.12", "hash-seen")
+	seenNode, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "seen-node", Address: "198.51.100.12", TokenHash: "hash-seen"})
 	if err != nil {
 		t.Fatalf("CreateNode seen: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestAccessControlNodeStatus(t *testing.T) {
 	}
 
 	// 未曾连接过的节点不应污染设置页未知列表
-	if _, err := st.CreateNode(ctx, "never-seen-node", "198.51.100.13", "hash-unseen"); err != nil {
+	if _, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "never-seen-node", Address: "198.51.100.13", TokenHash: "hash-unseen"}); err != nil {
 		t.Fatalf("CreateNode never-seen: %v", err)
 	}
 

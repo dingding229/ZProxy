@@ -136,7 +136,7 @@ func TestM10SubLeakNodeCacheGenerationPreventsStaleBackfill(t *testing.T) {
 	env := newBatchTestEnv(t)
 	ctx := context.Background()
 
-	if _, err := env.st.CreateNode(ctx, "subleak-n1", "10.0.0.1", "tok-n1"); err != nil {
+	if _, err := env.st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "subleak-n1", Address: "10.0.0.1", TokenHash: "tok-n1"}); err != nil {
 		t.Fatal(err)
 	}
 	d := env.srv.subLeak
@@ -158,7 +158,7 @@ func TestM10SubLeakNodeCacheGenerationPreventsStaleBackfill(t *testing.T) {
 
 	<-entered
 	// 并发新增节点 10.0.0.2 并触发缓存失效
-	if _, err := env.st.CreateNode(ctx, "subleak-n2", "10.0.0.2", "tok-n2"); err != nil {
+	if _, err := env.st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "subleak-n2", Address: "10.0.0.2", TokenHash: "tok-n2"}); err != nil {
 		t.Fatal(err)
 	}
 	d.mu.Lock()

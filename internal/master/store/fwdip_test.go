@@ -23,20 +23,20 @@ func TestForwardSendThroughPersistenceAndRelayPaths(t *testing.T) {
 		t.Fatalf("expected forwards.send_through column from migration 00012: %v", err)
 	}
 
-	landing, err := st.CreateNode(ctx, "landing", "198.51.100.10", "tok-landing")
+	landing, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "landing", Address: "198.51.100.10", TokenHash: "tok-landing"})
 	if err != nil {
 		t.Fatalf("CreateNode landing: %v", err)
 	}
-	relay1, err := st.CreateNode(ctx, "relay1", "203.0.113.10", "tok-relay1")
+	relay1, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay1", Address: "203.0.113.10", TokenHash: "tok-relay1"})
 	if err != nil {
 		t.Fatalf("CreateNode relay1: %v", err)
 	}
-	relay2, err := st.CreateNode(ctx, "relay2", "203.0.113.20", "tok-relay2")
+	relay2, err := st.CreateNodeAtomic(ctx, CreateNodeAtomicParams{Name: "relay2", Address: "203.0.113.20", TokenHash: "tok-relay2"})
 	if err != nil {
 		t.Fatalf("CreateNode relay2: %v", err)
 	}
 
-	inb, err := st.CreateInbound(ctx, Inbound{
+	inb, err := st.CreateInboundWithSplit(ctx, Inbound{
 		NodeID:       landing.ID,
 		Tag:          "inb-land",
 		Name:         "Landing",
@@ -45,7 +45,7 @@ func TestForwardSendThroughPersistenceAndRelayPaths(t *testing.T) {
 		Port:         1080,
 		SettingsJSON: `{}`,
 		Enabled:      true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestForwardSendThroughPersistenceAndRelayPaths(t *testing.T) {
 
 	// 5. UpdateForward 清空 send_through
 	got.SendThrough = ""
-	cleared, err := st.UpdateForward(ctx, got)
+	cleared, _, err := st.UpdateForwardWithCascade(ctx, got, nil)
 	if err != nil {
 		t.Fatalf("UpdateForward: %v", err)
 	}

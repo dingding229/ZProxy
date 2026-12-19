@@ -24,7 +24,7 @@ func TestExtNodeURLRefresh(t *testing.T) {
 	}
 	u.ExtMergeEnabled = true
 	u.ExtSourcesAllowed = "allow"
-	src, err := st.CreateUserExtSource(ctx, store.UserExtSource{UserID: u.ID, Name: "Demo HK", Kind: "url", Enabled: true})
+	src, err := st.CreateUserExtSourceWithLimit(ctx, store.UserExtSource{UserID: u.ID, Name: "Demo HK", Kind: "url", Enabled: true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

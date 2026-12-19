@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"zproxy/internal/master/auth"
+	"zproxy/internal/master/store"
 	"zproxy/internal/wire"
 )
 
@@ -54,7 +55,7 @@ func TestR5_16_NodeLogsSSEThroughRealServerHandler(t *testing.T) {
 	cookie := r2LoginCookie(t, srv, "adminpass")
 
 	rawToken := "r516-node-token"
-	node, err := st.CreateNode(ctx, "r516-node", "198.51.100.16", auth.HashToken(rawToken))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "r516-node", Address: "198.51.100.16", TokenHash: auth.HashToken(rawToken)})
 	if err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}

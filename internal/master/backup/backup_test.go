@@ -19,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 )
 
 func newTestService(t *testing.T, opts ...Option) (*Service, *store.Store, string) {
@@ -361,7 +362,7 @@ func TestRestoreSuccessAndRollback(t *testing.T) {
 		t.Fatalf("CreateUser alice: %v", err)
 	}
 	// 创建一条会话
-	if err := st.CreateSession(ctx, store.Session{
+	if err := storetest.SeedAdminSession(ctx, st, store.Session{
 		TokenHash: "sesshash1", AdminID: 1, IP: "127.0.0.1", UserAgent: "test",
 		CreatedAt: store.Now(), ExpiresAt: store.Now() + 3600,
 	}); err != nil {

@@ -127,20 +127,20 @@ func TestH3CertRecoveryReentryTriggersNodeRepush(t *testing.T) {
 
 	// 3. 创建节点 + 1 个健康 socks5 入站 + 1 个引用该证书的 anytls 入站
 	token, _ := auth.RandomToken()
-	node, err := st.CreateNode(ctx, "node-h3-rec", "1.2.3.4", auth.HashToken(token))
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-h3-rec", Address: "1.2.3.4", TokenHash: auth.HashToken(token)})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "good-socks", Protocol: wire.ProtoSocks5,
 		Listen: "::", Port: 1080, SettingsJSON: `{"udp":true}`, Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create socks inbound: %v", err)
 	}
-	if _, err := st.CreateInbound(ctx, store.Inbound{
+	if _, err := st.CreateInboundWithSplit(ctx, store.Inbound{
 		NodeID: node.ID, Tag: "cert-anytls", Protocol: wire.ProtoAnyTLS,
 		Listen: "::", Port: 8443, SettingsJSON: fmt.Sprintf(`{"cert_id":%d}`, certResp.ID), Enabled: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("create anytls inbound: %v", err)
 	}
 

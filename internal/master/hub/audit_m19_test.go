@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"zproxy/internal/master/store"
+	"zproxy/internal/master/store/storetest"
 	"zproxy/internal/wire"
 )
 
@@ -19,7 +20,7 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 	}
 	defer st.Close()
 
-	node, err := st.CreateNode(ctx, "node-m19", "127.0.0.1", "hash-m19")
+	node, err := st.CreateNodeAtomic(ctx, store.CreateNodeAtomicParams{Name: "node-m19", Address: "127.0.0.1", TokenHash: "hash-m19"})
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -40,33 +41,33 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 	}
 
 	// 1. 创建任务 1（v1.1.0）
-	task1, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.1.0", store.UpgradeStateDownloading, "dispatched")
+	task1, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "v1.1.0", store.UpgradeStateDownloading, "dispatched", "", "", "")
 	if err != nil {
 		t.Fatalf("create task1: %v", err)
 	}
 
 	// 推进 connected -> ready -> installed
 	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseConnected})
-	got, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
+	got := storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateConnected {
 		t.Fatalf("expected connected, got %q", got.State)
 	}
 
 	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseReady})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateReady {
 		t.Fatalf("expected ready, got %q", got.State)
 	}
 
 	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseInstalled})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("expected installed, got %q", got.State)
 	}
 
 	// 迟到的 ready 不得倒退已安装的 installed 状态
 	sendRes(wire.UpgradeResult{UpgradeID: task1.ID, OK: true, Version: "v1.1.0", Phase: wire.UpgradePhaseReady})
-	got, _ = st.GetAgentUpgradeByID(ctx, task1.ID)
+	got = storetest.Upgrade(t, st, task1.ID)
 	if got.State != store.UpgradeStateInstalled {
 		t.Fatalf("stale ready regressed installed to %q", got.State)
 	}
@@ -76,7 +77,7 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 	if _, _, _, err := st.CancelAgentUpgrade(ctx, "", task1.ID, "release slot for test"); err != nil {
 		t.Fatalf("cancel task1: %v", err)
 	}
-	task2, err := st.CreateAgentUpgrade(ctx, node.ID, "v1.2.0", store.UpgradeStateDownloading, "dispatched")
+	task2, err := st.CreateAgentUpgradeWithBindingForInstance(ctx, "", node.ID, "v1.2.0", store.UpgradeStateDownloading, "dispatched", "", "", "")
 	if err != nil {
 		t.Fatalf("create task2: %v", err)
 	}
@@ -89,8 +90,8 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 		Error:     "rolled_back: crashed within 5m",
 	})
 
-	got1, _ := st.GetAgentUpgradeByID(ctx, task1.ID)
-	got2, _ := st.GetAgentUpgradeByID(ctx, task2.ID)
+	got1 := storetest.Upgrade(t, st, task1.ID)
+	got2 := storetest.Upgrade(t, st, task2.ID)
 	// 任务 1 已被释放为终态 failed；迟到的 rolled_back 只作为冲突记录，任务 1 保持终态。
 	if got1.State != store.UpgradeStateFailed && got1.State != store.UpgradeStateRolledBack {
 		t.Fatalf("expected task1 terminal (failed/rolled_back), got %q", got1.State)
@@ -106,14 +107,14 @@ func TestM19UpgradePhasesAndTaskIDMatching(t *testing.T) {
 		Version:   "v1.1.0",
 		Error:     "late old failure",
 	})
-	got2, _ = st.GetAgentUpgradeByID(ctx, task2.ID)
+	got2 = storetest.Upgrade(t, st, task2.ID)
 	if got2.State != store.UpgradeStateDownloading {
 		t.Fatalf("stale version-mismatched legacy result corrupted task2: got %q", got2.State)
 	}
 
 	// 4. 任务 2 确认成功
 	sendRes(wire.UpgradeResult{UpgradeID: task2.ID, OK: true, Version: "v1.2.0", Phase: wire.UpgradePhaseConfirmed})
-	got2, _ = st.GetAgentUpgradeByID(ctx, task2.ID)
+	got2 = storetest.Upgrade(t, st, task2.ID)
 	if got2.State != store.UpgradeStateSucceeded || got2.FinishedAt == 0 {
 		t.Fatalf("expected task2 succeeded with finished_at>0, got %+v", got2)
 	}
