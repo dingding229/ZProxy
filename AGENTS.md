@@ -39,7 +39,7 @@
   需要其他依赖，先在报告里说明理由。
 - 日志用 `log/slog`，结构化字段；不得打印令牌、密码、密钥（日志中显示为 `***`）。
 - 错误要带上下文（`fmt.Errorf("xxx: %w", err)`）；不得吞掉错误。
-- 所有 SQL 只放在 `internal/master/store`，按领域分文件；时间用 `store.Now()`。
+- SQL 只放在拥有该表的模块里：已迁移的模块放在 `internal/master/mod/<name>/repo.go`，尚未迁移的仍放在 `internal/master/store`（按领域分文件）；连接、迁移、事务、settings 在 `internal/platform/db`。时间用 `db.Now()`（`store.Now()` 为兼容别名）。模块之间只通过对方的 `api.go` 交互，规则见 `docs/plans/modularization.md`，`internal/archtest` 会检查。
 - 并发结构（Hub、Tracker、用户表）必须有单元测试，并通过 `-race`。
 - 注释和日志用中文或英文均可，标识符用英文。
 
