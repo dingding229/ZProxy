@@ -207,7 +207,9 @@ func TestHubOnlineTimeoutWithClock(t *testing.T) {
 }
 
 func TestHubSendQueueFullDisconnects(t *testing.T) {
-	h, _, node, token := openTestHub(t, hub.WithSendQueueSize(1))
+	// welcome 先入队，writeLoop 不一定在初始 config.apply 入队前获得调度。
+	// 容纳完整握手，再由下面的业务帧触发队满断开。
+	h, _, node, token := openTestHub(t, hub.WithSendQueueSize(2))
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeWS(w, r, "127.0.0.1")
 	}))
@@ -226,13 +228,12 @@ func TestHubSendQueueFullDisconnects(t *testing.T) {
 			gotFull = true
 			break
 		}
-		if errors.Is(err, hub.ErrNodeOffline) {
-			gotFull = true
-			break
+		if err != nil {
+			t.Fatalf("send before queue full: %v", err)
 		}
 	}
 	if !gotFull {
-		t.Fatalf("expected send queue full or disconnect")
+		t.Fatalf("expected send queue full")
 	}
 
 	// 会话应被断开

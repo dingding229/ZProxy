@@ -51,15 +51,19 @@ sys.exit(0 if ok else 1)
   return 1
 }
 
+# applied_rev 持久化，掉线后仍能等于 revision；必须在同一响应中确认在线。
 wait_applied() {
-  local node_id="$1"
-  for i in $(seq 1 30); do
-    local nj
-    nj="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id" 2>/dev/null || true)"
+  local node_id="$1" timeout="${2:-30}" nj
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    nj="$(remote "curl --max-time 5 -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/nodes/$node_id" 2>/dev/null || true)"
     if [ -n "$nj" ] && printf '%s' "$nj" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-sys.exit(0 if d.get("revision", 0) > 0 and d.get("applied_rev") == d.get("revision") else 1)
+rev = d.get("revision", 0)
+online = d.get("online") is True
+print("T1 readiness:", {k: d.get(k) for k in ("id", "online", "revision", "applied_rev")}, file=sys.stderr)
+sys.exit(0 if online and rev > 0 and d.get("applied_rev") == rev else 1)
 '; then
       return 0
     fi
@@ -328,7 +332,8 @@ ONLINE_PRE="$(remote "curl -fsS -b $DEVDATA/cookies.txt $BASE_URL/api/stats/over
 if [[ "$ONLINE_PRE" -ne 0 ]]; then
   fail "N13 check failed: expected online_users=0 before active stream starts, got $ONLINE_PRE"
 fi
-ONLINE_TMP="/tmp/t1_online_xfer.out"
+mkdir -p "$ROOT/.devdata"
+ONLINE_TMP="$(mktemp "$ROOT/.devdata/t1_online_xfer.XXXXXX")"
 ONLINE_STREAM_DUR=36
 ONLINE_T0="$(date +%s)"
 remote "docker exec $AGENT_CONT python3 /tmp/socks_xfer.py $AGENT_PORT_BASE '$SOCKS_USER' '$SOCKS_PASS' '$ECHO_CONT' 9000 1048576 $ONLINE_STREAM_DUR" >"$ONLINE_TMP" &
@@ -415,7 +420,9 @@ remote "docker network connect $DEV_NET $DEV_MASTER"
 wait_node_online "$NODE_ID" "0.0.1" || fail "agent 0.0.1 did not reconnect after 2-min disconnect"
 
 echo "[6/8] Performing graceful upgrade 0.0.1 -> 0.0.2 with concurrent parent drain + child traffic..."
-wait_applied "$LAND_ID" || fail "landing not applied"
+# 两个 Agent 独立重连。在启动长连接与 30s 排空窗口之前等落地恢复，
+# 覆盖退避 60s × 1.2、拨号 15s、心跳 15s，另留少量调度余量。
+wait_applied "$LAND_ID" 110 || fail "landing not online with applied revision within 110s"
 remote "docker exec $AGENT_CONT cat /tmp/socks_xfer.py | docker exec -i $ECHO_CONT tee /tmp/socks_xfer.py >/dev/null
  docker exec -d -w /tmp $ECHO_CONT python3 -c 'from socks_xfer import socks5_echo; socks5_echo(21082,\"$SOCKS_USER\",\"$SOCKS_PASS\",\"$ECHO_CONT\",9000,0,relay=\"$AGENT_CONT\")'
  docker exec $ECHO_CONT sh -ec 'for i in 1 2 3 4 5; do test -s /tmp/srcfix-source && exit 0; sleep 1; done; exit 1'" || fail "pre-upgrade relay client failed"
@@ -432,26 +439,56 @@ wait_node_online "$NODE_ID" "0.0.2" || fail "node did not upgrade to 0.0.2"
 
 # Kill only the old forward. Closing the landing first would mask broken IPC.
 remote "set -e
+ docker exec -i $ECHO_CONT sh -c 'cat > /tmp/srcfix-check.py' <<'PY_CHECK'
+import json, pathlib, sys
+
+phase, attempt, land, relay = sys.argv[1:]
+if phase == 'kill':
+    body, _, status = sys.stdin.read().rpartition('\n')
+    print('SRCFIX kill HTTP', status)
+    result = json.loads(body)
+    print('SRCFIX kill:', {k: result[k] for k in ('ok', 'code') if k in result})
+    sys.exit(0 if status == '200' and result.get('ok') is True else 1)
+result = json.load(sys.stdin)
+
+def summary(row):
+    return {k: row.get(k) for k in ('id', 'node_id', 'draining', 'source', 'inbound_tag')}
+
+rows = result['conns']
+expected = pathlib.Path('/tmp/srcfix-source').read_text()
+print('SRCFIX', phase, attempt, 'expected_source=', expected, 'partial_nodes=', result.get('partial_nodes'),
+      'rows=', [dict(summary(c), via=[summary(h) for h in c.get('via', [])]) for c in rows], file=sys.stderr)
+if result.get('partial_nodes'):
+    sys.exit(1)  # 离线或超时返回的空列表不能证明连接已消失。
+if phase == 'after-kill':
+    sys.exit(0 if not rows else 1)
+if len(rows) != 1:
+    sys.exit(1)
+c = rows[0]
+if not c.get('draining') or len(c.get('via', [])) != 1:
+    sys.exit(1)
+assert c['node_id'] == int(land) and c['inbound_tag'] == 'demo-land'
+assert c['source'] == expected
+h = c['via'][0]
+assert h['node_id'] == int(relay) and h['draining']
+print(json.dumps(dict(ids=[h['id']])))
+PY_CHECK
+ check_rows() {
+   curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns?node_id=$LAND_ID' | docker exec -i $ECHO_CONT python3 /tmp/srcfix-check.py \$1 \$2 $LAND_ID $NODE_ID
+ }
  for i in 1 2 3 4 5; do
-   if cid=\$(curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns?node_id=$LAND_ID' | docker exec -i $ECHO_CONT python3 -c '
-import json,sys,pathlib
-rows=json.load(sys.stdin)[\"conns\"]
-if len(rows)!=1: sys.exit(1)
-c=rows[0]
-if not c.get(\"draining\") or len(c.get(\"via\",[]))!=1: sys.exit(1)
-assert c[\"node_id\"]==$LAND_ID and c[\"inbound_tag\"]==\"demo-land\"
-assert c[\"source\"]==pathlib.Path(\"/tmp/srcfix-source\").read_text()
-h=c[\"via\"][0]
-assert h[\"node_id\"]==$NODE_ID and h[\"draining\"]
-print(json.dumps(dict(ids=[h[\"id\"]])))
-'); then break; fi
+   if cid=\$(check_rows merge \$i); then break; fi
    sleep 0.5
  done
  test -n \"\$cid\"
- curl -fsS -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d \"\$cid\" $BASE_URL/api/nodes/$NODE_ID/conns/kill >/dev/null
- docker exec $ECHO_CONT sh -ec 'for i in 1 2 3 4; do test -f /tmp/srcfix-closed && exit 0; sleep 0.5; done; exit 1'
+ docker exec $ECHO_CONT sh -ec 'if test -f /tmp/srcfix-closed; then echo SRCFIX srcfix-closed=1 before-kill; exit 1; fi; echo SRCFIX srcfix-closed=0 before-kill'
+ curl -sS -w '\n%{http_code}' -b $DEVDATA/cookies.txt -H 'Content-Type: application/json' -H 'X-ZProxy-Request: 1' -d \"\$cid\" $BASE_URL/api/nodes/$NODE_ID/conns/kill | docker exec -i $ECHO_CONT python3 /tmp/srcfix-check.py kill 1 $LAND_ID $NODE_ID
+ docker exec $ECHO_CONT sh -ec 'for i in 1 2 3 4; do
+   if test -f /tmp/srcfix-closed; then echo SRCFIX srcfix-closed=1 attempt=\$i; exit 0; fi
+   echo SRCFIX srcfix-closed=0 attempt=\$i; sleep 0.5
+ done; exit 1'
  sleep 2.2
- curl -fsS -b $DEVDATA/cookies.txt '$BASE_URL/api/conns?node_id=$LAND_ID' | docker exec -i $ECHO_CONT python3 -c 'import json,sys; assert not json.load(sys.stdin)[\"conns\"]'" || fail "draining relay merge or kill failed"
+ check_rows after-kill 1" || { echo 'FAIL: draining relay merge or kill failed' >&2; exit 1; }
 echo '  [OK] SRCFIX: merged draining relay, real client and old-generation kill verified'
 
 # 在父进程排空尚未完全结束/刚结束期间，通过新进程 0.0.2 再跑 3 MiB 新连接流量
