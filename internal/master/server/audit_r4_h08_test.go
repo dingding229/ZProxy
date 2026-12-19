@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	adminauth "zproxy/internal/master/mod/auth"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -75,7 +76,7 @@ func TestAuditR4_H08_ReadTicketReleasedBeforeResponseWrite(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	rw := &releaseBeforeWriteRW{ResponseWriter: rec, release: release}
+	rw := adminauth.ReleaseBeforeWrite(rec, release)
 
 	// 持票期间 BeginMaintenance 无法立即完成；调用 WriteHeader 后应立即释放票并让维护排空成功
 	maintDone := make(chan error, 1)

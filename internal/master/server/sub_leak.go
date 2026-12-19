@@ -304,7 +304,7 @@ func (s *Server) recordSubFetchIPAndCheckLeakForInstance(ctx context.Context, ex
 
 func (s *Server) registerSubLeakRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/users/{id}/sub-ips", s.handleGetUserSubIPs)
-	mux.HandleFunc("POST /api/users/{id}/subscription/reset", s.handleResetUserSubToken)
+	mux.HandleFunc("POST /api/users/{id}/subscription/reset", s.usersHTTP().HandleResetUserSubToken)
 }
 
 func parseSubIPsWindow(raw string) (label string, durSec int64, ok bool) {

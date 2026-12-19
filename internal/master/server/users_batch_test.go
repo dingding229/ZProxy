@@ -539,13 +539,13 @@ func TestUserBatchConcurrencyLockAndChangePlanRollback(t *testing.T) {
 	u1 := env.createUser(t, "conc-u1")
 
 	// 1. 模拟另一批正在执行（持有 execMu） -> 返回 409 batch_busy；同 request_id 正在执行 -> 返回 409 batch_in_progress
-	env.srv.userBatch.execMu.Lock()
+	env.srv.userBatch.LockExecution()
 	rec := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
 		"request_id": "req-concurrent-2",
 		"user_ids":   []int64{u1},
 		"action":     "disable",
 	})
-	env.srv.userBatch.execMu.Unlock()
+	env.srv.userBatch.UnlockExecution()
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"batch_busy"`) {
 		t.Fatalf("expected 409 batch_busy when another batch is running, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -588,14 +588,14 @@ func TestUserBatchPanicMarksResultUnknownAndExpires(t *testing.T) {
 
 	now := time.Now()
 	calls := 0
-	env.srv.userBatch.now = func() time.Time {
+	env.srv.userBatch.SetClock(func() time.Time {
 		calls++
 		// 第 2 次调用是在写最终缓存前（第 1 次是幂等检查，第 2 次触发 panic，第 3 次是 defer 兜底）
 		if calls == 2 {
 			panic("injected batch panic")
 		}
 		return now
-	}
+	})
 
 	// LOG1 的 withRecover 中间件会捕获注入的 panic 并返回 500，同时 userBatch 的 defer 仍正常释放锁并标记 resultUnknown
 	recPanic := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
@@ -685,7 +685,7 @@ func TestUserBatchAffectedNodeLookupErrorPropagates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.srv.deleteUserCore(canceledCtx, u, "admin", "127.0.0.1", nil); err == nil {
+	if _, err := env.srv.usersHTTP().DeleteUserCore(canceledCtx, u, "admin", "127.0.0.1", nil); err == nil {
 		t.Fatalf("expected deleteUserCore error on canceled ctx")
 	}
 	if _, err := env.st.GetUser(context.Background(), u1); err != nil {

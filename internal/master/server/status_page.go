@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	adminauth "zproxy/internal/master/mod/auth"
 
 	"zproxy/internal/master/auth"
 	"zproxy/internal/master/store"
@@ -101,10 +102,10 @@ func ValidatePortalPath(raw string) (string, error) {
 		return "/", nil
 	}
 	v = strings.TrimRight(v, "/")
-	if !adminPathRe.MatchString(v) {
+	if !adminauth.MatchesAdminPath(v) {
 		return "", fmt.Errorf("portal_path must be \"/\" or \"/[A-Za-z0-9_-]{4,64}\"")
 	}
-	if _, reserved := reservedAdminPaths[strings.ToLower(v)]; reserved {
+	if adminauth.ReservedAdminPath(strings.ToLower(v)) {
 		return "", fmt.Errorf("portal_path %q is reserved", v)
 	}
 	return v, nil

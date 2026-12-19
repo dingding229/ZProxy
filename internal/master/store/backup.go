@@ -1,6 +1,9 @@
 package store
 
 import (
+	"zproxy/internal/master/mod/auth"
+	"zproxy/internal/master/mod/users"
+
 	"bytes"
 	"context"
 	"database/sql"
@@ -868,10 +871,10 @@ func PrepareCandidateDB(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	if _, err := db.ExecContext(migCtx, `DELETE FROM sessions`); err != nil {
+	if err := auth.ClearCandidateSessions(migCtx, db); err != nil {
 		return fmt.Errorf("store: clear candidate admin sessions: %w", err)
 	}
-	if _, err := db.ExecContext(migCtx, `DELETE FROM user_sessions`); err != nil {
+	if err := users.ClearCandidateSessions(migCtx, db); err != nil {
 		return fmt.Errorf("store: clear candidate portal sessions: %w", err)
 	}
 	var adminSessCount, portalSessCount int

@@ -13,6 +13,8 @@
 package server
 
 import (
+	"zproxy/internal/master/mod/users"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	adminauth "zproxy/internal/master/mod/auth"
 
 	"zproxy/internal/master/alerts"
 	"zproxy/internal/master/auth"
@@ -68,7 +71,7 @@ type Server struct {
 	subSec           *subSecurityManager
 	subLeak          *subLeakDetector
 	sensitiveLimiter *auth.RateLimiter
-	loginAudit       *loginAuditThrottler
+	loginAudit       *adminauth.LoginAuditThrottler
 	nodeTokenKey     []byte
 	log              *slog.Logger
 	historyReg       *historyRegistry
@@ -85,7 +88,7 @@ type Server struct {
 	runtimeSettingsVer   uint64
 	diagCache            *nodeDiagCache
 	adminPath            atomic.Value
-	portal               *portalManager
+	portal               *users.PortalManager
 	extSub               *extsub.Service
 	statusPage           *statusPageManager
 	ipBlock              *ipBlockManager
@@ -93,7 +96,7 @@ type Server struct {
 	ipBlockDebounce      time.Duration
 	ipList               *ipListManager
 	portGuard            *portGuardManager
-	userBatch            *userBatchManager
+	userBatch            *users.BatchManager
 	writeBarrier         *restoreWriteBarrier
 	bgJobs               *restoreBgJobTracker
 	writeBodyReadTimeout time.Duration
@@ -308,7 +311,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		s.subLeak = newSubLeakDetector()
 	}
 	if s.userBatch == nil {
-		s.userBatch = newUserBatchManager()
+		s.userBatch = users.NewBatchManager()
 	}
 	if s.writeBarrier == nil {
 		s.writeBarrier = newRestoreWriteBarrier(log)
@@ -320,7 +323,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		s.sensitiveLimiter = auth.NewRateLimiter(5, 5*time.Minute, nil)
 	}
 	if s.loginAudit == nil {
-		s.loginAudit = newLoginAuditThrottler(loginAuditThrottleWindow, loginAuditThrottleMaxKeys)
+		s.loginAudit = adminauth.NewDefaultLoginAuditThrottler()
 	}
 	if s.alerts == nil && cfg != nil && st != nil {
 		s.alerts = alerts.NewService(st, cfg.DataDir, log)
@@ -482,7 +485,7 @@ func New(cfg *config.Config, st *store.Store, authSvc *auth.Service, h *hub.Hub,
 		if cfg != nil {
 			dataDir = cfg.DataDir
 		}
-		s.portal = newPortalManager(dataDir, authSvc.BcryptCost())
+		s.portal = users.NewPortalManager(dataDir, authSvc.BcryptCost())
 	}
 	if s.statusPage == nil {
 		s.statusPage = newStatusPageManager(nil)
@@ -549,16 +552,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	// 认证
-	mux.HandleFunc("GET /api/auth/setup", s.handleGetSetupStatus)
-	mux.HandleFunc("POST /api/auth/setup", s.handleSetupAdmin)
-	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
-	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
-	mux.HandleFunc("GET /api/auth/me", s.handleMe)
-	mux.HandleFunc("PUT /api/auth/password", s.handleChangePassword)
-	mux.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
-	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleRevokeSession)
-	mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.handleRevokeOtherSessions)
-	s.registerAuthTOTPRoutes(mux)
+	s.adminHTTP().Register(mux)
 
 	// 元信息
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
@@ -588,7 +582,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/nodes/{id}/inbounds", s.handleListNodeInbounds)
 	mux.HandleFunc("POST /api/nodes/{id}/inbounds", s.handleCreateInbound)
 	mux.HandleFunc("GET /api/inbounds/{id}", s.handleGetInbound)
-	mux.HandleFunc("GET /api/inbounds/{id}/socks-accounts", s.handleListInboundSocksAccounts)
 	mux.HandleFunc("PUT /api/inbounds/{id}", s.handleUpdateInbound)
 	mux.HandleFunc("DELETE /api/inbounds/{id}", s.handleDeleteInbound)
 	mux.HandleFunc("POST /api/inbounds/reality-keypair", s.handleRealityKeypair)     // 生成 x25519 密钥对
@@ -621,17 +614,9 @@ func (s *Server) routes() http.Handler {
 	s.registerSubNodeRoutes(mux)
 
 	// 用户
-	mux.HandleFunc("GET /api/users", s.handleListUsers)
-	mux.HandleFunc("POST /api/users", s.handleCreateUser)
-	mux.HandleFunc("POST /api/users/batch", s.handleBatchUsers)
+	s.usersHTTP().Register(mux)
 	mux.HandleFunc("GET /api/users/{id}/access", s.handleUserAccess)
 	mux.HandleFunc("GET /api/users/{id}/access/export.csv", s.handleUserAccessExportCSV)
-	mux.HandleFunc("GET /api/users/{id}", s.handleGetUser)
-	mux.HandleFunc("PUT /api/users/{id}", s.handleUpdateUser)
-	mux.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
-	mux.HandleFunc("PUT /api/users/{id}/socks-credentials", s.handleUpdateUserSocksCredentials)
-	mux.HandleFunc("POST /api/users/{id}/reset-credentials", s.handleResetUserCredentials)
-	mux.HandleFunc("POST /api/users/{id}/reset-sub-token", s.handleResetUserSubToken)
 
 	// 统计 / 日志 / 设置
 	mux.HandleFunc("GET /api/conns", s.handleListAllConns)
@@ -663,7 +648,7 @@ func (s *Server) routes() http.Handler {
 	s.ipHTTP().Register(mux)
 	s.registerPortGuardRoutes(mux)
 	s.registerDiagRoutes(mux)
-	s.registerPortalRoutes(mux)
+	s.usersHTTP().RegisterPortal(mux)
 	s.registerExtSourceRoutes(mux)
 
 	// 状态页公开接口（STATUSPAGE1）

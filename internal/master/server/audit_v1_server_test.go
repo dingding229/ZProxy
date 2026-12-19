@@ -39,7 +39,7 @@ func TestAuditV1_H04_BatchRestoreMaintenanceBarrierAndGen(t *testing.T) {
 	}
 
 	// 1. 模拟在途批次正在持有 execMu
-	env.srv.userBatch.execMu.Lock()
+	env.srv.userBatch.LockExecution()
 	entered := make(chan error, 1)
 	go func() {
 		entered <- env.srv.userBatch.BeginMaintenance(ctx)
@@ -48,9 +48,7 @@ func TestAuditV1_H04_BatchRestoreMaintenanceBarrierAndGen(t *testing.T) {
 	// 等待 maintaining 标记置位
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		env.srv.userBatch.cacheMu.Lock()
-		m := env.srv.userBatch.maintaining
-		env.srv.userBatch.cacheMu.Unlock()
+		m, _ := env.srv.userBatch.CacheState()
 		if m {
 			break
 		}
@@ -88,7 +86,7 @@ func TestAuditV1_H04_BatchRestoreMaintenanceBarrierAndGen(t *testing.T) {
 	}
 
 	// 释放在途批次锁后，BeginMaintenance 立即成功返回
-	env.srv.userBatch.execMu.Unlock()
+	env.srv.userBatch.UnlockExecution()
 	select {
 	case err := <-entered:
 		if err != nil {
@@ -112,11 +110,10 @@ func TestAuditV1_H04_BatchRestoreMaintenanceBarrierAndGen(t *testing.T) {
 		t.Fatalf("expected 200 after maintenance ended, got %d body=%s", rec2.Code, rec2.Body.String())
 	}
 	env.srv.userBatch.Reset()
-	env.srv.userBatch.cacheMu.Lock()
-	if len(env.srv.userBatch.entries) != 0 {
+	if _, count := env.srv.userBatch.CacheState(); count != 0 {
 		t.Fatalf("expected entries cleared after Reset")
 	}
-	env.srv.userBatch.cacheMu.Unlock()
+
 }
 
 // TestAuditV1_H14_PortalUsernameLimitAndFixedFailKeys 回归 H14：
@@ -143,10 +140,7 @@ func TestAuditV1_H14_PortalUsernameLimitAndFixedFailKeys(t *testing.T) {
 		t.Fatalf("expected username_too_long error code, got: %s", rec.Body.String())
 	}
 
-	env.srv.portal.mu.Lock()
-	failsLen := len(env.srv.portal.fails)
-	globalFailsLen := len(env.srv.portal.globalFails)
-	env.srv.portal.mu.Unlock()
+	failsLen, globalFailsLen := env.srv.portal.FailureCounts()
 	if failsLen != 0 || globalFailsLen != 0 {
 		t.Fatalf("oversized username must not pollute fail maps: fails=%d globalFails=%d", failsLen, globalFailsLen)
 	}
@@ -205,10 +199,7 @@ func TestAuditV1_L10_PortalStoreErrorNotCountedAsFailure(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on store error (L10), got %d body=%s", rec.Code, rec.Body.String())
 	}
-	env.srv.portal.mu.Lock()
-	failsLen := len(env.srv.portal.fails)
-	globalFailsLen := len(env.srv.portal.globalFails)
-	env.srv.portal.mu.Unlock()
+	failsLen, globalFailsLen := env.srv.portal.FailureCounts()
 	if failsLen != 0 || globalFailsLen != 0 {
 		t.Fatalf("store error must not record login failure: fails=%d globalFails=%d", failsLen, globalFailsLen)
 	}
@@ -242,7 +233,7 @@ func TestAuditV1_M02_PortalLoginCredentialVersionRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env.srv.portal.afterPasswordVerifyHook = func() {
+	env.srv.portal.AfterPasswordVerifyHook = func() {
 		newHash, _ := bcrypt.GenerateFromPassword([]byte("new-portal-pass"), bcrypt.MinCost)
 		_ = env.st.SetUserPasswordHash(ctx, u.ID, string(newHash), "")
 	}

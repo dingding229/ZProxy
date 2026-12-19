@@ -226,7 +226,7 @@ func TestR219_BatchLookupOnlyDoesNotReExecuteAfterExpiry(t *testing.T) {
 	loc := env.st.LoadTimezone(ctx)
 
 	curNow := time.Now()
-	env.srv.userBatch.now = func() time.Time { return curNow }
+	env.srv.userBatch.SetClock(func() time.Time { return curNow })
 
 	u1 := env.createUser(t, "r219-u1")
 	p1 := env.createPlan(t, "R219Plan", 10<<30, 30)

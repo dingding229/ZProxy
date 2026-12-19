@@ -106,50 +106,6 @@ func ValidExtMergePosition(v string) bool {
 	return v == ExtMergePositionBefore || v == ExtMergePositionAfter
 }
 
-// UpdateUserExtSourcesAllowed 由管理员更新单个用户的外部来源权限覆盖。
-func (s *Store) UpdateUserExtSourcesAllowed(ctx context.Context, userID int64, allowed string) (User, error) {
-	if !ValidExtSourcesAllowed(allowed) {
-		return User{}, fmt.Errorf("store: invalid ext_sources_allowed %q", allowed)
-	}
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET ext_sources_allowed = ?, updated_at = ? WHERE id = ?`,
-		allowed, Now(), userID,
-	)
-	if err != nil {
-		return User{}, fmt.Errorf("store: update user %d ext_sources_allowed: %w", userID, err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return User{}, ErrNotFound
-	}
-	return s.GetUser(ctx, userID)
-}
-
-// UpdateUserExtMergeSettings 由用户门户更新本人的外部订阅合并开关与位置。
-func (s *Store) UpdateUserExtMergeSettings(ctx context.Context, userID int64, mergeEnabled *bool, mergePosition *string) (User, error) {
-	cur, err := s.GetUser(ctx, userID)
-	if err != nil {
-		return User{}, err
-	}
-	enabled := cur.ExtMergeEnabled
-	if mergeEnabled != nil {
-		enabled = *mergeEnabled
-	}
-	pos := cur.ExtMergePosition
-	if mergePosition != nil {
-		if !ValidExtMergePosition(*mergePosition) {
-			return User{}, fmt.Errorf("store: invalid ext_merge_position %q", *mergePosition)
-		}
-		pos = *mergePosition
-	}
-	if _, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET ext_merge_enabled = ?, ext_merge_position = ?, updated_at = ? WHERE id = ?`,
-		boolToInt(enabled), pos, Now(), userID,
-	); err != nil {
-		return User{}, fmt.Errorf("store: update user %d ext merge settings: %w", userID, err)
-	}
-	return s.GetUser(ctx, userID)
-}
-
 // ListUserExtSources 按 sort ASC, id ASC 列出指定用户的全部外部来源。
 func (s *Store) ListUserExtSources(ctx context.Context, userID int64) ([]UserExtSource, error) {
 	rows, err := s.DB.QueryContext(ctx,

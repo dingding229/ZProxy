@@ -1,6 +1,8 @@
 package store
 
 import (
+	"zproxy/internal/master/mod/users"
+
 	"errors"
 
 	"zproxy/internal/master/mod/certs"
@@ -11,7 +13,7 @@ var (
 	ErrNotFound           = db.ErrNotFound
 	ErrConflict           = db.ErrConflict
 	ErrPortConflict       = errors.New("store: port conflict")
-	ErrPortRangeExhausted = errors.New("store: port range exhausted")
+	ErrPortRangeExhausted = users.ErrPortRangeExhausted
 	ErrCertInUse          = certs.ErrCertInUse
 	ErrPlanInUse          = errors.New("store: plan in use")
 )

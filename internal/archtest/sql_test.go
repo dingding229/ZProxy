@@ -19,6 +19,15 @@ const tableName = `(?:main\.)?["` + "`" + `\[]?([a-z_]\w*)["` + "`" + `\]]?`
 var writeTable = regexp.MustCompile(`(?i)\b(?:(?:(?:insert(?:\s+or\s+\w+)?|replace)\s+into|delete\s+from)\s+` + tableName + `|update(?:\s+or\s+\w+)?\s+` + tableName + `(?:\s+as\s+\w+)?\s+set\b)`)
 
 var tableOwners = map[string]string{
+	"admins":               modules + "auth",
+	"admin_recovery_codes": modules + "auth",
+	"sessions":             modules + "auth",
+	"users":                modules + "users",
+	"user_sessions":        modules + "users",
+	"user_ports":           modules + "users",
+	"user_recovery_codes":  modules + "users",
+	"user_batch_requests":  modules + "users",
+
 	"certificates":        modules + "certs",
 	"acme_accounts":       modules + "certs",
 	"dns_credentials":     modules + "certs",

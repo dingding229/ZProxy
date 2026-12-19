@@ -20,26 +20,6 @@ type EffectiveOnlineIPLimit struct {
 	Action       string // alert | reject
 }
 
-// UpdateUserOnlineIPLimit 更新用户级的 max_online_ips（nil=继承套餐，0=不限，>0=上限）与 online_ip_action（""=继承套餐）。
-func (s *Store) UpdateUserOnlineIPLimit(ctx context.Context, userID int64, maxOnlineIPs *int, action string) error {
-	var maxVal any
-	if maxOnlineIPs != nil {
-		maxVal = *maxOnlineIPs
-	}
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE users SET max_online_ips = ?, online_ip_action = ?, updated_at = ? WHERE id = ?`,
-		maxVal, action, Now(), userID,
-	)
-	if err != nil {
-		return fmt.Errorf("store: update user %d online ip limit: %w", userID, err)
-	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrNotFound
-	}
-	s.InvalidateOnlineIPLimitsCache()
-	return nil
-}
-
 // InvalidateOnlineIPLimitsCache 在用户/套餐/在线 IP 限制变更或数据库恢复时清空生效限制缓存。
 func (s *Store) InvalidateOnlineIPLimitsCache() {
 	if s == nil {

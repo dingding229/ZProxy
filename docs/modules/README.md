@@ -6,6 +6,8 @@
 - [certs：证书与 DNS 凭据](../../internal/master/mod/certs/README.md)（B2）
 - [routing：出站、分流、WARP 与地理数据](../../internal/master/mod/routing/README.md)（B2）
 - [ipcontrol：IP 名单、封禁与候选](../../internal/master/mod/ipcontrol/README.md)（B2）
+- [auth：管理员认证与会话](../../internal/master/mod/auth/README.md)（B3）
+- [users：用户、端口、批量操作与门户](../../internal/master/mod/users/README.md)（B3）
 
 ## README 模板
 

@@ -20,7 +20,7 @@ import (
 func TestUserPwdPortal(t *testing.T) {
 	srv, st := newInternalTestServer(t)
 	ctx := t.Context()
-	srv.portal.bcryptCost = bcrypt.MinCost
+	srv.portal.BcryptCost = bcrypt.MinCost
 	var logs bytes.Buffer
 	srv.log = slog.New(slog.NewTextHandler(&logs, nil))
 	first, second := rand.Text(), rand.Text()
@@ -36,11 +36,11 @@ func TestUserPwdPortal(t *testing.T) {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/users", bytes.NewReader(body))
 		if id == 0 {
-			srv.handleCreateUser(rr, req)
+			srv.usersHTTP().HandleCreateUser(rr, req)
 		} else {
 			req.Method = "PUT"
 			req.SetPathValue("id", strconv.FormatInt(id, 10))
-			srv.handleUpdateUser(rr, req)
+			srv.usersHTTP().HandleUpdateUser(rr, req)
 		}
 		if rr.Code != status {
 			t.Fatalf("user response %d want %d", rr.Code, status)

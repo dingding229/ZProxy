@@ -181,7 +181,7 @@ func TestM11BatchIdempotencyPersistenceCapacityAndRecovery(t *testing.T) {
 
 	u := env.createUser(t, "m11-u")
 	p := env.createPlan(t, "M11Plan", 10<<30, 30)
-	env.srv.userBatch.maxCap = 2
+	env.srv.userBatch.SetCapacity(2)
 
 	// 1. 执行 req-1（分配套餐），并验证满容前写入 req-2
 	rec1 := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
@@ -231,7 +231,7 @@ func TestM11BatchIdempotencyPersistenceCapacityAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.srv.userBatch = newUserBatchManager()
-	env.srv.userBatch.maxCap = 2
+	env.srv.userBatch.SetCapacity(2)
 
 	rec1Retry := env.doJSON(t, http.MethodPost, "/api/users/batch", map[string]any{
 		"request_id": "m11-req-1",
@@ -251,7 +251,7 @@ func TestM11BatchIdempotencyPersistenceCapacityAndRecovery(t *testing.T) {
 	}
 
 	// 4. 启动恢复：遗留的 in_progress 记录转为 unknown，重试返回 409 batch_result_unknown
-	env.srv.userBatch.maxCap = 10
+	env.srv.userBatch.SetCapacity(10)
 	if _, claimed, err := env.st.ClaimUserBatchRequest(ctx, "m11-stale-inprog", "fp", store.Now(), 600, 10); err != nil || !claimed {
 		t.Fatalf("claim stale inprog failed: claimed=%v err=%v", claimed, err)
 	}

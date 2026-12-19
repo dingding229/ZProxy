@@ -100,6 +100,8 @@ internal/
 | B9 | 前端按功能目录整理，加 eslint 边界 | 中 |
 | B10 | Agent 侧只补边界规则；archtest 改为拦截模式 | 低 |
 
+另加一批 **PG0（预留 PostgreSQL 接口）**，排在 B3 之后、B4 之前，见第 9 节。
+
 ## 7. 需要改的规则
 
 - AGENTS.md §3「所有 SQL 只放在 `internal/master/store`」改为「SQL 只放在拥有该表的模块的 `repo.go`；共享层 `platform/db` 只管连接、迁移和事务」。
@@ -110,3 +112,23 @@ internal/
 - 不拆进程，也不改部署方式：仍然是一个主控二进制加 Agent。
 - 不改 wire 协议、数据库表结构，也不改 API 路径和返回格式。
 - 不在模块化过程中顺手改功能。发现的 BUG 记下来，单独修。
+
+## 9. 预留 PostgreSQL 接口（PG0）
+
+用户 2026-12-19 要求预留 PostgreSQL 接口。现在不换库，也不引入 PG 驱动；目标是以后只改 `platform/db` 和各模块 repo 就能接上 PG。
+
+- **方言接口**：`platform/db` 增加 `Dialect`（名称、占位符改写 `?`→`$n`、插入后取回主键、唯一约束/忙错误识别、表是否存在等），目前只有 SQLite 实现。
+- **驱动选择**：配置增加 `database.driver`，默认 `sqlite`；填 `postgres` 时启动报「尚未支持」，不静默回退。
+- **取主键**：`LastInsertId`（约 24 个文件）统一改走 `db` 的辅助函数，PG 实现时可换成 `RETURNING id`。
+- **SQLite 专有写法**：`PRAGMA`、`sqlite_master`、`VACUUM`、`INSERT OR …`、`rowid` 等只允许出现在 `platform/db` 及备份的 SQLite 实现里；archtest 增加规则，已迁移模块拦截，store 先报告。
+- **备份**：整库快照与恢复抽成接口，SQLite 实现保持现有行为。
+- **迁移**：迁移仍在 `migrations/sqlite`；预留 `migrations/postgres` 目录（只放说明）。
+- PG0 之后的批次（B4 起），新模块的 repo 必须按上面的规则写；B1–B3 已迁移的模块在 PG0 里一并改掉。
+
+### 数据快速转换（用户 2026-12-19 要求：以后换库时能快速转换数据）
+
+- **通用导出/导入工具**：PG0 里实现 `zproxy-master db dump` / `db restore`。导出为与数据库无关的格式：一个 manifest（schema 版本、各表行数、校验和）加每张表一个 JSONL 文件；导入按外键依赖顺序逐表写入，按批提交，结束后核对行数和校验和，任何一项不符就整体回滚并报错。
+- **现在就能用、能测**：先实现 SQLite → 文件 → SQLite 的完整往返，作为测试和逻辑备份；以后加 PG 只需补一个写入端，转换流程就是「停主控 → dump → restore 到 PG → 改 `database.driver` → 启动」。
+- **schema 版本必须一致**：restore 前检查目标库的迁移版本与 manifest 相同，不一致就拒绝。
+- **类型约定**：时间统一为 Unix 秒整数，布尔统一 0/1 整数，JSON 存 TEXT；导出端按列声明类型输出，导入端按目标库类型转换。新迁移（00018 起）只用 INTEGER / TEXT / REAL / BLOB 和标准约束，archtest 检查迁移文件里的 SQLite 专有写法（报告模式）。
+- **验收**：一个装满测试数据的库做 dump → restore 往返后，用升级测试的快照比对，结果必须 SNAPSHOT IDENTICAL；大库（例如 100 万行流量数据）的往返时间写进报告。

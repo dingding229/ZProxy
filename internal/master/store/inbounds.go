@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"zproxy/internal/master/mod/users"
 	"zproxy/internal/wire"
 )
 
@@ -38,34 +39,8 @@ func (inb Inbound) EffectivePublicPort() int {
 	return inb.Port
 }
 
-type User struct {
-	ID             int64
-	Name           string
-	Enabled        bool
-	SubToken       string
-	SubEntries     string // direct | relay | both
-	UUID           string
-	SSKey          string
-	AnyTLSPass     string
-	SocksUser      string
-	SocksPass      string
-	SnellPSK       string
-	ShadowTLSPass  string
-	Note           string
-	MaxOnlineIPs   *int   // nil=继承套餐, 0=不限, >0=用户覆盖上限（V9B）
-	OnlineIPAction string // ""=继承套餐 | alert | reject（V9B）
-	PasswordHash      string
-	LoginEnabled      bool
-	TOTPSecretEnc     string
-	TOTPEnabled       bool
-	CredentialVersion int64
-	ExtSourcesAllowed string // inherit | allow | deny
-	ExtMergeEnabled   bool
-	ExtMergePosition  string // before | after
-	LastActiveAt      int64
-	CreatedAt         int64
-	UpdatedAt         int64
-}
+// Deprecated: 使用 mod/users。
+type User = users.User
 
 const inboundColumns = `id, node_id, tag, name, protocol, listen, port, public_port, settings_json, access_log, enabled, sort, created_at, updated_at`
 

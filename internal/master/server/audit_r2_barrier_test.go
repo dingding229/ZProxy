@@ -237,7 +237,7 @@ func TestAuditR2_06_BatchRejectsStaleGenAndResolvesPlanInsideLock(t *testing.T) 
 	cookie := r2LoginCookie(t, srv, "adminpass")
 	// 绕过 withAPIGuard 的 writeBarrier（模拟单测或并发交错中进入 handleBatchUsers 后、拿 execMu 前 DB 代次变化）
 	var once sync.Once
-	srv.userBatch.beforeExecLockHook = func() {
+	srv.userBatch.BeforeExecLockHook = func() {
 		once.Do(func() {
 			// 直接调底层 ReplaceDB 模拟 DB 代次变化与会话清空（避免与外层 writeBarrier 互斥死锁）
 			if _, rerr := bk.RestoreFromFile(ctx, fi.Name); rerr != nil {
@@ -245,7 +245,7 @@ func TestAuditR2_06_BatchRejectsStaleGenAndResolvesPlanInsideLock(t *testing.T) 
 			}
 		})
 	}
-	defer func() { srv.userBatch.beforeExecLockHook = nil }()
+	defer func() { srv.userBatch.BeforeExecLockHook = nil }()
 
 	// 直接调用 handleBatchUsers（带旧代次上下文与旧会话 cookie）
 	payload, _ := json.Marshal(map[string]any{
@@ -263,7 +263,7 @@ func TestAuditR2_06_BatchRejectsStaleGenAndResolvesPlanInsideLock(t *testing.T) 
 	reqCtx := auth.WithSession(req.Context(), admin, tokHash)
 	reqCtx = withAuthDBGen(reqCtx, st.RestoreGeneration())
 	rr := httptest.NewRecorder()
-	srv.handleBatchUsers(rr, req.WithContext(reqCtx))
+	srv.usersHTTP().HandleBatchUsers(rr, req.WithContext(reqCtx))
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when DB restored before batch execMu, got %d %s", rr.Code, rr.Body.String())
@@ -318,19 +318,19 @@ func TestAuditR2_06_PortalLoginSessionDistinguishesTwoDBsByInstanceID(t *testing
 	// 验证即便底层直接进入 finishPortalLogin -> CreateUserSessionIfCredentialMatches，
 	// 也能靠 db_instance_id 拒绝跨库签发会话！
 	var once sync.Once
-	srv.portal.afterPasswordVerifyHook = func() {
+	srv.portal.AfterPasswordVerifyHook = func() {
 		once.Do(func() {
 			if _, rerr := bk.RestoreFromFile(ctx, fi.Name); rerr != nil {
 				t.Errorf("RestoreFromFile in portal hook: %v", rerr)
 			}
 		})
 	}
-	defer func() { srv.portal.afterPasswordVerifyHook = nil }()
+	defer func() { srv.portal.AfterPasswordVerifyHook = nil }()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/portal/login", strings.NewReader(`{"username":"alice","password":"portalpass123"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	srv.handlePortalLogin(rr, req)
+	srv.usersHTTP().HandlePortalLogin(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when DB restored after portal password verify, got %d %s", rr.Code, rr.Body.String())
