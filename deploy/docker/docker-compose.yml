@@ -18,6 +18,8 @@ services:
       ZPROXY_PUBLIC_URL: ""
       # 外层反代的 IP/CIDR，多个用逗号分隔，如 172.16.0.0/12
       ZPROXY_TRUSTED_PROXIES: ""
+      # 授权码（可选；也可以登录后在「系统设置 → 授权」填写，以面板填写的为准）
+      AUTHGO_LICENSE: ""
       # 上传大小上限（备份恢复等）
       ZPROXY_MAX_UPLOAD: 600m
     volumes:
