@@ -1,0 +1,43 @@
+services:
+  zproxy:
+    # Docker Hub 多架构镜像（linux/amd64, linux/arm64）：
+    #   dingding229/zproxy:latest  最新正式版（默认）
+    #   dingding229/zproxy:1.0.0   固定某个正式版
+    #   dingding229/zproxy:edge    main 分支开发预览
+    image: dingding229/zproxy:latest
+    container_name: zproxy
+    ports:
+      # 左侧为宿主机监听地址与端口；右侧须与 ZPROXY_HTTP_PORT 一致
+      - "127.0.0.1:8080:8080"
+    environment:
+      # 部署路径：根路径为 /，子路径如 /zp/
+      ZPROXY_BASE_PATH: /
+      # 容器内 Nginx 监听端口
+      ZPROXY_HTTP_PORT: "8080"
+      # 面板对外访问地址，如 https://panel.example.com（留空则在面板「系统设置」中填写）
+      ZPROXY_PUBLIC_URL: ""
+      # 外层反代的 IP/CIDR，多个用逗号分隔，如 172.16.0.0/12
+      ZPROXY_TRUSTED_PROXIES: ""
+      # 上传大小上限（备份恢复等）
+      ZPROXY_MAX_UPLOAD: 600m
+    volumes:
+      - zproxy_data:/var/lib/zproxy
+      # 可选：挂载自定义主控配置（环境变量仍会覆盖对应项，不改写原文件）
+      # - ./config.yaml:/etc/zproxy/config.yaml:ro
+    tmpfs:
+      - /run/zproxy:size=32m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "BP=$$(printf '%s' \"$${ZPROXY_BASE_PATH:-/}\" | sed 's#/*$$##'); wget -qO- \"http://127.0.0.1:$${ZPROXY_HTTP_PORT:-8080}$${BP}/healthz\" >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  zproxy_data:
